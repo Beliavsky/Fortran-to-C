@@ -8,8 +8,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional
 
 import fortran_scan as fscan
-
-_ACTIVE_DERIVED_TYPES: Dict[str, List[tuple[str, str]]] = {}
+from xf2c_derived import _local_derived_type_index_ranges, _index_in_ranges, _parse_local_derived_types, emit_local_derived_type_typedefs
 
 @dataclass
 class Var:
@@ -24,6 +23,9 @@ class Var:
     is_param: bool = False
     init: Optional[str] = None
     comment: Optional[str] = None
+
+
+_ACTIVE_DERIVED_TYPES: Dict[str, List[tuple[str, str]]] = {}
 
 
 def _strip_comment(line: str) -> str:
@@ -139,45 +141,17 @@ def _extract_kind_alias_c_types(text: str) -> Dict[str, str]:
     Examples:
     - integer, parameter :: sp = kind(1.0), dp = kind(1.0d0)
     - integer, parameter :: qp = dp
-    - use, intrinsic :: iso_fortran_env, only: dp => real64
     """
     out: Dict[str, str] = {}
     lines = text.splitlines()
     decl_re = re.compile(r"^\s*integer\s*,\s*parameter\s*::\s*(.+)$", re.IGNORECASE)
-    use_iso_re = re.compile(
-        r"^\s*use\s*,?\s*intrinsic\s*::\s*iso_fortran_env\b(?:\s*,\s*only\s*:\s*(.*))?$",
-        re.IGNORECASE,
-    )
     k_single = re.compile(r"(?i)^\s*kind\s*\(\s*1(?:\.0*)?(?:e[+\-]?\d+)?\s*\)\s*$")
     k_double = re.compile(r"(?i)^\s*kind\s*\(\s*1(?:\.0*)?d[+\-]?\d+\s*\)\s*$")
-    iso_real_map = {
-        "real32": "float",
-        "real64": "double",
-        "real128": "double",
-    }
 
     pending_alias: Dict[str, str] = {}
     for raw in lines:
         code = _strip_comment(raw).strip()
         if not code:
-            continue
-        m_use = use_iso_re.match(code)
-        if m_use:
-            only_list = (m_use.group(1) or "").strip()
-            for item in _split_args_top_level(only_list):
-                it = item.strip()
-                if not it:
-                    continue
-                m_rename = re.match(r"^([a-z_]\w*)\s*=>\s*([a-z_]\w*)$", it, re.IGNORECASE)
-                if m_rename:
-                    local_name = m_rename.group(1).lower()
-                    use_name = m_rename.group(2).lower()
-                    if use_name in iso_real_map:
-                        out[local_name] = iso_real_map[use_name]
-                else:
-                    nm = it.lower()
-                    if nm in iso_real_map:
-                        out[nm] = iso_real_map[nm]
             continue
         m = decl_re.match(code)
         if not m:
@@ -196,6 +170,7 @@ def _extract_kind_alias_c_types(text: str) -> Dict[str, str]:
             elif re.match(r"^[a-z_]\w*$", rl, re.IGNORECASE):
                 pending_alias[key] = rl
 
+    # Resolve simple alias chains.
     changed = True
     while changed and pending_alias:
         changed = False
@@ -206,114 +181,6 @@ def _extract_kind_alias_c_types(text: str) -> Dict[str, str]:
                 changed = True
     return out
 
-
-def _local_derived_type_index_ranges(unit: Dict[str, object]) -> List[tuple[int, int]]:
-    ranges: List[tuple[int, int]] = []
-    in_type = False
-    start_idx = -1
-    for idx, raw in enumerate(unit.get("body_lines", [])):
-        code = _strip_comment(str(raw)).strip()
-        if not code:
-            continue
-        if not in_type:
-            m_type = re.match(r"^type\s+([a-z_]\w*)\s*$", code, re.IGNORECASE)
-            if m_type:
-                in_type = True
-                start_idx = idx
-            continue
-        if re.match(r"^end\s+type(?:\s+[a-z_]\w*)?\s*$", code, re.IGNORECASE):
-            ranges.append((start_idx, idx))
-            in_type = False
-            start_idx = -1
-    return ranges
-
-
-def _index_in_ranges(idx: int, ranges: List[tuple[int, int]]) -> bool:
-    for lo, hi in ranges:
-        if lo <= idx <= hi:
-            return True
-    return False
-
-
-def _parse_derived_field_decl(
-    code: str,
-    real_type: str,
-    kind_ctype_map: Optional[Dict[str, str]] = None,
-) -> List[tuple[str, str]]:
-    out: List[tuple[str, str]] = []
-    ctype: Optional[str] = None
-    rhs: Optional[str] = None
-    m = re.match(r"^integer(?:\s*\([^)]*\))?(?:\s*,\s*[^:]*)?\s*::\s*(.+)$", code, re.IGNORECASE)
-    if m:
-        ctype = "int"
-        rhs = m.group(1)
-    if ctype is None:
-        m = re.match(r"^real\s*\(\s*kind\s*=\s*([a-z_]\w*|\d+)\s*\)(?:\s*,\s*[^:]*)?\s*::\s*(.+)$", code, re.IGNORECASE)
-        if m:
-            kind_tok = m.group(1).lower()
-            ctype = real_type
-            if kind_ctype_map and kind_tok in kind_ctype_map:
-                ctype = kind_ctype_map[kind_tok]
-            elif kind_tok.isdigit():
-                ctype = "double" if int(kind_tok) >= 8 else "float"
-            rhs = m.group(2)
-    if ctype is None:
-        m = re.match(r"^real(?:\s*,\s*[^:]*)?\s*::\s*(.+)$", code, re.IGNORECASE)
-        if m:
-            ctype = real_type
-            rhs = m.group(1)
-    if ctype is None:
-        m = re.match(r"^double\s+precision(?:\s*,\s*[^:]*)?\s*::\s*(.+)$", code, re.IGNORECASE)
-        if m:
-            ctype = "double"
-            rhs = m.group(1)
-    if ctype is None:
-        m = re.match(r"^logical(?:\s*,\s*[^:]*)?\s*::\s*(.+)$", code, re.IGNORECASE)
-        if m:
-            ctype = "int"
-            rhs = m.group(1)
-    if ctype is None:
-        m = re.match(r"^character(?:\s*\([^)]*\))?(?:\s*,\s*[^:]*)?\s*::\s*(.+)$", code, re.IGNORECASE)
-        if m:
-            ctype = "char *"
-            rhs = m.group(1)
-    if ctype is None or rhs is None:
-        return out
-    for ent in [x.strip() for x in _split_args_top_level(rhs) if x.strip()]:
-        ent0 = ent
-        if "=" in ent0 and "=>" not in ent0:
-            ent0 = ent0.split("=", 1)[0].strip()
-        m_name = re.match(r"^([a-z_]\w*)$", ent0, re.IGNORECASE)
-        if m_name:
-            out.append((m_name.group(1).lower(), ctype))
-    return out
-
-
-def _parse_local_derived_types(
-    unit: Dict[str, object],
-    real_type: str,
-    kind_ctype_map: Optional[Dict[str, str]] = None,
-) -> Dict[str, List[tuple[str, str]]]:
-    out: Dict[str, List[tuple[str, str]]] = {}
-    current: Optional[str] = None
-    fields: List[tuple[str, str]] = []
-    for raw in unit.get("body_lines", []):
-        code = _strip_comment(str(raw)).strip()
-        if not code:
-            continue
-        if current is None:
-            m_type = re.match(r"^type\s+([a-z_]\w*)\s*$", code, re.IGNORECASE)
-            if m_type:
-                current = m_type.group(1).lower()
-                fields = []
-            continue
-        if re.match(r"^end\s+type(?:\s+[a-z_]\w*)?\s*$", code, re.IGNORECASE):
-            out[current] = list(fields)
-            current = None
-            fields = []
-            continue
-        fields.extend(_parse_derived_field_decl(code, real_type, kind_ctype_map))
-    return out
 
 def _eval_int_expr(expr: str) -> Optional[int]:
     s = expr.strip()
@@ -482,6 +349,51 @@ def _printf_fmt_for_basic_format_token(tok: Dict[str, object], ctype: str) -> st
     return "%g" if (ctype or '').lower() != 'int' else "%d"
 
 
+def _list_directed_scalar_fmt(ctype: str) -> str:
+    cty = (ctype or '').lower()
+    if cty == 'int':
+        return "%12d"
+    if cty == 'string':
+        return "%s"
+    return "%13.6f"
+
+
+def _list_directed_has_trailing_real(ctypes: List[str]) -> bool:
+    return any((ct or '').lower() not in {'int', 'string'} for ct in ctypes)
+
+
+def _emit_list_directed_1d_value_stream(
+    out: List[str],
+    indent: int,
+    value_expr: str,
+    ctype: str,
+    loop_header: str,
+) -> None:
+    cty = (ctype or '').lower()
+    out.append(' ' * indent + '{')
+    if cty == 'int':
+        out.append(' ' * (indent + 3) + loop_header + ' {')
+        out.append(' ' * (indent + 6) + f'printf("%12d", {value_expr});')
+        out.append(' ' * (indent + 3) + '}')
+        out.append(' ' * (indent + 3) + 'printf("\\n");')
+    elif cty == 'string':
+        out.append(' ' * (indent + 3) + 'int __first = 1;')
+        out.append(' ' * (indent + 3) + loop_header + ' {')
+        out.append(' ' * (indent + 6) + f'printf("%s%s", __first ? "" : " ", {value_expr});')
+        out.append(' ' * (indent + 6) + '__first = 0;')
+        out.append(' ' * (indent + 3) + '}')
+        out.append(' ' * (indent + 3) + 'printf("\\n");')
+    else:
+        out.append(' ' * (indent + 3) + 'int __first = 1;')
+        out.append(' ' * (indent + 3) + loop_header + ' {')
+        out.append(' ' * (indent + 6) + f'if (__first) printf("%13.6f", {value_expr});')
+        out.append(' ' * (indent + 6) + f'else printf("    %13.6f", {value_expr});')
+        out.append(' ' * (indent + 6) + '__first = 0;')
+        out.append(' ' * (indent + 3) + '}')
+        out.append(' ' * (indent + 3) + 'printf("    \\n");')
+    out.append(' ' * indent + '}')
+
+
 def _emit_formatted_1d_array_output(
     out: List[str],
     indent: int,
@@ -538,32 +450,38 @@ def _format_item_ctype(expr: str, vars_map: Dict[str, Var], real_type: str) -> s
         return 'int'
     if re.fullmatch(r"[+\-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eEdD][+\-]?\d+)?(?:_[a-z_]\w*)?", s):
         return real_type.lower()
-    m_comp = re.match(r'^([a-z_]\w*)(?:\s*%\s*([a-z_]\w*))+$', s, re.IGNORECASE)
-    if m_comp:
-        base = m_comp.group(1).lower()
-        vv = vars_map.get(base)
-        if vv is not None:
-            ctype = (vv.ctype or real_type).lower()
-            parts = [p.lower() for p in re.findall(r'%\s*([a-z_]\w*)', s, flags=re.IGNORECASE)]
-            for part in parts:
-                fields = _ACTIVE_DERIVED_TYPES.get(ctype)
-                if not fields:
-                    break
-                hit = None
-                for fname, fctype in fields:
-                    if fname == part:
-                        hit = fctype.lower()
-                        break
-                if hit is None:
-                    break
-                ctype = hit
-            return ctype
     m = re.match(r'^([a-z_]\w*)$', s, re.IGNORECASE)
     if m:
         vv = vars_map.get(m.group(1).lower())
         if vv is not None:
             return (vv.ctype or real_type).lower() if not getattr(vv, 'is_char', False) else 'string'
     return real_type.lower()
+
+
+def _emit_list_directed_derived_var(
+    out: List[str],
+    indent: int,
+    nm: str,
+    vars_map: Dict[str, Var],
+    real_type: str,
+) -> bool:
+    vv = vars_map.get(nm.lower())
+    if vv is None:
+        return False
+    fields = _ACTIVE_DERIVED_TYPES.get((vv.ctype or '').lower())
+    if not fields:
+        return False
+    fmts: List[str] = []
+    cargs: List[str] = []
+    ctypes_ld: List[str] = []
+    for fld_name, fld_ctype in fields:
+        cty = (fld_ctype or real_type).lower()
+        ctypes_ld.append(cty)
+        fmts.append(_list_directed_scalar_fmt(cty))
+        cargs.append(f"{nm}.{fld_name}")
+    trail = '    ' if _list_directed_has_trailing_real(ctypes_ld) else ''
+    out.append(' ' * indent + f'printf("{"".join(fmts)}{trail}\\n", {", ".join(cargs)});')
+    return True
 
 
 def _emit_basic_formatted_items_output(
@@ -1287,13 +1205,8 @@ def _convert_expr(
     out = re.sub(r"(?i)\bkind\s*\(\s*1(?:\.0*)?(?:[e][+\-]?0)?\s*\)", "4", out)
     out = re.sub(r"([0-9])d([+\-]?[0-9]+)", r"\1e\2", out, flags=re.IGNORECASE)
     out = re.sub(
-        r"(?i)\breal\s*\(\s*([^,]+)\s*,\s*kind\s*=\s*(dp|sp|real64|real32|8|4)\s*\)",
-        lambda m: f"(({'double' if m.group(2).lower() in {'dp', 'real64', '8'} else 'float'}) ({m.group(1)}))",
-        out,
-    )
-    out = re.sub(
-        r"(?i)\breal\s*\(\s*([^,]+)\s*,\s*(dp|sp|real64|real32|8|4)\s*\)",
-        lambda m: f"(({'double' if m.group(2).lower() in {'dp', 'real64', '8'} else 'float'}) ({m.group(1)}))",
+        r"(?i)\breal\s*\(\s*([^,]+)\s*,\s*kind\s*=\s*(?:dp|sp)\s*\)",
+        rf"(({real_type}) (\1))",
         out,
     )
     out = re.sub(r"(?i)\bint8\b", "1", out)
@@ -1309,7 +1222,18 @@ def _convert_expr(
     out = re.sub(r"(?i)\.true\.", "1", out)
     out = re.sub(r"(?i)\.false\.", "0", out)
     out = re.sub(r"(?i)\bpresent\s*\(\s*([a-z_]\w*)\s*\)", r"(\1 != NULL)", out)
-    out = re.sub(r"%\s*([a-z_]\w*)", r".\1", out, flags=re.IGNORECASE)
+
+    def _rewrite_derived_ctor(name: str, inner: str) -> Optional[str]:
+        nm = name.lower()
+        fields = _ACTIVE_DERIVED_TYPES.get(nm)
+        if not fields:
+            return None
+        args = [x.strip() for x in _split_args_top_level(inner) if x.strip()]
+        cargs = [_convert_expr(a, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names) for a in args]
+        return f"({nm}){{{', '.join(cargs)}}}"
+
+    out = _rewrite_named_calls(out, _rewrite_derived_ctor)
+    out = re.sub(r"(?i)\b([a-z_]\w*)%([a-z_]\w*)\b", r"\1.\2", out)
     out = _rewrite_assumed_shape_calls(
         out, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names
     )
@@ -1330,9 +1254,6 @@ def _convert_expr(
     def _rewrite_intrinsic_call(name: str, inner: str) -> Optional[str]:
         nm = name.lower()
         args = [x.strip() for x in _split_args_top_level(inner) if x.strip()]
-        if nm in _ACTIVE_DERIVED_TYPES:
-            cargs = [_convert_expr(a, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names) for a in args]
-            return f"(({nm}){{{', '.join(cargs)}}})"
         if nm == "real" and len(args) >= 1:
             carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             return f"(({real_type}) ({carg}))"
@@ -1611,69 +1532,17 @@ def _convert_expr(
     return out
 
 
-def _typed_function_header_result_var(
-    unit: Dict[str, object],
-    real_type: str,
-    kind_ctype_map: Optional[Dict[str, str]] = None,
-) -> Optional[Var]:
-    """Infer a function result type from a typed function header."""
-    if unit.get("kind") != "function":
-        return None
-    header_line_no = int(unit.get("header_line_no", 0) or 0)
-    source_lines: List[str] = list(unit.get("source_lines", []))
-    if header_line_no < 1 or header_line_no > len(source_lines):
-        return None
-    code = _strip_comment(source_lines[header_line_no - 1]).strip()
-    if not code:
-        return None
-    code = re.sub(r"^(?:pure|elemental|impure|recursive|module)\s+", "", code, flags=re.IGNORECASE)
-    ctype: Optional[str] = None
-    m_real_kind = re.match(
-        r"^real\s*\(\s*kind\s*=\s*([a-z_]\w*|\d+)\s*\)\s+function\b",
-        code,
-        re.IGNORECASE,
-    )
-    if m_real_kind:
-        kind_tok = m_real_kind.group(1).lower()
-        ctype = real_type
-        if kind_ctype_map and kind_tok in kind_ctype_map:
-            ctype = kind_ctype_map[kind_tok]
-        elif kind_tok.isdigit():
-            ctype = "double" if int(kind_tok) >= 8 else "float"
-    elif re.match(r"^real\b", code, re.IGNORECASE):
-        ctype = real_type
-    elif re.match(r"^double\s+precision\s+function\b", code, re.IGNORECASE):
-        ctype = "double"
-    elif re.match(r"^integer\b", code, re.IGNORECASE):
-        ctype = "int"
-    elif re.match(r"^logical\b", code, re.IGNORECASE):
-        ctype = "int"
-    if ctype is None:
-        return None
-    ret_name = str(unit.get("result") or unit.get("name") or "").lower()
-    if not ret_name:
-        return None
-    return Var(ctype)
-
-
 def _parse_decls(
     unit: Dict[str, object],
     real_type: str,
     kind_ctype_map: Optional[Dict[str, str]] = None,
+    local_derived_types: Optional[Dict[str, List[tuple[str, str]]]] = None,
 ) -> Dict[str, Var]:
     vars_map: Dict[str, Var] = {}
-    local_derived_types = _parse_local_derived_types(unit, real_type, kind_ctype_map)
-    type_block_ranges = _local_derived_type_index_ranges(unit)
-    hdr_result_var = _typed_function_header_result_var(unit, real_type, kind_ctype_map)
-    if hdr_result_var is not None:
-        ret_name = str(unit.get("result") or unit.get("name") or "").lower()
-        if ret_name:
-            vars_map[ret_name] = hdr_result_var
     body_line_nos: List[int] = list(unit.get("body_line_nos", []))
     source_lines: List[str] = list(unit.get("source_lines", []))
+    type_ranges = _local_derived_type_index_ranges(unit) if local_derived_types else []
     for idx, raw in enumerate(unit["body_lines"]):
-        if _index_in_ranges(idx, type_block_ranges):
-            continue
         code = _strip_comment(raw).strip()
         inline_comment = None
         if idx < len(body_line_nos):
@@ -1684,6 +1553,34 @@ def _parse_decls(
             continue
         is_optional = bool(re.search(r"(?i),\s*optional\b", code))
         code_no_opt = re.sub(r"(?i),\s*optional\b", "", code)
+        m_type_decl = re.match(
+            r"^type\s*\(\s*([a-z_]\w*)\s*\)\s*(?:,\s*([^:]+))?\s*::\s*(.+)$",
+            code_no_opt,
+            re.IGNORECASE,
+        )
+        m_type_no_colon = re.match(
+            r"^type\s*\(\s*([a-z_]\w*)\s*\)\s+(.+)$",
+            code_no_opt,
+            re.IGNORECASE,
+        )
+        if m_type_decl or (m_type_no_colon and "::" not in code_no_opt):
+            if m_type_decl:
+                dt_name = m_type_decl.group(1).lower()
+                attrs = (m_type_decl.group(2) or "").lower()
+                ents = m_type_decl.group(3)
+            else:
+                dt_name = m_type_no_colon.group(1).lower()
+                attrs = ""
+                ents = m_type_no_colon.group(2)
+            is_save = "save" in attrs
+            is_param = "parameter" in attrs
+            for ent in [x.strip() for x in _split_args_top_level(ents) if x.strip()]:
+                if "=" in ent and "=>" not in ent:
+                    lhs, init = [x.strip() for x in ent.split("=", 1)]
+                else:
+                    lhs, init = ent, None
+                vars_map[lhs.lower()] = Var(dt_name, init=init, is_save=is_save, is_param=is_param, optional=is_optional, comment=inline_comment)
+            continue
         code_int_norm = re.sub(
             r"(?i)^integer\s*\(\s*kind\s*=\s*[^)]+\s*\)",
             "integer",
@@ -1855,24 +1752,6 @@ def _parse_decls(
             code_no_opt,
             re.IGNORECASE,
         )
-        m_type_decl = re.match(
-            r"^type\s*\(\s*([a-z_]\w*)\s*\)\s*(?:,\s*([^:]+))?\s*::\s*(.+)$",
-            code_no_opt,
-            re.IGNORECASE,
-        )
-        if m_type_decl:
-            dtype = m_type_decl.group(1).lower()
-            attrs = (m_type_decl.group(2) or "").lower()
-            ents = m_type_decl.group(3)
-            if dtype in local_derived_types:
-                is_save = "save" in attrs
-                for ent in [x.strip() for x in _split_args_top_level(ents) if x.strip()]:
-                    if "=" in ent and "=>" not in ent:
-                        nm, init = [x.strip() for x in ent.split("=", 1)]
-                    else:
-                        nm, init = ent, None
-                    vars_map[nm.lower()] = Var(dtype, is_save=is_save, init=init, optional=is_optional, comment=inline_comment)
-                continue
         m_char = re.match(
             r"^character\s*\(\s*len\s*=\s*[^)]*\)\s*(?:,\s*intent\s*\(\s*(in|out|inout)\s*\))?\s*::\s*(.+)$",
             code_no_opt,
@@ -1899,26 +1778,26 @@ def _parse_decls(
             re.IGNORECASE,
         )
         if m_real or m_real_attr:
-            # Normalize group layout across the accepted real-decl forms.
-            attrs = ""
-            if m_real is not None:
-                kind_tok = (m_real.group(1) or "").strip().lower()
-                intent = m_real.group(2).lower() if m_real.group(2) else None
-                ents = m_real.group(3)
-                is_external = False
-                is_alloc = False
-                dim_attr = None
-            else:
-                assert m_real_attr is not None
-                kind_tok = (m_real_attr.group(1) or "").strip().lower()
-                attrs = (m_real_attr.group(2) or "").lower()
+            # Normalize group layout across the two accepted real-decl forms.
+            m_use = m_real if m_real is not None else m_real_attr
+            assert m_use is not None
+            if m_use.re.pattern.startswith("^real\\s*\\("):
+                kind_tok = (m_use.group(1) or "").strip().lower()
+                attrs = (m_use.group(2) or "").lower()
                 m_intent = re.search(r"intent\s*\(\s*(in|out|inout)\s*\)", attrs, re.IGNORECASE)
                 intent = m_intent.group(1).lower() if m_intent else None
-                ents = m_real_attr.group(3)
+                ents = m_use.group(3)
                 is_external = "external" in attrs
                 is_alloc = "allocatable" in attrs
                 m_dim_attr = re.search(r"dimension\s*\(\s*([^)]+)\s*\)", attrs, re.IGNORECASE)
                 dim_attr = m_dim_attr.group(1).strip() if m_dim_attr else None
+            else:
+                kind_tok = (m_use.group(2) or "").strip().lower()
+                intent = m_use.group(1).lower() if m_use.group(1) else None
+                ents = m_use.group(3)
+                is_external = False
+                is_alloc = False
+                dim_attr = None
             kind_ct = real_type
             if kind_tok:
                 if kind_ctype_map and kind_tok in kind_ctype_map:
@@ -3206,11 +3085,10 @@ def _transpile_unit(
 ) -> List[str]:
     out: List[str] = []
     local_derived_types = _parse_local_derived_types(unit, real_type, kind_ctype_map)
+    derived_type_ranges = _local_derived_type_index_ranges(unit) if local_derived_types else []
     global _ACTIVE_DERIVED_TYPES
-    _ACTIVE_DERIVED_TYPES = dict(_ACTIVE_DERIVED_TYPES)
-    _ACTIVE_DERIVED_TYPES.update(local_derived_types)
-    type_block_ranges = _local_derived_type_index_ranges(unit)
-    vars_map = dict(vars_map_override) if vars_map_override is not None else _parse_decls(unit, real_type, kind_ctype_map)
+    _ACTIVE_DERIVED_TYPES = dict(local_derived_types)
+    vars_map = dict(vars_map_override) if vars_map_override is not None else _parse_decls(unit, real_type, kind_ctype_map, local_derived_types)
     assumed_extents: Dict[str, List[str]] = {}
     indent = 0
     body_line_nos: List[int] = list(unit.get("body_line_nos", []))
@@ -3272,15 +3150,12 @@ def _transpile_unit(
         doc = _first_unit_doc_comment(unit)
         if doc:
             out.append(" " * indent + f"/* {doc} */")
-        for dt_name, dt_fields in local_derived_types.items():
-            out.append(" " * indent + "typedef struct {")
-            for fld_name, fld_ctype in dt_fields:
-                out.append(" " * (indent + 3) + f"{fld_ctype} {fld_name};")
-            out.append(" " * indent + f"}} {dt_name};")
         for a in unit.get("args", []):
             av = vars_map.get(a.lower())
             if av is not None and av.comment:
                 out.append(" " * indent + f"/* {a}: {av.comment} */")
+        if local_derived_types:
+            emit_local_derived_type_typedefs(out, indent, local_derived_types)
         for arr_name, exts in assumed_extents.items():
             for k, en in enumerate(exts, start=1):
                 out.append(" " * indent + f"/* {en}: extent of {arr_name} (dimension {k}) */")
@@ -3332,15 +3207,12 @@ def _transpile_unit(
         doc = _first_unit_doc_comment(unit)
         if doc:
             out.append(" " * indent + f"/* {doc} */")
-        for dt_name, dt_fields in local_derived_types.items():
-            out.append(" " * indent + "typedef struct {")
-            for fld_name, fld_ctype in dt_fields:
-                out.append(" " * (indent + 3) + f"{fld_ctype} {fld_name};")
-            out.append(" " * indent + f"}} {dt_name};")
         for a in unit.get("args", []):
             av = vars_map.get(a.lower())
             if av is not None and av.comment:
                 out.append(" " * indent + f"/* {a}: {av.comment} */")
+        if local_derived_types:
+            emit_local_derived_type_typedefs(out, indent, local_derived_types)
         for arr_name, exts in assumed_extents.items():
             for k, en in enumerate(exts, start=1):
                 out.append(" " * indent + f"/* {en}: extent of {arr_name} (dimension {k}) */")
@@ -3359,14 +3231,11 @@ def _transpile_unit(
         doc = _first_unit_doc_comment(unit)
         if doc:
             out.append(" " * indent + f"/* {doc} */")
-        for dt_name, dt_fields in local_derived_types.items():
-            out.append(" " * indent + "typedef struct {")
-            for fld_name, fld_ctype in dt_fields:
-                out.append(" " * (indent + 3) + f"{fld_ctype} {fld_name};")
-            out.append(" " * indent + f"}} {dt_name};")
         saw_random = any(re.match(r"^\s*call\s+random_number\s*\(", _strip_comment(ln).strip(), re.IGNORECASE) for ln in unit["body_lines"])
         if saw_random:
             out.append(" " * indent + "srand(1);")
+        if local_derived_types:
+            emit_local_derived_type_typedefs(out, indent, local_derived_types)
         for nm, v in vars_map.items():
             if v.comment:
                 out.append(" " * indent + f"/* {nm}: {v.comment} */")
@@ -3452,8 +3321,6 @@ def _transpile_unit(
         out.append(" " * indent + f"/* f90: {safe} */")
 
     for idx, raw in enumerate(unit["body_lines"]):
-        if _index_in_ranges(idx, type_block_ranges):
-            continue
         code = _strip_comment(raw).strip()
         if not code:
             continue
@@ -3461,7 +3328,11 @@ def _transpile_unit(
 
         if low in {"implicit none", "contains"} or low.startswith("use "):
             continue
-        if re.match(r"^(integer(?:\s*\([^)]*\))?|real(?:\s*\([^)]*\))?|double\s+precision|character(?:\s*\([^)]*\))?|logical|type\s*\([^)]*\)|class\s*\([^)]*\))(?:\s|,|::|$)", low):
+        if derived_type_ranges and _index_in_ranges(idx, derived_type_ranges):
+            continue
+        if re.match(r"^type\s*\(\s*[a-z_]\w*\s*\)", low):
+            continue
+        if re.match(r"^(integer(?:\s*\([^)]*\))?|real|double\s+precision|character|logical)\b", low):
             continue
         if not (
             low.startswith("end ")
@@ -3894,19 +3765,6 @@ def _transpile_unit(
                     items.extend(parts)
                 else:
                     items.append(rit)
-            expanded_items: List[str] = []
-            for _it in items:
-                m_dt = re.match(r"^([a-z_]\w*)$", _it, re.IGNORECASE)
-                if m_dt:
-                    _nm = m_dt.group(1).lower()
-                    _vv = vars_map.get(_nm)
-                    _fields = _ACTIVE_DERIVED_TYPES.get((_vv.ctype or "").lower()) if _vv is not None else None
-                    if _fields:
-                        for _fname, _fctype in _fields:
-                            expanded_items.append(f"{_nm}%{_fname}")
-                        continue
-                expanded_items.append(_it)
-            items = expanded_items
             if len(items) == 1:
                 m_vsub1 = re.match(r"^([a-z_]\w*)\s*\(\s*(.+)\s*\)\s*$", items[0], re.IGNORECASE)
                 if m_vsub1:
@@ -4113,6 +3971,8 @@ def _transpile_unit(
                 if m_arr:
                     an = m_arr.group(1).lower()
                     av = vars_map.get(an)
+                    if av is not None and _emit_list_directed_derived_var(out, indent, an, vars_map, real_type):
+                        continue
                     if av is not None and av.is_array:
                         if av.is_allocatable:
                             npr = _dim_product_from_parts(
@@ -4125,10 +3985,8 @@ def _transpile_unit(
                         else:
                             npr = _dim_product_expr(av.dim or "1", vars_map, real_type, byref_scalars, assumed_extents)
                         cty = (av.ctype or real_type).lower()
-                        efmt = "%d" if cty == "int" else "%g"
-                        out.append(" " * indent + f"for (int i_pr = 0; i_pr < {npr}; ++i_pr) {{")
-                        out.append(" " * (indent + 3) + f'printf("{efmt}%s", {an}[i_pr], (i_pr + 1 < {npr}) ? " " : "\\n");')
-                        out.append(" " * indent + "}")
+                        _emit_list_directed_1d_value_stream(out, indent, f"{an}[i_pr]", cty, f"for (int i_pr = 0; i_pr < {npr}; ++i_pr)")
+                        continue
                         continue
                 # Array expression print, e.g. print*, 10*x
                 expr0 = items[0]
@@ -4411,10 +4269,8 @@ def _transpile_unit(
                         for a in sorted(arrs0, key=len, reverse=True):
                             expr_i = re.sub(rf"\b{re.escape(a)}\b", f"{a}[i_pr]", expr_i, flags=re.IGNORECASE)
                         cit = _convert_expr(expr_i, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-                        out.append(" " * indent + f"for (int i_pr = 0; i_pr < {npr}; ++i_pr) {{")
-                        efmt = "%d" if re.match(r"^\s*(nint|floor|ceiling|int)\s*\(", expr0, re.IGNORECASE) else "%g"
-                        out.append(" " * (indent + 3) + f'printf("{efmt}%s", {cit}, (i_pr + 1 < {npr}) ? " " : "\\n");')
-                        out.append(" " * indent + "}")
+                        _emit_list_directed_1d_value_stream(out, indent, cit, real_type.lower(), f"for (int i_pr = 0; i_pr < {npr}; ++i_pr)")
+                        continue
                         continue
             # Mixed list with one or more whole-array variables: print on one line.
             arr_items: List[tuple[int, str, Var]] = []
@@ -4427,6 +4283,22 @@ def _transpile_unit(
                 if av is not None and av.is_array:
                     arr_items.append((ii, an, av))
             if arr_items:
+                out.append(" " * indent + "{")
+            if arr_items:
+                if len(arr_items) == 1 and len(items) == 1:
+                    _, an0, av0 = arr_items[0]
+                    if av0.is_allocatable:
+                        npr0 = _dim_product_from_parts(
+                            _resolved_dim_parts(av0, an0, assumed_extents),
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                        )
+                    else:
+                        npr0 = _dim_product_expr(av0.dim or "1", vars_map, real_type, byref_scalars, assumed_extents)
+                    _emit_list_directed_1d_value_stream(out, indent, f"{an0}[i_pr]", (av0.ctype or real_type).lower(), f"for (int i_pr = 0; i_pr < {npr0}; ++i_pr)")
+                    continue
                 out.append(" " * indent + "{")
                 out.append(" " * (indent + 3) + "int __first_pr = 1;")
                 arr_pos = {ii for ii, _, _ in arr_items}
@@ -4446,34 +4318,21 @@ def _transpile_unit(
                         else:
                             npr = _dim_product_expr(av.dim or "1", vars_map, real_type, byref_scalars, assumed_extents)
                         cty = (av.ctype or real_type).lower()
-                        efmt = "%d" if cty == "int" else "%g"
+                        efmt = "%12d" if cty == "int" else "%13.6f"
+                        sep = "" if cty == "int" else "    "
                         out.append(" " * (indent + 3) + f"for (int i_pr = 0; i_pr < {npr}; ++i_pr) {{")
-                        out.append(" " * (indent + 6) + f'printf("%s{efmt}", __first_pr ? "" : " ", {an}[i_pr]);')
-                        out.append(" " * (indent + 6) + "__first_pr = 0;")
-                        out.append(" " * (indent + 3) + "}")
-                    else:
-                        if (it.startswith('"') and it.endswith('"')) or (it.startswith("'") and it.endswith("'")):
-                            content = it[1:-1].replace("\\", "\\\\").replace('"', '\\"')
-                            out.append(" " * (indent + 3) + f'printf("%s%s", __first_pr ? "" : " ", "{content}");')
-                            out.append(" " * (indent + 3) + "__first_pr = 0;")
-                        else:
-                            cit = _convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-                            out.append(" " * (indent + 3) + f'printf("%s%g", __first_pr ? "" : " ", {cit});')
-                            out.append(" " * (indent + 3) + "__first_pr = 0;")
-                out.append(" " * (indent + 3) + 'printf("\\n");')
-                out.append(" " * indent + "}")
-                continue
             fmts: List[str] = []
             cargs: List[str] = []
+            ctypes_ld: List[str] = []
             for it in items:
                 if (it.startswith('"') and it.endswith('"')) or (it.startswith("'") and it.endswith("'")):
                     content = it[1:-1]
-                    # Fortran strings are mostly literal; preserve backslashes.
-                    content = content.replace("\\", "\\\\")
+                    content = content.replace('\\', '\\\\')
                     content = content.replace('"', '\\"')
                     lit = f'"{content}"'
                     cargs.append(lit)
-                    fmts.append("%s")
+                    ctypes_ld.append('string')
+                    fmts.append(_list_directed_scalar_fmt('string'))
                     continue
                 m_it_call = re.match(r"^\s*([a-z_]\w*)\s*\((.*)\)\s*$", it, re.IGNORECASE)
                 if m_it_call and any(proc_arg_optional.get(m_it_call.group(1).lower(), [])):
@@ -4482,22 +4341,12 @@ def _transpile_unit(
                 else:
                     cit = _convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                 cargs.append(cit)
-                mvar = re.match(r"^([a-z_]\w*)$", it, re.IGNORECASE)
-                if mvar:
-                    cty = vars_map.get(mvar.group(1).lower(), Var("int")).ctype.lower()
-                    if "char" in cty:
-                        fmts.append("%s")
-                    elif cty != "int":
-                        fmts.append("%g")
-                    else:
-                        fmts.append("%d")
-                    continue
-                if re.match(r"^[+\-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+\-]?\d+)?$", cit):
-                    fmts.append("%g")
-                else:
-                    fmts.append("%g")
+                cty = _format_item_ctype(it, vars_map, real_type)
+                ctypes_ld.append(cty)
+                fmts.append(_list_directed_scalar_fmt(cty))
             if cargs:
-                out.append(" " * indent + f'printf("{" ".join(fmts)}\\n", {", ".join(cargs)});')
+                trail = '    ' if _list_directed_has_trailing_real(ctypes_ld) else ''
+                out.append(" " * indent + f'printf("{"".join(fmts)}{trail}\\n", {", ".join(cargs)});')
             else:
                 out.append(" " * indent + 'printf("\\n");')
             continue
@@ -4906,23 +4755,21 @@ def _transpile_unit(
                             continue
                 fmts: List[str] = []
                 cargs: List[str] = []
+                ctypes_ld: List[str] = []
                 for it in items:
                     if (it.startswith('"') and it.endswith('"')) or (it.startswith("'") and it.endswith("'")):
-                        content = it[1:-1].replace("\\", "\\\\").replace('"', '\\"')
+                        content = it[1:-1].replace('\\', '\\\\').replace('"', '\\"')
                         cargs.append(f'"{content}"')
-                        fmts.append("%s")
+                        ctypes_ld.append('string')
+                        fmts.append(_list_directed_scalar_fmt('string'))
                         continue
                     cit = _convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                     cargs.append(cit)
-                    mvar = re.match(r"^([a-z_]\w*)$", it, re.IGNORECASE)
-                    if mvar:
-                        cty = vars_map.get(mvar.group(1).lower(), Var("int")).ctype.lower()
-                        fmts.append("%g" if cty != "int" else "%d")
-                    elif re.match(r"^[+\-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+\-]?\d+)?$", cit):
-                        fmts.append("%g")
-                    else:
-                        fmts.append("%g")
-                out.append(" " * indent + f'printf("{" ".join(fmts)}\\n", {", ".join(cargs)});')
+                    cty = _format_item_ctype(it, vars_map, real_type)
+                    ctypes_ld.append(cty)
+                    fmts.append(_list_directed_scalar_fmt(cty))
+                trail = '    ' if _list_directed_has_trailing_real(ctypes_ld) else ''
+                out.append(" " * indent + f'printf("{"".join(fmts)}{trail}\\n", {", ".join(cargs)});')
                 continue
             out.append(" " * indent + f"/* unsupported: {code} */")
             continue
