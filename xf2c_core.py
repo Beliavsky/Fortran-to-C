@@ -263,6 +263,10 @@ def _parse_basic_format_tokens(fmt_text: str) -> List[Dict[str, object]]:
         item = item.strip()
         if not item:
             return []
+        mstar = re.match(r'^\*\s*\((.*)\)$', item, re.IGNORECASE)
+        if mstar:
+            inner = parse_list(mstar.group(1).strip())
+            return [{"kind": "repeat_group", "tokens": inner}]
         mgrp = re.match(r'^([0-9]+)\s*\((.*)\)$', item, re.IGNORECASE)
         if mgrp:
             rep = int(mgrp.group(1))
@@ -388,6 +392,122 @@ def _emit_formatted_1d_array_output(
     out.append(' ' * (indent + 3) + '}')
     out.append(' ' * indent + '}')
     return True
+
+def _format_item_ctype(expr: str, vars_map: Dict[str, Var], real_type: str) -> str:
+    s = expr.strip()
+    if _is_fortran_string_literal(s):
+        return 'string'
+    if re.fullmatch(r'[+\-]?\d+', s):
+        return 'int'
+    if re.fullmatch(r"[+\-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eEdD][+\-]?\d+)?(?:_[a-z_]\w*)?", s):
+        return real_type.lower()
+    m = re.match(r'^([a-z_]\w*)$', s, re.IGNORECASE)
+    if m:
+        vv = vars_map.get(m.group(1).lower())
+        if vv is not None:
+            return (vv.ctype or real_type).lower() if not vv.is_char else 'string'
+    return real_type.lower()
+
+
+def _emit_basic_formatted_items_output(
+    out: List[str],
+    indent: int,
+    fmt_text: str,
+    items: List[str],
+    vars_map: Dict[str, Var],
+    real_type: str,
+    byref_scalars: set[str],
+    assumed_extents: Dict[str, List[str]],
+    proc_arg_extent_names: Dict[str, List[List[str]]],
+) -> bool:
+    toks = _parse_basic_format_tokens(fmt_text)
+    if not toks:
+        return False
+    vals: List[tuple[str,str]] = []
+    if len(items) == 1:
+        m_arr = re.match(r'^([a-z_]\w*)$', items[0], re.IGNORECASE)
+        if m_arr:
+            an = m_arr.group(1).lower()
+            av = vars_map.get(an)
+            if av is not None and av.is_array and len(_resolved_dim_parts(av, an, assumed_extents)) == 1:
+                return _emit_formatted_1d_array_output(out, indent, an, av, fmt_text, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+        m_ctor = re.match(r'^\[\s*(.*)\s*\]$', items[0])
+        if m_ctor:
+            items = [x.strip() for x in _split_args_top_level(m_ctor.group(1)) if x.strip()]
+    for it in items:
+        vals.append((_convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names), _format_item_ctype(it, vars_map, real_type)))
+    if not vals and not any(tok.get('kind') in {'space','literal'} for tok in toks):
+        return False
+    repeat_group = None
+    fixed_toks = []
+    for tok in toks:
+        if tok.get('kind') == 'repeat_group' and repeat_group is None:
+            repeat_group = list(tok.get('tokens') or [])
+        else:
+            fixed_toks.append(tok)
+    def emit_tok(tok, val_expr=None, val_ctype=None):
+        kind = tok.get('kind')
+        if kind == 'space':
+            nsp = int(tok.get('count', 1))
+            lit = (' ' * nsp).replace('\\', '\\\\').replace('"', '\\"')
+            out.append(' ' * indent + f'printf("%s", "{lit}");')
+        elif kind == 'literal':
+            lit = str(tok.get('text', '')).replace('\\', '\\\\').replace('"', '\\"')
+            out.append(' ' * indent + f'printf("%s", "{lit}");')
+        elif kind == 'data' and val_expr is not None:
+            pf = _printf_fmt_for_basic_format_token(tok, val_ctype or real_type).replace('\\', '\\\\').replace('"', '\\"')
+            out.append(' ' * indent + f'printf("{pf}", {val_expr});')
+    data_fixed = sum(1 for tok in fixed_toks if tok.get('kind') == 'data')
+    if repeat_group is not None:
+        vi = 0
+        for tok in fixed_toks:
+            if tok.get('kind') == 'data':
+                if vi >= len(vals):
+                    return False
+                emit_tok(tok, vals[vi][0], vals[vi][1])
+                vi += 1
+            else:
+                emit_tok(tok)
+        while vi < len(vals):
+            for tok in repeat_group:
+                if tok.get('kind') == 'data':
+                    if vi >= len(vals):
+                        break
+                    emit_tok(tok, vals[vi][0], vals[vi][1])
+                    vi += 1
+                else:
+                    emit_tok(tok)
+        out.append(' ' * indent + 'printf("\\n");')
+        return True
+    if data_fixed <= 0:
+        for tok in fixed_toks:
+            emit_tok(tok)
+        out.append(' ' * indent + 'printf("\\n");')
+        return True
+    if data_fixed == 1 and len(vals) > 1:
+        vi = 0
+        while vi < len(vals):
+            for tok in fixed_toks:
+                if tok.get('kind') == 'data':
+                    emit_tok(tok, vals[vi][0], vals[vi][1])
+                    vi += 1
+                else:
+                    emit_tok(tok)
+            out.append(' ' * indent + 'printf("\\n");')
+        return True
+    vi = 0
+    while vi < len(vals):
+        for tok in fixed_toks:
+            if tok.get('kind') == 'data':
+                if vi >= len(vals):
+                    break
+                emit_tok(tok, vals[vi][0], vals[vi][1])
+                vi += 1
+            else:
+                emit_tok(tok)
+        out.append(' ' * indent + 'printf("\\n");')
+    return True
+
 
 def _replace_pow(expr: str) -> str:
     # Conservative repeated replacement for simple operands.
@@ -3382,18 +3502,16 @@ def _transpile_unit(
             out.append(" " * indent + f"{callee}({', '.join(cargs)});")
             continue
 
-        m_print_fmt = re.match(r'^print\s*(.+?)\s*,\s*(.+)$', code, re.IGNORECASE)
-        if m_print_fmt and m_print_fmt.group(1).strip() != '*':
-            fmt_raw = m_print_fmt.group(1).strip()
-            items = [x.strip() for x in _split_args_top_level(m_print_fmt.group(2)) if x.strip()]
-            if _is_fortran_string_literal(fmt_raw) and len(items) == 1:
-                m_arr_fmt = re.match(r'^([a-z_]\w*)$', items[0], re.IGNORECASE)
-                if m_arr_fmt:
-                    an_fmt = m_arr_fmt.group(1).lower()
-                    av_fmt = vars_map.get(an_fmt)
-                    if av_fmt is not None and av_fmt.is_array and len(_resolved_dim_parts(av_fmt, an_fmt, assumed_extents)) == 1:
-                        if _emit_formatted_1d_array_output(out, indent, an_fmt, av_fmt, fmt_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names):
-                            continue
+        m_print_any = re.match(r'^print\s+(.+)$', code, re.IGNORECASE)
+        if m_print_any:
+            print_tail = m_print_any.group(1).strip()
+            parts_print = [x.strip() for x in _split_args_top_level(print_tail) if x.strip()]
+            if len(parts_print) >= 2 and parts_print[0] != '*':
+                fmt_raw = parts_print[0].strip()
+                items = parts_print[1:]
+                if _is_fortran_string_literal(fmt_raw):
+                    if _emit_basic_formatted_items_output(out, indent, fmt_raw, items, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names):
+                        continue
 
         m_print = re.match(r"^print\s*\*\s*,\s*(.+)$", code, re.IGNORECASE)
         if m_print:
@@ -4037,14 +4155,8 @@ def _transpile_unit(
                 if fmt_txt is not None and _is_fortran_string_literal(fmt_txt):
                     tail_fmt = tail[1:].strip() if tail.startswith(",") else tail
                     items_fmt = [x.strip() for x in _split_args_top_level(tail_fmt) if x.strip()]
-                    if len(items_fmt) == 1:
-                        m_arr_fmt = re.match(r'^([a-z_]\w*)$', items_fmt[0], re.IGNORECASE)
-                        if m_arr_fmt:
-                            an_fmt = m_arr_fmt.group(1).lower()
-                            av_fmt = vars_map.get(an_fmt)
-                            if av_fmt is not None and av_fmt.is_array and len(_resolved_dim_parts(av_fmt, an_fmt, assumed_extents)) == 1:
-                                if _emit_formatted_1d_array_output(out, indent, an_fmt, av_fmt, fmt_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names):
-                                    continue
+                    if _emit_basic_formatted_items_output(out, indent, fmt_txt, items_fmt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names):
+                        continue
                 if tail.startswith(","):
                     tail = tail[1:].strip()
                 if not tail:
