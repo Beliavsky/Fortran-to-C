@@ -496,6 +496,91 @@ def _alloc_extent_names(name: str, rank: int) -> List[str]:
     return [f"__n_{base}_{k+1}" for k in range(rank)]
 
 
+def _scan_balanced_parens(text: str, open_pos: int) -> Optional[int]:
+    if open_pos < 0 or open_pos >= len(text) or text[open_pos] != "(":
+        return None
+    depth = 0
+    in_single = False
+    in_double = False
+    i = open_pos
+    while i < len(text):
+        ch = text[i]
+        if ch == "'" and not in_double:
+            if in_single and i + 1 < len(text) and text[i + 1] == "'":
+                i += 2
+                continue
+            in_single = not in_single
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            i += 1
+            continue
+        if not in_single and not in_double:
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return i
+        i += 1
+    return None
+
+
+def _rewrite_named_calls(expr: str, rewriter) -> str:
+    out: List[str] = []
+    i = 0
+    in_single = False
+    in_double = False
+    while i < len(expr):
+        ch = expr[i]
+        if ch == "'" and not in_double:
+            if in_single and i + 1 < len(expr) and expr[i + 1] == "'":
+                out.append("''")
+                i += 2
+                continue
+            in_single = not in_single
+            out.append(ch)
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            out.append(ch)
+            i += 1
+            continue
+        if in_single or in_double:
+            out.append(ch)
+            i += 1
+            continue
+        if ch.isalpha() or ch == "_":
+            j = i + 1
+            while j < len(expr) and (expr[j].isalnum() or expr[j] == "_"):
+                j += 1
+            name = expr[i:j]
+            k = j
+            while k < len(expr) and expr[k].isspace():
+                k += 1
+            if k < len(expr) and expr[k] == "(":
+                close_pos = _scan_balanced_parens(expr, k)
+                if close_pos is not None:
+                    inner = expr[k + 1 : close_pos]
+                    repl = rewriter(name, inner)
+                    if repl is not None:
+                        out.append(repl)
+                        i = close_pos + 1
+                        continue
+                    inner_rewritten = _rewrite_named_calls(inner, rewriter)
+                    out.append(f"{name}({inner_rewritten})")
+                    i = close_pos + 1
+                    continue
+            out.append(expr[i:j])
+            i = j
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _rewrite_assumed_shape_calls(
     expr: str,
     vars_map: Dict[str, Var],
@@ -574,110 +659,6 @@ def _rewrite_assumed_shape_calls(
     return "".join(out)
 
 
-def _rewrite_numeric_intrinsics(
-    expr: str,
-    vars_map: Dict[str, Var],
-    real_type: str,
-    byref_scalars: Optional[set[str]],
-    assumed_extents: Optional[Dict[str, List[str]]],
-    proc_arg_extent_names: Optional[Dict[str, List[List[str]]]],
-) -> str:
-    """Rewrite a small set of common numeric intrinsics to C expressions.
-
-    This is intentionally limited (the transpiler targets a practical subset):
-    - real(x)  -> ((float|double)(x))
-    - int(x)   -> ((int)(x))
-    - mod(a,b) -> ((a) % (b)) for integer-ish args, otherwise fmod/fmodf
-    """
-
-    def _is_intish(a: str) -> bool:
-        s = a.strip()
-        if re.fullmatch(r"[+\-]?\d+", s):
-            return True
-        m_id = re.match(r"^([a-z_]\w*)$", s, re.IGNORECASE)
-        if m_id:
-            nm = m_id.group(1).lower()
-            v = vars_map.get(nm)
-            return v is not None and (v.ctype or "").lower() == "int"
-        return False
-
-    out: List[str] = []
-    i = 0
-    n = len(expr)
-    while i < n:
-        ch = expr[i]
-        if not (ch.isalpha() or ch == "_"):
-            out.append(ch)
-            i += 1
-            continue
-        j = i + 1
-        while j < n and (expr[j].isalnum() or expr[j] == "_"):
-            j += 1
-        name = expr[i:j]
-        callee = name.lower()
-        k = j
-        while k < n and expr[k].isspace():
-            k += 1
-        if k >= n or expr[k] != "(":
-            out.append(name)
-            i = j
-            continue
-        # Find matching ')'
-        depth = 0
-        p = k
-        while p < n:
-            c = expr[p]
-            if c == "(":
-                depth += 1
-            elif c == ")":
-                depth -= 1
-                if depth == 0:
-                    break
-            p += 1
-        if p >= n:
-            out.append(name)
-            i = j
-            continue
-        inner = expr[k + 1 : p]
-        if callee not in {"real", "int", "mod"}:
-            # Preserve the call but still rewrite any nested intrinsics in the argument text.
-            inner2 = _rewrite_numeric_intrinsics(
-                inner, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names
-            )
-            out.append(f"{name}{expr[j:k]}({inner2})")
-            i = p + 1
-            continue
-        args = _split_args_top_level(inner) if inner.strip() else []
-        if callee in {"real", "int"}:
-            if not args:
-                out.append(expr[i : p + 1])
-                i = p + 1
-                continue
-            a0 = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-            if callee == "real":
-                out.append(f"(({real_type}) ({a0}))")
-            else:
-                out.append(f"((int) ({a0}))")
-            i = p + 1
-            continue
-        # mod(a,b)
-        if len(args) >= 2:
-            a0_raw = args[0]
-            a1_raw = args[1]
-            a0 = _convert_expr(a0_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-            a1 = _convert_expr(a1_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-            if _is_intish(a0_raw) and _is_intish(a1_raw):
-                out.append(f"(({a0}) % ({a1}))")
-            else:
-                fn = "fmodf" if real_type == "float" else "fmod"
-                out.append(f"{fn}(({a0}), ({a1}))")
-            i = p + 1
-            continue
-        out.append(expr[i : p + 1])
-        i = p + 1
-    return "".join(out)
-
-
 def _convert_expr(
     expr: str,
     vars_map: Dict[str, Var],
@@ -719,12 +700,146 @@ def _convert_expr(
     out = _rewrite_assumed_shape_calls(
         out, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names
     )
-    out = _rewrite_numeric_intrinsics(
-        out, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names
-    )
     out = re.sub(r'(?i)\b([a-z_]\w*)\s*==\s*("[^"]*")', r"strcmp(\1, \2) == 0", out)
     out = re.sub(r'(?i)\b([a-z_]\w*)\s*!=\s*("[^"]*")', r"strcmp(\1, \2) != 0", out)
     out = re.sub(r"(?i)\bepsilon\s*\(\s*[^)]+\s*\)", "DBL_EPSILON" if real_type == "double" else "FLT_EPSILON", out)
+
+    def _whole_array_helper_name(prefix: str, v: Var, rank: int) -> str:
+        cty = (v.ctype or real_type).lower()
+        if cty == "double":
+            suf = "double"
+        elif cty == "int":
+            suf = "int"
+        else:
+            suf = "float"
+        return f"{prefix}_{rank}d_{suf}"
+
+    def _rewrite_intrinsic_call(name: str, inner: str) -> Optional[str]:
+        nm = name.lower()
+        args = [x.strip() for x in _split_args_top_level(inner) if x.strip()]
+        if nm == "real" and len(args) >= 1:
+            carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"(({real_type}) ({carg}))"
+        if nm == "dble" and len(args) >= 1:
+            carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"((double) ({carg}))"
+        if nm == "int" and len(args) >= 1:
+            carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"((int) ({carg}))"
+        if nm == "nint" and len(args) >= 1:
+            carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"((int) lround({carg}))"
+        if nm == "anint" and len(args) >= 1:
+            carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"({'roundf' if real_type == 'float' else 'round'}({carg}))"
+        if nm == "floor" and len(args) >= 1:
+            carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"((int) ({'floorf' if real_type == 'float' else 'floor'}({carg})))"
+        if nm == "ceiling" and len(args) >= 1:
+            carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"((int) ({'ceilf' if real_type == 'float' else 'ceil'}({carg})))"
+        if nm == "log10" and len(args) >= 1:
+            carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"({'log10f' if real_type == 'float' else 'log10'}({carg}))"
+        if nm in {"mod", "modulo"} and len(args) >= 2:
+            a_raw = args[0]
+            b_raw = args[1]
+            a = _convert_expr(a_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            b = _convert_expr(b_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            def _looks_int(raw: str) -> bool:
+                s = raw.strip().lower()
+                if re.fullmatch(r"[+\-]?\d+", s):
+                    return True
+                if re.fullmatch(r"[a-z_]\w*", s):
+                    vv = vars_map.get(s)
+                    return vv is not None and (vv.ctype or "").lower() == "int"
+                if re.match(r"^(?:int|nint|floor|ceiling)\s*\(", s, re.IGNORECASE):
+                    return True
+                return False
+            if _looks_int(a_raw) and _looks_int(b_raw):
+                return f"((({a}) % ({b})))"
+            return f"({'fmodf' if real_type == 'float' else 'fmod'}({a}, {b}))"
+        if nm == "sign" and len(args) >= 2:
+            a = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            b = _convert_expr(args[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            aabs = f"((({a}) < 0) ? -({a}) : ({a}))"
+            return f"((({b}) >= 0) ? ({aabs}) : -({aabs}))"
+        if nm == "allocated" and len(args) >= 1:
+            carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"({carg} != NULL)"
+        if nm in {"lbound", "ubound", "shape"} and len(args) >= 1:
+            arr = args[0].lower()
+            v = vars_map.get(arr)
+            if v is None or not v.is_array:
+                return None
+            dparts = _resolved_dim_parts(v, arr, assumed_extents)
+            if nm == "shape":
+                vals = [_dim_extent_expr(p, vars_map, real_type, byref_scalars, assumed_extents) for p in dparts]
+            elif nm == "lbound":
+                vals = [_dim_lb_expr(p, vars_map, real_type, byref_scalars, assumed_extents) for p in dparts]
+            else:
+                vals = []
+                for p in dparts:
+                    lo = _dim_lb_expr(p, vars_map, real_type, byref_scalars, assumed_extents)
+                    ext = _dim_extent_expr(p, vars_map, real_type, byref_scalars, assumed_extents)
+                    vals.append(f"(({lo}) + ({ext}) - 1)")
+            if len(args) >= 2:
+                dim_expr = _convert_expr(args[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                dim_int = _eval_int_expr(dim_expr)
+                if dim_int is not None and 1 <= dim_int <= len(vals):
+                    return vals[dim_int - 1]
+                return "(" + " : ".join([f"(({dim_expr}) == {k+1}) ? ({vals[k]})" for k in range(len(vals))]) + " : 0)"
+            if len(vals) == 1:
+                return vals[0]
+            if vals:
+                return "((int[]){" + ", ".join(vals) + "})"
+            return None
+        if nm == "len_trim" and len(args) >= 1:
+            carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"xf_len_trim({carg})"
+        if nm == "index" and len(args) >= 2:
+            s = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            sub = _convert_expr(args[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"xf_index({s}, {sub})"
+        if nm in {"count", "any", "all"} and len(args) >= 1 and re.fullmatch(r"[a-z_]\w*", args[0], re.IGNORECASE):
+            arr = args[0].lower()
+            v = vars_map.get(arr)
+            if v is None or not v.is_array:
+                return None
+            dparts = _resolved_dim_parts(v, arr, assumed_extents)
+            rank = max(1, len(dparts))
+            if rank > 2:
+                return None
+            if rank >= 2 and len(dparts) >= 2:
+                d1 = _convert_expr(dparts[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                d2 = _convert_expr(dparts[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                return f"{nm}_{rank}d_int({d1}, {d2}, {arr})"
+            n1 = _dim_product_from_parts(dparts, vars_map, real_type, byref_scalars, assumed_extents)
+            return f"{nm}_{rank}d_int({n1}, {arr})"
+        if nm == "dot_product" and len(args) >= 2 and re.fullmatch(r"[a-z_]\w*", args[0], re.IGNORECASE) and re.fullmatch(r"[a-z_]\w*", args[1], re.IGNORECASE):
+            x = args[0].lower()
+            y = args[1].lower()
+            vx = vars_map.get(x)
+            vy = vars_map.get(y)
+            if vx is None or vy is None or (not vx.is_array) or (not vy.is_array):
+                return None
+            dparts_x = _resolved_dim_parts(vx, x, assumed_extents)
+            dparts_y = _resolved_dim_parts(vy, y, assumed_extents)
+            if tuple(dparts_x) != tuple(dparts_y):
+                return None
+            rank = max(1, len(dparts_x))
+            if rank > 2:
+                return None
+            helper = _whole_array_helper_name("dot_product", vx, rank)
+            if rank >= 2 and len(dparts_x) >= 2:
+                d1 = _convert_expr(dparts_x[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                d2 = _convert_expr(dparts_x[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                return f"{helper}({d1}, {d2}, {x}, {y})"
+            n1 = _dim_product_from_parts(dparts_x, vars_map, real_type, byref_scalars, assumed_extents)
+            return f"{helper}({n1}, {x}, {y})"
+        return None
+
+    out = _rewrite_named_calls(out, _rewrite_intrinsic_call)
 
     # SUM lowering for simple whole-array forms: sum(x), sum(x2d)
     def _sum_repl(m: re.Match[str]) -> str:
@@ -1883,6 +1998,20 @@ def _inject_runtime_helpers(lines: List[str]) -> List[str]:
     need_maxval_1d_float = "maxval_1d_float(" in text
     need_maxval_1d_double = "maxval_1d_double(" in text
     need_maxval_1d_int = "maxval_1d_int(" in text
+    need_len_trim = "xf_len_trim(" in text
+    need_index = "xf_index(" in text
+    need_count_1d_int = "count_1d_int(" in text
+    need_count_2d_int = "count_2d_int(" in text
+    need_any_1d_int = "any_1d_int(" in text
+    need_any_2d_int = "any_2d_int(" in text
+    need_all_1d_int = "all_1d_int(" in text
+    need_all_2d_int = "all_2d_int(" in text
+    need_dot_product_1d_float = "dot_product_1d_float(" in text
+    need_dot_product_2d_float = "dot_product_2d_float(" in text
+    need_dot_product_1d_double = "dot_product_1d_double(" in text
+    need_dot_product_2d_double = "dot_product_2d_double(" in text
+    need_dot_product_1d_int = "dot_product_1d_int(" in text
+    need_dot_product_2d_int = "dot_product_2d_int(" in text
     if not (
         need_sum_1d_float
         or need_sum_2d_float
@@ -1906,6 +2035,20 @@ def _inject_runtime_helpers(lines: List[str]) -> List[str]:
         or need_maxval_1d_float
         or need_maxval_1d_double
         or need_maxval_1d_int
+        or need_len_trim
+        or need_index
+        or need_count_1d_int
+        or need_count_2d_int
+        or need_any_1d_int
+        or need_any_2d_int
+        or need_all_1d_int
+        or need_all_2d_int
+        or need_dot_product_1d_float
+        or need_dot_product_2d_float
+        or need_dot_product_1d_double
+        or need_dot_product_2d_double
+        or need_dot_product_1d_int
+        or need_dot_product_2d_int
     ):
         return lines
 
@@ -2142,6 +2285,155 @@ def _inject_runtime_helpers(lines: List[str]) -> List[str]:
                 "   int m = x[0];",
                 "   for (int i = 1; i < n; ++i) if (x[i] > m) m = x[i];",
                 "   return m;",
+                "}",
+                "",
+            ]
+        )
+    if need_len_trim:
+        helpers.extend(
+            [
+                "static int xf_len_trim(const char *s) {",
+                "   int n = (int) strlen(s);",
+                "   while (n > 0 && s[n - 1] == ' ') --n;",
+                "   return n;",
+                "}",
+                "",
+            ]
+        )
+    if need_index:
+        helpers.extend(
+            [
+                "static int xf_index(const char *s, const char *sub) {",
+                "   const char *p = strstr(s, sub);",
+                "   return p ? (int) (p - s) + 1 : 0;",
+                "}",
+                "",
+            ]
+        )
+    if need_count_1d_int:
+        helpers.extend(
+            [
+                "static int count_1d_int(const int n, const int *x) {",
+                "   int c = 0;",
+                "   for (int i = 0; i < n; ++i) if (x[i]) ++c;",
+                "   return c;",
+                "}",
+                "",
+            ]
+        )
+    if need_count_2d_int:
+        helpers.extend(
+            [
+                "static int count_2d_int(const int n1, const int n2, const int *x) {",
+                "   int c = 0;",
+                "   for (int i = 0; i < n1 * n2; ++i) if (x[i]) ++c;",
+                "   return c;",
+                "}",
+                "",
+            ]
+        )
+    if need_any_1d_int:
+        helpers.extend(
+            [
+                "static int any_1d_int(const int n, const int *x) {",
+                "   for (int i = 0; i < n; ++i) if (x[i]) return 1;",
+                "   return 0;",
+                "}",
+                "",
+            ]
+        )
+    if need_any_2d_int:
+        helpers.extend(
+            [
+                "static int any_2d_int(const int n1, const int n2, const int *x) {",
+                "   for (int i = 0; i < n1 * n2; ++i) if (x[i]) return 1;",
+                "   return 0;",
+                "}",
+                "",
+            ]
+        )
+    if need_all_1d_int:
+        helpers.extend(
+            [
+                "static int all_1d_int(const int n, const int *x) {",
+                "   for (int i = 0; i < n; ++i) if (!x[i]) return 0;",
+                "   return 1;",
+                "}",
+                "",
+            ]
+        )
+    if need_all_2d_int:
+        helpers.extend(
+            [
+                "static int all_2d_int(const int n1, const int n2, const int *x) {",
+                "   for (int i = 0; i < n1 * n2; ++i) if (!x[i]) return 0;",
+                "   return 1;",
+                "}",
+                "",
+            ]
+        )
+    if need_dot_product_1d_float:
+        helpers.extend(
+            [
+                "static float dot_product_1d_float(const int n, const float *x, const float *y) {",
+                "   float s = 0.0f;",
+                "   for (int i = 0; i < n; ++i) s += x[i] * y[i];",
+                "   return s;",
+                "}",
+                "",
+            ]
+        )
+    if need_dot_product_2d_float:
+        helpers.extend(
+            [
+                "static float dot_product_2d_float(const int n1, const int n2, const float *x, const float *y) {",
+                "   float s = 0.0f;",
+                "   for (int i = 0; i < n1 * n2; ++i) s += x[i] * y[i];",
+                "   return s;",
+                "}",
+                "",
+            ]
+        )
+    if need_dot_product_1d_double:
+        helpers.extend(
+            [
+                "static double dot_product_1d_double(const int n, const double *x, const double *y) {",
+                "   double s = 0.0;",
+                "   for (int i = 0; i < n; ++i) s += x[i] * y[i];",
+                "   return s;",
+                "}",
+                "",
+            ]
+        )
+    if need_dot_product_2d_double:
+        helpers.extend(
+            [
+                "static double dot_product_2d_double(const int n1, const int n2, const double *x, const double *y) {",
+                "   double s = 0.0;",
+                "   for (int i = 0; i < n1 * n2; ++i) s += x[i] * y[i];",
+                "   return s;",
+                "}",
+                "",
+            ]
+        )
+    if need_dot_product_1d_int:
+        helpers.extend(
+            [
+                "static int dot_product_1d_int(const int n, const int *x, const int *y) {",
+                "   int s = 0;",
+                "   for (int i = 0; i < n; ++i) s += x[i] * y[i];",
+                "   return s;",
+                "}",
+                "",
+            ]
+        )
+    if need_dot_product_2d_int:
+        helpers.extend(
+            [
+                "static int dot_product_2d_int(const int n1, const int n2, const int *x, const int *y) {",
+                "   int s = 0;",
+                "   for (int i = 0; i < n1 * n2; ++i) s += x[i] * y[i];",
+                "   return s;",
                 "}",
                 "",
             ]
