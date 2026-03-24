@@ -379,9 +379,10 @@ def find_implicit_none_undeclared_identifiers(
         "true", "false",
     }
     intrinsics = {
-        "sqrt", "real", "int", "nint", "mod", "modulo", "sum", "size", "kind", "max", "min", "sin", "cos", "tan",
+        "sqrt", "real", "int", "dble", "nint", "anint", "floor", "ceiling", "log10", "sign", "mod", "modulo",
+        "sum", "size", "shape", "lbound", "ubound", "allocated", "max", "min", "sin", "cos", "tan",
         "abs", "exp", "log", "random_number", "random_seed", "present", "product", "epsilon",
-        "reshape", "spread", "pack", "count", "norm2",
+        "reshape", "spread", "pack", "count", "any", "all", "dot_product", "index", "len_trim", "norm2",
         "int8", "int16", "int32", "int64", "real32", "real64", "real128",
     }
 
@@ -1894,7 +1895,7 @@ def _expr_is_declared_integer(expr: str, int_names: Set[str]) -> bool:
     if re.search(r"[^a-z0-9_+\-*/()\s]", s, re.IGNORECASE):
         return False
 
-    integer_intrinsics = {"int", "size", "lbound", "ubound", "len", "kind", "rank"}
+    integer_intrinsics = {"int", "nint", "floor", "ceiling", "size", "lbound", "ubound", "len", "kind", "rank", "count", "index", "len_trim"}
 
     # Reject likely function calls except known integer-valued intrinsics.
     for m in re.finditer(r"\b([a-z_]\w*)\s*\(", s, re.IGNORECASE):
@@ -1904,7 +1905,7 @@ def _expr_is_declared_integer(expr: str, int_names: Set[str]) -> bool:
 
     # Replace known integer-valued intrinsic calls with a scalar placeholder.
     # This avoids falsely treating their argument identifiers as standalone vars.
-    intr_pat = re.compile(r"\b(?:size|lbound|ubound|len|kind|rank|int)\s*\([^()]*\)", re.IGNORECASE)
+    intr_pat = re.compile(r"\b(?:size|lbound|ubound|len|kind|rank|int|nint|floor|ceiling|count|index|len_trim)\s*\([^()]*\)", re.IGNORECASE)
     prev = None
     while prev != s:
         prev = s
@@ -5171,7 +5172,8 @@ def inline_temp_assign_into_immediate_use(
                 continue
             m0 = occ[0]
             new_code_j = f"{code_j[:m0.start()]}{rhs}{code_j[m0.end():]}"
-            out[j] = f"{new_code_j}{comment_j}{_line_eol(out[j]) or chr(10)}"
+            eol_j = _line_eol(out[j]) or "\n"
+            out[j] = f"{new_code_j}{comment_j}{eol_j}"
             out[i] = ""
             removed_vars.add(var)
             i = j + 1
@@ -5415,18 +5417,31 @@ def _rhs_has_disallowed_calls(rhs: str, declared: Set[str]) -> bool:
     """True when RHS contains likely impure/unknown calls."""
     allowed_intrinsics = {
         "size",
+        "shape",
         "lbound",
         "ubound",
         "kind",
         "len",
+        "len_trim",
         "int",
+        "nint",
+        "anint",
         "real",
         "dble",
         "floor",
+        "ceiling",
         "sqrt",
         "abs",
         "min",
         "max",
+        "log10",
+        "sign",
+        "allocated",
+        "count",
+        "any",
+        "all",
+        "dot_product",
+        "index",
         "mod",
         "merge",
     }
