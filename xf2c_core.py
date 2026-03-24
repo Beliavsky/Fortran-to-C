@@ -3363,21 +3363,37 @@ def _transpile_unit(
             indent += 3
             loop_stack.append(v)
             continue
-        m_alloc = re.match(r"^allocate\s*\(\s*([a-z_]\w*)\s*\(\s*(.+)\s*\)\s*\)\s*$", code, re.IGNORECASE)
+        m_alloc = re.match(r"^allocate\s*\(\s*([a-z_]\w*)(?:\s*\(\s*(.*?)\s*\))?\s*(?:,\s*(source|mold)\s*=\s*(.+))?\s*\)\s*$", code, re.IGNORECASE)
         if m_alloc:
             an = m_alloc.group(1).lower()
             av = vars_map.get(an)
             if av is not None and av.is_array and av.is_allocatable:
-                shp_items = [x.strip() for x in _split_args_top_level(m_alloc.group(2)) if x.strip()]
                 rank = max(1, len(_dim_parts(av.dim)))
-                if len(shp_items) == rank:
-                    shp_c = [_convert_expr(s, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names) for s in shp_items]
+                shp_c = None
+                shp_text = m_alloc.group(2)
+                if shp_text is not None:
+                    shp_items = [x.strip() for x in _split_args_top_level(shp_text) if x.strip()]
+                    if len(shp_items) == rank:
+                        shp_c = [_convert_expr(s, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names) for s in shp_items]
+                attr_kind = (m_alloc.group(3) or "").lower()
+                attr_expr = (m_alloc.group(4) or "").strip()
+                if shp_c is None and attr_kind == "mold" and attr_expr:
+                    mold_name = attr_expr.lower()
+                    mv = vars_map.get(mold_name)
+                    if mv is not None and mv.is_array:
+                        mold_parts = _resolved_dim_parts(mv, mold_name, assumed_extents)
+                        if len(mold_parts) == rank:
+                            shp_c = [_convert_expr(s, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names) for s in mold_parts]
+                if shp_c is not None:
                     n_total = _dim_product_from_parts(shp_c, vars_map, real_type, byref_scalars, assumed_extents)
                     out.append(" " * indent + f"if ({an}) free({an});")
                     out.append(" " * indent + f"{an} = ({av.ctype}*) malloc(sizeof({av.ctype}) * {n_total});")
                     out.append(" " * indent + f"if (!{an} && ({n_total}) > 0) return 1;")
                     for k, en in enumerate(_alloc_extent_names(an, rank)):
                         out.append(" " * indent + f"{en} = {shp_c[k]};")
+                    if attr_kind == "source" and attr_expr:
+                        src_c = _convert_expr(attr_expr, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        out.append(" " * indent + f"for (int __i_{an} = 0; __i_{an} < ({n_total}); ++__i_{an}) {an}[__i_{an}] = {src_c};")
                     continue
             out.append(" " * indent + f"/* unsupported: {code} */")
             continue
