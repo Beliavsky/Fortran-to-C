@@ -196,6 +196,199 @@ def _simplify_int_expr_text(expr: str) -> str:
     return str(v) if v is not None else expr
 
 
+def _eval_int_expr_with_params(expr: str, vars_map: Dict[str, Var]) -> Optional[int]:
+    s = expr.strip()
+    if not s:
+        return None
+    pat = re.compile(r"\b[a-z_]\w*\b", re.IGNORECASE)
+    prev = None
+    while s != prev:
+        prev = s
+        changed = False
+        def repl(m: re.Match[str]) -> str:
+            nonlocal changed
+            name = m.group(0).lower()
+            v = vars_map.get(name)
+            if v is None or not v.is_param or v.is_array or v.init is None:
+                return m.group(0)
+            raw = v.init.replace("_dp", "").replace("_DP", "")
+            iv = _eval_int_expr(raw)
+            if iv is None:
+                return m.group(0)
+            changed = True
+            return str(iv)
+        s = pat.sub(repl, s)
+        if not changed:
+            break
+    return _eval_int_expr(s)
+
+
+
+def _is_fortran_string_literal(text: str) -> bool:
+    t = text.strip()
+    return (len(t) >= 2 and ((t[0] == "'" and t[-1] == "'") or (t[0] == '"' and t[-1] == '"')))
+
+
+def _unquote_fortran_string_literal(text: str) -> str:
+    t = text.strip()
+    if len(t) >= 2 and t[0] == "'" and t[-1] == "'":
+        return t[1:-1].replace("''", "'")
+    if len(t) >= 2 and t[0] == '"' and t[-1] == '"':
+        return t[1:-1].replace('""', '"')
+    return t
+
+
+def _parse_basic_format_tokens(fmt_text: str) -> List[Dict[str, object]]:
+    """Parse a small subset of Fortran character format strings.
+
+    Supports literals, x/nx spacing, a, iw/i0, fw.d, ew.d, esw.d, gw.d,
+    repeated descriptors like 2f7.2, and repeated groups like 3(i0,1x).
+    """
+    if not _is_fortran_string_literal(fmt_text):
+        return []
+    body = _unquote_fortran_string_literal(fmt_text).strip()
+    if body.startswith('(') and body.endswith(')'):
+        body = body[1:-1].strip()
+
+    def parse_list(src: str) -> List[Dict[str, object]]:
+        toks: List[Dict[str, object]] = []
+        for raw in _split_args_top_level(src):
+            item = raw.strip()
+            if not item:
+                continue
+            toks.extend(parse_item(item))
+        return toks
+
+    def parse_item(item: str) -> List[Dict[str, object]]:
+        item = item.strip()
+        if not item:
+            return []
+        mgrp = re.match(r'^([0-9]+)\s*\((.*)\)$', item, re.IGNORECASE)
+        if mgrp:
+            rep = int(mgrp.group(1))
+            inner = parse_list(mgrp.group(2).strip())
+            return inner * rep
+        if _is_fortran_string_literal(item):
+            return [{"kind": "literal", "text": _unquote_fortran_string_literal(item)}]
+        mrep = re.match(r'^([0-9]+)\s*(.*)$', item, re.IGNORECASE)
+        rep = 1
+        desc = item
+        if mrep:
+            cand = (mrep.group(2) or '').strip()
+            if cand:
+                rep = int(mrep.group(1))
+                desc = cand
+        dl = desc.lower().strip()
+        if re.fullmatch(r'[0-9]*x', dl):
+            nsp = int(dl[:-1] or '1')
+            return [{"kind": "space", "count": nsp}] * rep
+        if dl.startswith('es'):
+            m = re.match(r'^es([0-9]+)(?:\.([0-9]+))?$', dl)
+            if m:
+                w = int(m.group(1))
+                p = int(m.group(2) or '6')
+                return [{"kind": "data", "desc": "es", "width": w, "prec": p}] * rep
+        for pref in ('i', 'f', 'e', 'g', 'a', 'l'):
+            if dl.startswith(pref):
+                if pref == 'a':
+                    m = re.match(r'^a([0-9]+)?$', dl)
+                    if m:
+                        w = m.group(1)
+                        return [{"kind": "data", "desc": 'a', "width": int(w) if w else None}] * rep
+                elif pref == 'i':
+                    m = re.match(r'^i([0-9]+)$', dl)
+                    if m:
+                        w = int(m.group(1))
+                        return [{"kind": "data", "desc": 'i', "width": w}] * rep
+                elif pref == 'l':
+                    m = re.match(r'^l([0-9]+)?$', dl)
+                    if m:
+                        w = m.group(1)
+                        return [{"kind": "data", "desc": 'l', "width": int(w) if w else None}] * rep
+                else:
+                    m = re.match(rf'^{pref}([0-9]+)(?:\.([0-9]+))?$', dl)
+                    if m:
+                        w = int(m.group(1))
+                        p = int(m.group(2) or '6')
+                        return [{"kind": "data", "desc": pref, "width": w, "prec": p}] * rep
+        return []
+
+    return parse_list(body)
+
+
+def _printf_fmt_for_basic_format_token(tok: Dict[str, object], ctype: str) -> str:
+    desc = str(tok.get('desc', '')).lower()
+    width = tok.get('width')
+    prec = tok.get('prec')
+    if desc == 'i':
+        return f"%{width}d" if width not in {None, 0} else "%d"
+    if desc in {'f'}:
+        w = int(width) if width is not None else 0
+        p = int(prec) if prec is not None else 6
+        return f"%{w}.{p}f" if w > 0 else f"%.{p}f"
+    if desc in {'e', 'es'}:
+        w = int(width) if width is not None else 0
+        p = int(prec) if prec is not None else 6
+        return f"%{w}.{p}e" if w > 0 else f"%.{p}e"
+    if desc == 'g':
+        w = int(width) if width is not None else 0
+        p = int(prec) if prec is not None else 6
+        return f"%{w}.{p}g" if w > 0 else f"%.{p}g"
+    if desc == 'a':
+        return "%s"
+    if desc == 'l':
+        return "%d"
+    return "%g" if (ctype or '').lower() != 'int' else "%d"
+
+
+def _emit_formatted_1d_array_output(
+    out: List[str],
+    indent: int,
+    arr_name: str,
+    arr_var: Var,
+    fmt_text: str,
+    vars_map: Dict[str, Var],
+    real_type: str,
+    byref_scalars: set[str],
+    assumed_extents: Dict[str, List[str]],
+    proc_arg_extent_names: Dict[str, List[List[str]]],
+) -> bool:
+    toks = _parse_basic_format_tokens(fmt_text)
+    if not toks:
+        return False
+    if not any(tok.get('kind') == 'data' for tok in toks):
+        return False
+    if arr_var.is_allocatable:
+        npr = _dim_product_from_parts(
+            _resolved_dim_parts(arr_var, arr_name, assumed_extents),
+            vars_map,
+            real_type,
+            byref_scalars,
+            assumed_extents,
+        )
+    else:
+        npr = _dim_product_expr(arr_var.dim or '1', vars_map, real_type, byref_scalars, assumed_extents)
+    ctype = (arr_var.ctype or real_type).lower()
+    out.append(' ' * indent + '{')
+    out.append(' ' * (indent + 3) + 'int __idx_fmt = 0;')
+    out.append(' ' * (indent + 3) + f'while (__idx_fmt < {npr}) {{')
+    for tok in toks:
+        kind = tok.get('kind')
+        if kind == 'space':
+            nsp = int(tok.get('count', 1))
+            lit = (' ' * nsp).replace('\\', '\\\\').replace('\"', '\\\"')
+            out.append(' ' * (indent + 6) + f'printf("%s", "{lit}");')
+        elif kind == 'literal':
+            lit = str(tok.get('text', '')).replace('\\', '\\\\').replace('\"', '\\\"')
+            out.append(' ' * (indent + 6) + f'printf("%s", "{lit}");')
+        elif kind == 'data':
+            pf = _printf_fmt_for_basic_format_token(tok, ctype).replace('\\', '\\\\').replace('\"', '\\\"')
+            out.append(' ' * (indent + 6) + f'if (__idx_fmt < {npr}) printf("{pf}", {arr_name}[__idx_fmt++]);')
+    out.append(' ' * (indent + 6) + 'printf("\\n");')
+    out.append(' ' * (indent + 3) + '}')
+    out.append(' ' * indent + '}')
+    return True
+
 def _replace_pow(expr: str) -> str:
     # Conservative repeated replacement for simple operands.
     var = r"[a-z_]\w*(?:\[[^\[\]]+\])*"
@@ -1569,10 +1762,10 @@ def _emit_decl(nm: str, v: Var, vars_map: Dict[str, Var], real_type: str, for_ma
         return f"{prefix}{const_prefix}{v.ctype} {nm}[{dim}];"
     if v.is_param:
         raw_init = (v.init or "0").replace("_dp", "").replace("_DP", "")
-        val = _eval_int_expr(raw_init)
+        val = _eval_int_expr_with_params(raw_init, vars_map)
         init = _convert_expr(v.init or "0", vars_map, real_type)
         if val is not None:
-            return f"{prefix}const int {nm} = {val};"
+            return f"{prefix}enum {{ {nm} = {val} }};"
         return f"{prefix}const int {nm} = {init};"
     if v.is_external:
         return f"{prefix}{v.ctype} (*{nm})(...);"
@@ -3188,6 +3381,19 @@ def _transpile_unit(
             out.append(" " * indent + f"{callee}({', '.join(cargs)});")
             continue
 
+        m_print_fmt = re.match(r'^print\s*(.+?)\s*,\s*(.+)$', code, re.IGNORECASE)
+        if m_print_fmt and m_print_fmt.group(1).strip() != '*':
+            fmt_raw = m_print_fmt.group(1).strip()
+            items = [x.strip() for x in _split_args_top_level(m_print_fmt.group(2)) if x.strip()]
+            if _is_fortran_string_literal(fmt_raw) and len(items) == 1:
+                m_arr_fmt = re.match(r'^([a-z_]\w*)$', items[0], re.IGNORECASE)
+                if m_arr_fmt:
+                    an_fmt = m_arr_fmt.group(1).lower()
+                    av_fmt = vars_map.get(an_fmt)
+                    if av_fmt is not None and av_fmt.is_array and len(_resolved_dim_parts(av_fmt, an_fmt, assumed_extents)) == 1:
+                        if _emit_formatted_1d_array_output(out, indent, an_fmt, av_fmt, fmt_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names):
+                            continue
+
         m_print = re.match(r"^print\s*\*\s*,\s*(.+)$", code, re.IGNORECASE)
         if m_print:
             raw_items = [x.strip() for x in _split_args_top_level(m_print.group(1)) if x.strip()]
@@ -3827,6 +4033,17 @@ def _transpile_unit(
             # Support formatted/list-directed WRITE to stdout, including
             # USE iso_fortran_env, ONLY: output_unit ; write(unit=output_unit,...)
             if write_to_stdout:
+                if fmt_txt is not None and _is_fortran_string_literal(fmt_txt):
+                    tail_fmt = tail[1:].strip() if tail.startswith(",") else tail
+                    items_fmt = [x.strip() for x in _split_args_top_level(tail_fmt) if x.strip()]
+                    if len(items_fmt) == 1:
+                        m_arr_fmt = re.match(r'^([a-z_]\w*)$', items_fmt[0], re.IGNORECASE)
+                        if m_arr_fmt:
+                            an_fmt = m_arr_fmt.group(1).lower()
+                            av_fmt = vars_map.get(an_fmt)
+                            if av_fmt is not None and av_fmt.is_array and len(_resolved_dim_parts(av_fmt, an_fmt, assumed_extents)) == 1:
+                                if _emit_formatted_1d_array_output(out, indent, an_fmt, av_fmt, fmt_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names):
+                                    continue
                 if tail.startswith(","):
                     tail = tail[1:].strip()
                 if not tail:
