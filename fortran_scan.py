@@ -379,11 +379,11 @@ def find_implicit_none_undeclared_identifiers(
         "true", "false",
     }
     intrinsics = {
-        "sqrt", "real", "dble", "sum", "size", "kind", "max", "min", "sin", "cos", "tan",
-        "abs", "exp", "log", "log10", "random_number", "random_seed", "present", "product", "epsilon",
+        "sqrt", "real", "dble", "int", "nint", "anint", "aint", "floor", "ceiling",
+        "mod", "modulo", "sign", "log10",
+        "sum", "size", "kind", "max", "min", "sin", "cos", "tan",
+        "abs", "exp", "log", "random_number", "random_seed", "present", "product", "epsilon",
         "reshape", "spread", "pack", "count", "norm2",
-        "int", "nint", "anint", "aint", "floor", "ceiling", "mod", "modulo", "sign",
-        "allocated", "lbound", "ubound", "shape", "len_trim", "index", "any", "all", "dot_product",
         "int8", "int16", "int32", "int64", "real32", "real64", "real128",
     }
 
@@ -806,7 +806,7 @@ def validate_fortran_basic_statements(text: str) -> List[str]:
             if not unit_stack:
                 in_implicit_main = True
             continue
-        if re.match(r"^print\s*(?:\*|'.*'|\".*\")\s*,", low):
+        if re.match(r"^print\s*\*\s*,", low) or re.match(r'^print\s*[\'"].+[\'"]\s*,', s, re.IGNORECASE):
             if not unit_stack:
                 in_implicit_main = True
             continue
@@ -1896,7 +1896,7 @@ def _expr_is_declared_integer(expr: str, int_names: Set[str]) -> bool:
     if re.search(r"[^a-z0-9_+\-*/()\s]", s, re.IGNORECASE):
         return False
 
-    integer_intrinsics = {"int", "nint", "floor", "ceiling", "size", "lbound", "ubound", "len", "kind", "rank"}
+    integer_intrinsics = {"int", "size", "lbound", "ubound", "len", "kind", "rank"}
 
     # Reject likely function calls except known integer-valued intrinsics.
     for m in re.finditer(r"\b([a-z_]\w*)\s*\(", s, re.IGNORECASE):
@@ -5173,8 +5173,8 @@ def inline_temp_assign_into_immediate_use(
                 continue
             m0 = occ[0]
             new_code_j = f"{code_j[:m0.start()]}{rhs}{code_j[m0.end():]}"
-            eol_j = _line_eol(out[j]) or "\n"
-            out[j] = f"{new_code_j}{comment_j}{eol_j}"
+            eol = _line_eol(out[j]) or "\n"
+            out[j] = f"{new_code_j}{comment_j}{eol}"
             out[i] = ""
             removed_vars.add(var)
             i = j + 1
@@ -5422,28 +5422,15 @@ def _rhs_has_disallowed_calls(rhs: str, declared: Set[str]) -> bool:
         "ubound",
         "kind",
         "len",
-        "len_trim",
         "int",
-        "nint",
-        "anint",
-        "aint",
         "real",
         "dble",
         "floor",
-        "ceiling",
         "sqrt",
         "abs",
         "min",
         "max",
         "mod",
-        "modulo",
-        "log10",
-        "sign",
-        "count",
-        "all",
-        "any",
-        "dot_product",
-        "index",
         "merge",
     }
     for m in re.finditer(r"([a-z][a-z0-9_]*)\s*\(", rhs, re.IGNORECASE):
