@@ -1424,7 +1424,7 @@ def _parse_decls(
             # Normalize group layout across the two accepted real-decl forms.
             m_use = m_real if m_real is not None else m_real_attr
             assert m_use is not None
-            if m_use.re.pattern.startswith("^real\s*\("):
+            if m_use.re.pattern.startswith(r"^real\s*\("):
                 kind_tok = (m_use.group(1) or "").strip().lower()
                 attrs = (m_use.group(2) or "").lower()
                 m_intent = re.search(r"intent\s*\(\s*(in|out|inout)\s*\)", attrs, re.IGNORECASE)
