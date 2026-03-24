@@ -297,6 +297,28 @@ def split_fortran_units_simple(text: str) -> List[Dict[str, object]]:
             i = next_i
             continue
         i += 1
+    if not out:
+        body: List[str] = []
+        body_line_nos: List[int] = []
+        for lineno, stmt in stmts:
+            low = stmt.strip().lower()
+            if low in {'end', 'end program'}:
+                continue
+            if stmt:
+                body.append(stmt)
+                body_line_nos.append(lineno)
+        if body:
+            out.append({
+                'kind': 'program',
+                'name': 'main',
+                'args': [],
+                'result': None,
+                'body_lines': body,
+                'body_line_nos': body_line_nos,
+                'header_line_no': body_line_nos[0] if body_line_nos else 1,
+                'body_start_line_no': body_line_nos[0] if body_line_nos else 1,
+                'source_lines': lines,
+            })
     return out
 
 
