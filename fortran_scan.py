@@ -189,17 +189,91 @@ def strip_comment(line: str) -> str:
 
 
 def split_fortran_units_simple(text: str) -> List[Dict[str, object]]:
-    """Split source into simple top-level units (function/program).
+    """Split free-form Fortran into top-level and internal program units.
 
-    Returned entries are dicts with keys:
-    - `kind`: `"function"`, `"subroutine"` or `"program"`
-    - `name`: unit name (lowercase)
-    - `args`: list of dummy names (for function; may be empty)
-    - `result`: function result name or ``None``
-    - `body_lines`: raw body lines between header and end
+    Returns dicts with keys: kind, name, args, result, body_lines,
+    body_line_nos, header_line_no, body_start_line_no, source_lines.
+    Internal procedures are returned as separate units before their parent unit,
+    and are excluded from the parent's executable body.
     """
     lines = [ln.rstrip("\r\n") for ln in text.splitlines()]
     stmts = iter_fortran_statements(lines)
+
+    proc_hdr_re = re.compile(
+        r"^(?:(?:pure|elemental|impure|recursive|module)\s+)*(?:(?:integer|real(?:\s*\([^)]*\))?|logical|character(?:\s*\([^)]*\))?|complex(?:\s*\([^)]*\))?|double\s+precision)\s+)?(function|subroutine)\s+([a-z_]\w*)\s*(\([^)]*\))?(?:\s*result\s*\(\s*([a-z_]\w*)\s*\))?\s*$",
+        re.IGNORECASE,
+    )
+    prog_hdr_re = re.compile(r"^program\s+([a-z_]\w*)\s*$", re.IGNORECASE)
+
+    def _parse_proc_header(code: str):
+        m = proc_hdr_re.match(code)
+        if not m:
+            return None
+        kind = m.group(1).lower()
+        name = m.group(2)
+        arg_text = (m.group(3) or "").strip()
+        args = [a.strip() for a in arg_text[1:-1].split(",") if a.strip()] if arg_text else []
+        result = m.group(4).strip() if (kind == 'function' and m.group(4)) else None
+        return kind, name, args, result
+
+    def _parse_unit(i: int):
+        hdr_lineno, code = stmts[i]
+        low = code.lower()
+        prog = prog_hdr_re.match(low)
+        ph = _parse_proc_header(low)
+        if ph:
+            kind, name, args, result = ph
+            end_re = re.compile(rf"^end\s+{kind}\b", re.IGNORECASE)
+        elif prog:
+            kind, name, args, result = 'program', prog.group(1), [], None
+            end_re = re.compile(r"^end\s+program\b", re.IGNORECASE)
+        else:
+            return [], i + 1
+
+        j = i + 1
+        body: List[str] = []
+        body_line_nos: List[int] = []
+        nested_units: List[Dict[str, object]] = []
+        in_contains = False
+        while j < len(stmts):
+            lineno_j, stmt_j = stmts[j]
+            c = stmt_j.strip()
+            low_j = c.lower()
+            if not in_contains:
+                if low_j == 'contains':
+                    in_contains = True
+                    j += 1
+                    continue
+                if end_re.match(low_j) or low_j == 'end':
+                    break
+                if stmt_j:
+                    body.append(stmt_j)
+                    body_line_nos.append(lineno_j)
+                j += 1
+                continue
+
+            if end_re.match(low_j) or low_j == 'end':
+                break
+            if prog_hdr_re.match(low_j) or _parse_proc_header(low_j):
+                inner, next_j = _parse_unit(j)
+                nested_units.extend(inner)
+                j = next_j
+                continue
+            j += 1
+
+        unit = {
+            'kind': kind,
+            'name': name,
+            'args': args,
+            'result': result,
+            'body_lines': body,
+            'body_line_nos': body_line_nos,
+            'header_line_no': hdr_lineno,
+            'body_start_line_no': body_line_nos[0] if body_line_nos else (hdr_lineno + 1),
+            'source_lines': lines,
+        }
+        return nested_units + [unit], j + 1
+
     out: List[Dict[str, object]] = []
     i = 0
     module_depth = 0
@@ -214,141 +288,14 @@ def split_fortran_units_simple(text: str) -> List[Dict[str, object]]:
             module_depth = max(0, module_depth - 1)
             i += 1
             continue
-        if low == "contains":
+        if low == 'contains':
             i += 1
             continue
-        m_fun = re.match(
-            r"^(?:(?:pure|elemental|impure|recursive|module)\s+)*(?:(?:integer|real(?:\s*\([^)]*\))?|logical|character(?:\s*\([^)]*\))?|complex(?:\s*\([^)]*\))?|double\s+precision)\s+)?function\s+([a-z_]\w*)\s*\(([^)]*)\)\s*(?:result\s*\(\s*([a-z_]\w*)\s*\))?\s*$",
-            low,
-            re.IGNORECASE,
-        )
-        m_sub = re.match(
-            r"^(?:(?:pure|elemental|impure|recursive|module)\s+)*subroutine\s+([a-z_]\w*)\s*\(([^)]*)\)\s*$",
-            low,
-            re.IGNORECASE,
-        )
-        m_prog = re.match(r"^program\s+([a-z_]\w*)\s*$", low, re.IGNORECASE)
-        if m_fun:
-            name = m_fun.group(1)
-            args = [a.strip() for a in m_fun.group(2).split(",") if a.strip()]
-            result = m_fun.group(3).strip() if m_fun.group(3) else None
-            j = i + 1
-            body: List[str] = []
-            body_line_nos: List[int] = []
-            while j < len(stmts):
-                lineno_j, stmt_j = stmts[j]
-                c = stmt_j.strip().lower()
-                if re.match(r"^end\s+function\b", c) or c == "end":
-                    break
-                if stmt_j:
-                    body.append(stmt_j)
-                    body_line_nos.append(lineno_j)
-                j += 1
-            out.append(
-                {
-                    "kind": "function",
-                    "name": name,
-                    "args": args,
-                    "result": result,
-                    "body_lines": body,
-                    "body_line_nos": body_line_nos,
-                    "header_line_no": hdr_lineno,
-                    "body_start_line_no": body_line_nos[0] if body_line_nos else (hdr_lineno + 1),
-                    "source_lines": lines,
-                }
-            )
-            i = j + 1
+        units_here, next_i = _parse_unit(i)
+        if units_here:
+            out.extend(units_here)
+            i = next_i
             continue
-        if m_sub:
-            name = m_sub.group(1)
-            args = [a.strip() for a in m_sub.group(2).split(",") if a.strip()]
-            j = i + 1
-            body: List[str] = []
-            body_line_nos: List[int] = []
-            while j < len(stmts):
-                lineno_j, stmt_j = stmts[j]
-                c = stmt_j.strip().lower()
-                if re.match(r"^end\s+subroutine\b", c) or c == "end":
-                    break
-                if stmt_j:
-                    body.append(stmt_j)
-                    body_line_nos.append(lineno_j)
-                j += 1
-            out.append(
-                {
-                    "kind": "subroutine",
-                    "name": name,
-                    "args": args,
-                    "result": None,
-                    "body_lines": body,
-                    "body_line_nos": body_line_nos,
-                    "header_line_no": hdr_lineno,
-                    "body_start_line_no": body_line_nos[0] if body_line_nos else (hdr_lineno + 1),
-                    "source_lines": lines,
-                }
-            )
-            i = j + 1
-            continue
-        if m_prog:
-            name = m_prog.group(1)
-            j = i + 1
-            body = []
-            body_line_nos: List[int] = []
-            while j < len(stmts):
-                lineno_j, stmt_j = stmts[j]
-                c = stmt_j.strip().lower()
-                if re.match(r"^end\s+program\b", c) or c == "end":
-                    break
-                if stmt_j:
-                    body.append(stmt_j)
-                    body_line_nos.append(lineno_j)
-                j += 1
-            out.append(
-                {
-                    "kind": "program",
-                    "name": name,
-                    "args": [],
-                    "result": None,
-                    "body_lines": body,
-                    "body_line_nos": body_line_nos,
-                    "header_line_no": hdr_lineno,
-                    "body_start_line_no": body_line_nos[0] if body_line_nos else (hdr_lineno + 1),
-                    "source_lines": lines,
-                }
-            )
-            i = j + 1
-            continue
-        # Implicit main program (no PROGRAM statement): consume top-level
-        # executable/declaration statements until bare END / END PROGRAM.
-        if module_depth == 0 and low != "contains":
-            j = i
-            body: List[str] = []
-            body_line_nos: List[int] = []
-            while j < len(stmts):
-                lineno_j, stmt_j = stmts[j]
-                c = stmt_j.strip().lower()
-                if re.match(r"^end\s+program\b", c) or c == "end":
-                    break
-                if stmt_j:
-                    body.append(stmt_j)
-                    body_line_nos.append(lineno_j)
-                j += 1
-            if body:
-                out.append(
-                    {
-                        "kind": "program",
-                        "name": "main",
-                        "args": [],
-                        "result": None,
-                        "body_lines": body,
-                        "body_line_nos": body_line_nos,
-                        "header_line_no": hdr_lineno,
-                        "body_start_line_no": body_line_nos[0] if body_line_nos else hdr_lineno,
-                        "source_lines": lines,
-                    }
-                )
-                i = j + 1
-                continue
         i += 1
     return out
 
@@ -371,7 +318,7 @@ def find_implicit_none_undeclared_identifiers(
 
     keywords = {
         "do", "end", "if", "then", "else", "call", "print", "write", "read",
-        "open", "close", "result", "function", "program", "module", "contains",
+        "open", "close", "result", "function", "subroutine", "program", "module", "contains",
         "use", "only", "implicit", "none", "intent", "in", "out", "inout", "return",
         "real", "integer", "logical", "character", "complex", "type", "class",
         "kind", "len", "parameter", "optional", "double", "precision", "select", "case", "default",
@@ -379,11 +326,10 @@ def find_implicit_none_undeclared_identifiers(
         "true", "false",
     }
     intrinsics = {
-        "sqrt", "real", "dble", "int", "nint", "anint", "aint", "floor", "ceiling",
-        "mod", "modulo", "sign", "log10",
-        "sum", "size", "kind", "max", "min", "sin", "cos", "tan",
+        "sqrt", "real", "int", "dble", "nint", "anint", "aint", "floor", "ceiling", "log10", "sign", "mod", "modulo",
+        "sum", "size", "shape", "lbound", "ubound", "allocated", "max", "min", "sin", "cos", "tan",
         "abs", "exp", "log", "random_number", "random_seed", "present", "product", "epsilon",
-        "reshape", "spread", "pack", "count", "norm2",
+        "reshape", "spread", "pack", "count", "any", "all", "dot_product", "index", "len_trim", "norm2",
         "int8", "int16", "int32", "int64", "real32", "real64", "real128",
     }
 
@@ -806,7 +752,15 @@ def validate_fortran_basic_statements(text: str) -> List[str]:
             if not unit_stack:
                 in_implicit_main = True
             continue
-        if re.match(r"^print\s*\*\s*,", low) or re.match(r'^print\s*[\'"].+[\'"]\s*,', s, re.IGNORECASE):
+        if re.match(r"^(?:public|private)(?:\s*::\s*.*)?$", low):
+            if not unit_stack:
+                in_implicit_main = True
+            continue
+        if re.match(r'^print\s*\*\s*,', low):
+            if not unit_stack:
+                in_implicit_main = True
+            continue
+        if re.match(r'^print\s*(?:[^,]|\([^)]*\)|"(?:[^"]|"")*"|\'(?:[^\']|\'\')*\')+\s*,\s*.+$', low):
             if not unit_stack:
                 in_implicit_main = True
             continue
@@ -1896,7 +1850,7 @@ def _expr_is_declared_integer(expr: str, int_names: Set[str]) -> bool:
     if re.search(r"[^a-z0-9_+\-*/()\s]", s, re.IGNORECASE):
         return False
 
-    integer_intrinsics = {"int", "size", "lbound", "ubound", "len", "kind", "rank"}
+    integer_intrinsics = {"int", "nint", "floor", "ceiling", "size", "lbound", "ubound", "len", "kind", "rank", "count", "index", "len_trim"}
 
     # Reject likely function calls except known integer-valued intrinsics.
     for m in re.finditer(r"\b([a-z_]\w*)\s*\(", s, re.IGNORECASE):
@@ -1906,7 +1860,7 @@ def _expr_is_declared_integer(expr: str, int_names: Set[str]) -> bool:
 
     # Replace known integer-valued intrinsic calls with a scalar placeholder.
     # This avoids falsely treating their argument identifiers as standalone vars.
-    intr_pat = re.compile(r"\b(?:size|lbound|ubound|len|kind|rank|int)\s*\([^()]*\)", re.IGNORECASE)
+    intr_pat = re.compile(r"\b(?:size|lbound|ubound|len|kind|rank|int|nint|floor|ceiling|count|index|len_trim)\s*\([^()]*\)", re.IGNORECASE)
     prev = None
     while prev != s:
         prev = s
@@ -5173,8 +5127,8 @@ def inline_temp_assign_into_immediate_use(
                 continue
             m0 = occ[0]
             new_code_j = f"{code_j[:m0.start()]}{rhs}{code_j[m0.end():]}"
-            eol = _line_eol(out[j]) or "\n"
-            out[j] = f"{new_code_j}{comment_j}{eol}"
+            eol_j = _line_eol(out[j]) or "\n"
+            out[j] = f"{new_code_j}{comment_j}{eol_j}"
             out[i] = ""
             removed_vars.add(var)
             i = j + 1
@@ -5418,18 +5372,33 @@ def _rhs_has_disallowed_calls(rhs: str, declared: Set[str]) -> bool:
     """True when RHS contains likely impure/unknown calls."""
     allowed_intrinsics = {
         "size",
+        "shape",
         "lbound",
         "ubound",
         "kind",
         "len",
+        "len_trim",
         "int",
+        "nint",
+        "anint",
+        "aint",
+        "aint",
         "real",
         "dble",
         "floor",
+        "ceiling",
         "sqrt",
         "abs",
         "min",
         "max",
+        "log10",
+        "sign",
+        "allocated",
+        "count",
+        "any",
+        "all",
+        "dot_product",
+        "index",
         "mod",
         "merge",
     }
