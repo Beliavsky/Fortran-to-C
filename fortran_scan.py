@@ -379,10 +379,11 @@ def find_implicit_none_undeclared_identifiers(
         "true", "false",
     }
     intrinsics = {
-        "sqrt", "real", "int", "dble", "nint", "anint", "floor", "ceiling", "log10", "sign", "mod", "modulo",
-        "sum", "size", "shape", "lbound", "ubound", "allocated", "max", "min", "sin", "cos", "tan",
-        "abs", "exp", "log", "random_number", "random_seed", "present", "product", "epsilon",
-        "reshape", "spread", "pack", "count", "any", "all", "dot_product", "index", "len_trim", "norm2",
+        "sqrt", "real", "dble", "sum", "size", "kind", "max", "min", "sin", "cos", "tan",
+        "abs", "exp", "log", "log10", "random_number", "random_seed", "present", "product", "epsilon",
+        "reshape", "spread", "pack", "count", "norm2",
+        "int", "nint", "anint", "aint", "floor", "ceiling", "mod", "modulo", "sign",
+        "allocated", "lbound", "ubound", "shape", "len_trim", "index", "any", "all", "dot_product",
         "int8", "int16", "int32", "int64", "real32", "real64", "real128",
     }
 
@@ -805,7 +806,7 @@ def validate_fortran_basic_statements(text: str) -> List[str]:
             if not unit_stack:
                 in_implicit_main = True
             continue
-        if re.match(r"^print\s*\*\s*,", low):
+        if re.match(r"^print\s*(?:\*|'.*'|\".*\")\s*,", low):
             if not unit_stack:
                 in_implicit_main = True
             continue
@@ -1895,7 +1896,7 @@ def _expr_is_declared_integer(expr: str, int_names: Set[str]) -> bool:
     if re.search(r"[^a-z0-9_+\-*/()\s]", s, re.IGNORECASE):
         return False
 
-    integer_intrinsics = {"int", "nint", "floor", "ceiling", "size", "lbound", "ubound", "len", "kind", "rank", "count", "index", "len_trim"}
+    integer_intrinsics = {"int", "nint", "floor", "ceiling", "size", "lbound", "ubound", "len", "kind", "rank"}
 
     # Reject likely function calls except known integer-valued intrinsics.
     for m in re.finditer(r"\b([a-z_]\w*)\s*\(", s, re.IGNORECASE):
@@ -1905,7 +1906,7 @@ def _expr_is_declared_integer(expr: str, int_names: Set[str]) -> bool:
 
     # Replace known integer-valued intrinsic calls with a scalar placeholder.
     # This avoids falsely treating their argument identifiers as standalone vars.
-    intr_pat = re.compile(r"\b(?:size|lbound|ubound|len|kind|rank|int|nint|floor|ceiling|count|index|len_trim)\s*\([^()]*\)", re.IGNORECASE)
+    intr_pat = re.compile(r"\b(?:size|lbound|ubound|len|kind|rank|int)\s*\([^()]*\)", re.IGNORECASE)
     prev = None
     while prev != s:
         prev = s
@@ -5417,7 +5418,6 @@ def _rhs_has_disallowed_calls(rhs: str, declared: Set[str]) -> bool:
     """True when RHS contains likely impure/unknown calls."""
     allowed_intrinsics = {
         "size",
-        "shape",
         "lbound",
         "ubound",
         "kind",
@@ -5426,6 +5426,7 @@ def _rhs_has_disallowed_calls(rhs: str, declared: Set[str]) -> bool:
         "int",
         "nint",
         "anint",
+        "aint",
         "real",
         "dble",
         "floor",
@@ -5434,15 +5435,15 @@ def _rhs_has_disallowed_calls(rhs: str, declared: Set[str]) -> bool:
         "abs",
         "min",
         "max",
+        "mod",
+        "modulo",
         "log10",
         "sign",
-        "allocated",
         "count",
-        "any",
         "all",
+        "any",
         "dot_product",
         "index",
-        "mod",
         "merge",
     }
     for m in re.finditer(r"([a-z][a-z0-9_]*)\s*\(", rhs, re.IGNORECASE):
