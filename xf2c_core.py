@@ -1762,11 +1762,12 @@ def _emit_decl(nm: str, v: Var, vars_map: Dict[str, Var], real_type: str, for_ma
         return f"{prefix}{const_prefix}{v.ctype} {nm}[{dim}];"
     if v.is_param:
         raw_init = (v.init or "0").replace("_dp", "").replace("_DP", "")
-        val = _eval_int_expr_with_params(raw_init, vars_map)
         init = _convert_expr(v.init or "0", vars_map, real_type)
-        if val is not None:
-            return f"{prefix}enum {{ {nm} = {val} }};"
-        return f"{prefix}const int {nm} = {init};"
+        if (v.ctype or "").lower() == "int":
+            val = _eval_int_expr_with_params(raw_init, vars_map)
+            if val is not None:
+                return f"{prefix}enum {{ {nm} = {val} }};"
+        return f"{prefix}const {v.ctype} {nm} = {init};"
     if v.is_external:
         return f"{prefix}{v.ctype} (*{nm})(...);"
         if v.init is not None:
@@ -4876,6 +4877,94 @@ def _transpile_unit(
     return out
 
 
+
+def _extract_module_parameter_maps(
+    text: str, real_type: str, kind_ctype_map: Dict[str, str]
+) -> tuple[Dict[str, Dict[str, Var]], Dict[str, str]]:
+    """Collect module-scope PARAMETER declarations and contained-procedure parents."""
+    lines = text.splitlines()
+    module_decl_lines: Dict[str, List[str]] = {}
+    proc_parent_module: Dict[str, str] = {}
+    current_module: Optional[str] = None
+    before_contains = False
+    for raw in lines:
+        code = _strip_comment(raw).strip()
+        if not code:
+            continue
+        m_mod = re.match(r"^module\s+([a-z_]\w*)\b", code, re.IGNORECASE)
+        if m_mod and not re.match(r"^module\s+procedure\b", code, re.IGNORECASE):
+            current_module = m_mod.group(1).lower()
+            before_contains = True
+            module_decl_lines.setdefault(current_module, [])
+            continue
+        if current_module is None:
+            continue
+        if re.match(r"^end\s+module\b", code, re.IGNORECASE):
+            current_module = None
+            before_contains = False
+            continue
+        if re.match(r"^contains\b", code, re.IGNORECASE):
+            before_contains = False
+            continue
+        if before_contains:
+            module_decl_lines[current_module].append(code)
+            continue
+        m_proc = re.match(
+            r"^(?:[a-z_][\w()=,\s]*\s+)?(?:recursive\s+|pure\s+|elemental\s+)*"
+            r"(function|subroutine)\s+([a-z_]\w*)\b",
+            code,
+            re.IGNORECASE,
+        )
+        if m_proc:
+            proc_parent_module[m_proc.group(2).lower()] = current_module
+    module_param_maps: Dict[str, Dict[str, Var]] = {}
+    for mod_name, decl_lines in module_decl_lines.items():
+        pseudo = {"body_lines": decl_lines, "body_line_nos": [], "source_lines": []}
+        parsed = _parse_decls(pseudo, real_type, kind_ctype_map)
+        module_param_maps[mod_name] = {nm: v for nm, v in parsed.items() if v.is_param}
+    return module_param_maps, proc_parent_module
+
+
+def _imported_module_parameters_for_unit(
+    unit: Dict[str, object],
+    module_param_maps: Dict[str, Dict[str, Var]],
+    proc_parent_module: Dict[str, str],
+) -> Dict[str, Var]:
+    """Return module PARAMETERs visible in a unit via containment or USE."""
+    imported: Dict[str, Var] = {}
+    unit_name = str(unit.get("name", "")).lower()
+    parent_mod = proc_parent_module.get(unit_name)
+    if parent_mod and parent_mod in module_param_maps:
+        imported.update(dict(module_param_maps[parent_mod]))
+    for raw in unit.get("body_lines", []):
+        code = _strip_comment(str(raw)).strip()
+        m_use = re.match(r"^use\s+([a-z_]\w*)\b(?:\s*,\s*only\s*:\s*(.*))?$", code, re.IGNORECASE)
+        if not m_use:
+            continue
+        mod_name = m_use.group(1).lower()
+        params = module_param_maps.get(mod_name)
+        if not params:
+            continue
+        only_list = (m_use.group(2) or "").strip()
+        if not only_list:
+            imported.update(dict(params))
+            continue
+        for item in _split_args_top_level(only_list):
+            it = item.strip()
+            if not it:
+                continue
+            m_rename = re.match(r"^([a-z_]\w*)\s*=>\s*([a-z_]\w*)$", it, re.IGNORECASE)
+            if m_rename:
+                local_name = m_rename.group(1).lower()
+                use_name = m_rename.group(2).lower()
+                if use_name in params:
+                    imported[local_name] = params[use_name]
+                continue
+            nm = it.lower()
+            if nm in params:
+                imported[nm] = params[nm]
+    return imported
+
 def transpile_fortran_to_c(
     text: str, *, one_line: bool = False, validate: bool = True, annotate: bool = False
 ) -> str:
@@ -4910,6 +4999,12 @@ def transpile_fortran_to_c(
         "",
     ]
     decl_maps: List[Dict[str, Var]] = [_parse_decls(u, real_type, kind_ctype_map) for u in units]
+    module_param_maps, proc_parent_module = _extract_module_parameter_maps(text, real_type, kind_ctype_map)
+    for u, vmap in zip(units, decl_maps):
+        imported_params = _imported_module_parameters_for_unit(u, module_param_maps, proc_parent_module)
+        for nm, vv in imported_params.items():
+            if nm not in vmap:
+                vmap[nm] = vv
     # Infer simple dummy-argument traits from usage:
     # - mutated scalar dummy -> inout
     # - scalar dummy used as callee (f(...)) -> external procedure argument
