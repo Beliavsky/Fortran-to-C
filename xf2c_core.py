@@ -1233,7 +1233,7 @@ def _convert_expr(
         return f"({nm}){{{', '.join(cargs)}}}"
 
     out = _rewrite_named_calls(out, _rewrite_derived_ctor)
-    out = re.sub(r"(?i)\b([a-z_]\w*)%([a-z_]\w*)\b", r"\1.\2", out)
+    out = out.replace("%", ".")
     out = _rewrite_assumed_shape_calls(
         out, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names
     )
