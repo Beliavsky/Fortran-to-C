@@ -2551,6 +2551,30 @@ def _transpile_unit(
     source_lines: List[str] = list(unit.get("source_lines", []))
 
     byref_scalars: set[str] = set()
+    stdout_unit_names: set[str] = {"output_unit"}
+
+    for _raw_use in unit.get("body_lines", []):
+        _use_code = _strip_comment(_raw_use).strip()
+        m_use_iso = re.match(r"^use\s+iso_fortran_env\b(?:\s*,\s*only\s*:\s*(.*))?$", _use_code, re.IGNORECASE)
+        if not m_use_iso:
+            continue
+        only_list = (m_use_iso.group(1) or "").strip()
+        if not only_list:
+            stdout_unit_names.add("output_unit")
+            continue
+        for _item in _split_args_top_level(only_list):
+            _it = _item.strip()
+            if not _it:
+                continue
+            m_rename = re.match(r"^([a-z_]\w*)\s*=>\s*([a-z_]\w*)$", _it, re.IGNORECASE)
+            if m_rename:
+                local_name = m_rename.group(1).lower()
+                use_name = m_rename.group(2).lower()
+                if use_name == "output_unit":
+                    stdout_unit_names.add(local_name)
+                continue
+            if _it.lower() == "output_unit":
+                stdout_unit_names.add("output_unit")
 
     unit_name_l = str(unit.get("name", "")).lower()
     implicit_result_name = "__result"
@@ -3798,8 +3822,10 @@ def _transpile_unit(
                         unit_txt = val
                     elif key == "fmt":
                         fmt_txt = val
-            write_to_stdout = (unit_txt is not None and unit_txt.strip() == "*") or ctl.startswith("*")
-            # Support formatted WRITE to stdout: write(*,'(...)') items
+            unit_norm = unit_txt.strip().lower() if unit_txt is not None else ""
+            write_to_stdout = unit_norm == "*" or unit_norm in stdout_unit_names or ctl.startswith("*")
+            # Support formatted/list-directed WRITE to stdout, including
+            # USE iso_fortran_env, ONLY: output_unit ; write(unit=output_unit,...)
             if write_to_stdout:
                 if tail.startswith(","):
                     tail = tail[1:].strip()
