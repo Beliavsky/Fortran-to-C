@@ -445,6 +445,27 @@ def _emit_formatted_1d_array_output(
 
 def _format_item_ctype(expr: str, vars_map: Dict[str, Var], real_type: str) -> str:
     s = expr.strip()
+    def _is_int_expr(t: str) -> bool:
+        tt = t.strip()
+        if re.fullmatch(r'[+\-]?\d+', tt):
+            return True
+        m_name = re.fullmatch(r'([A-Za-z_]\w*)(?:\[[^\]]+\])?', tt)
+        if m_name:
+            vv = vars_map.get(m_name.group(1).lower())
+            return vv is not None and (vv.ctype or '').lower() == 'int'
+        m_merge_i = re.match(r'^merge\s*\((.*)\)$', tt, re.IGNORECASE)
+        if m_merge_i:
+            args_i = [x.strip() for x in _split_args_top_level(m_merge_i.group(1))]
+            return len(args_i) >= 2 and _is_int_expr(args_i[0]) and _is_int_expr(args_i[1])
+        if tt.startswith('(') and tt.endswith(')'):
+            inner = tt[1:-1].strip()
+            if inner:
+                return _is_int_expr(inner)
+        if re.fullmatch(r'[A-Za-z0-9_\[\]\s()+\-*/]+', tt):
+            toks = re.findall(r'[A-Za-z_]\w*(?:\[[^\]]+\])?|[+\-]?\d+', tt)
+            if toks:
+                return all(_is_int_expr(tok) for tok in toks if not re.fullmatch(r'[+\-]?\d+', tok) or True)
+        return False
     if _is_fortran_string_literal(s):
         return 'string'
     if re.fullmatch(r'[+\-]?\d+', s):
@@ -459,6 +480,19 @@ def _format_item_ctype(expr: str, vars_map: Dict[str, Var], real_type: str) -> s
         return 'string'
     if re.fullmatch(r'__n_[a-z_]\w*(?:_\d+)?', s, re.IGNORECASE):
         return 'int'
+    m_merge = re.match(r'^merge\s*\((.*)\)$', s, re.IGNORECASE)
+    if m_merge:
+        args = [x.strip() for x in _split_args_top_level(m_merge.group(1))]
+        if len(args) >= 2:
+            c0 = _format_item_ctype(args[0], vars_map, real_type)
+            c1 = _format_item_ctype(args[1], vars_map, real_type)
+            if c0 == 'string' or c1 == 'string':
+                return 'string'
+            if _is_int_expr(args[0]) and _is_int_expr(args[1]):
+                return 'int'
+            if c0 == 'int' and c1 == 'int':
+                return 'int'
+            return real_type.lower()
     m_sub_arr = re.match(r'^([a-z_]\w*)\s*\((.+)\)\s*\((.+):(.+)\)$', s, re.IGNORECASE)
     if m_sub_arr:
         vv = vars_map.get(m_sub_arr.group(1).lower())
@@ -476,6 +510,13 @@ def _format_item_ctype(expr: str, vars_map: Dict[str, Var], real_type: str) -> s
             if (vv.ctype or '').lower() == 'char *':
                 return 'string'
             return (vv.ctype or real_type).lower()
+    m_elem = re.fullmatch(r'([A-Za-z_]\w*)(?:\[[^\]]+\])?', s)
+    if m_elem:
+        vv = vars_map.get(m_elem.group(1).lower())
+        if vv is not None:
+            return (vv.ctype or real_type).lower()
+    if _is_int_expr(s):
+        return 'int'
     return real_type.lower()
 
 
@@ -5018,7 +5059,8 @@ def _transpile_unit(
                         for a in sorted(arrs0, key=len, reverse=True):
                             expr_i = re.sub(rf"\b{re.escape(a)}\b", f"{a}[i_pr]", expr_i, flags=re.IGNORECASE)
                         cit = _convert_expr(expr_i, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-                        _emit_list_directed_1d_value_stream(out, indent, cit, real_type.lower(), f"for (int i_pr = 0; i_pr < {npr}; ++i_pr)")
+                        cty_expr = _format_item_ctype(expr_i, vars_map, real_type)
+                        _emit_list_directed_1d_value_stream(out, indent, cit, cty_expr, f"for (int i_pr = 0; i_pr < {npr}; ++i_pr)")
                         continue
                         continue
             # Mixed list with one or more whole-array variables: print on one line.
