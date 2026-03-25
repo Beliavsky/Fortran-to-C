@@ -450,6 +450,17 @@ def _format_item_ctype(expr: str, vars_map: Dict[str, Var], real_type: str) -> s
         return 'int'
     if re.fullmatch(r"[+\-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eEdD][+\-]?\d+)?(?:_[a-z_]\w*)?", s):
         return real_type.lower()
+    if re.match(r'(?i)^rank\s*\(', s):
+        return 'int'
+    m_intr = re.match(r'(?i)^(size|lbound|ubound|shape)\s*\((.*)\)$', s)
+    if m_intr:
+        nm = m_intr.group(1).lower()
+        inner = m_intr.group(2).strip()
+        parts = [x.strip() for x in _split_args_top_level(inner) if x.strip()]
+        if nm == 'size':
+            return 'int'
+        if len(parts) >= 2:
+            return 'int'
     m = re.match(r'^([a-z_]\w*)$', s, re.IGNORECASE)
     if m:
         vv = vars_map.get(m.group(1).lower())
@@ -457,6 +468,39 @@ def _format_item_ctype(expr: str, vars_map: Dict[str, Var], real_type: str) -> s
             return (vv.ctype or real_type).lower() if not getattr(vv, 'is_char', False) else 'string'
     return real_type.lower()
 
+
+def _expand_intrinsic_array_list_item(
+    expr: str,
+    vars_map: Dict[str, Var],
+    real_type: str,
+    byref_scalars: set[str],
+    assumed_extents: Dict[str, List[str]],
+    proc_arg_extent_names: Dict[str, List[List[str]]],
+) -> Optional[List[str]]:
+    s = expr.strip()
+    m = re.match(r'(?i)^(shape|lbound|ubound)\s*\((.*)\)$', s)
+    if not m:
+        return None
+    nm = m.group(1).lower()
+    args = [x.strip() for x in _split_args_top_level(m.group(2)) if x.strip()]
+    if len(args) != 1:
+        return None
+    arr = args[0].lower()
+    v = vars_map.get(arr)
+    if v is None or not v.is_array:
+        return None
+    dparts = _resolved_dim_parts(v, arr, assumed_extents)
+    vals: List[str] = []
+    if nm == 'shape':
+        vals = [_dim_extent_expr(p, vars_map, real_type, byref_scalars, assumed_extents) for p in dparts]
+    elif nm == 'lbound':
+        vals = [_dim_lb_expr(p, vars_map, real_type, byref_scalars, assumed_extents) for p in dparts]
+    else:
+        for p in dparts:
+            lo = _dim_lb_expr(p, vars_map, real_type, byref_scalars, assumed_extents)
+            ext = _dim_extent_expr(p, vars_map, real_type, byref_scalars, assumed_extents)
+            vals.append(f"(({lo}) + ({ext}) - 1)")
+    return vals
 
 def _emit_list_directed_derived_var(
     out: List[str],
@@ -1021,6 +1065,64 @@ def _alloc_extent_names(name: str, rank: int) -> List[str]:
     return [f"__n_{base}_{k+1}" for k in range(rank)]
 
 
+def _parse_alloc_field_spec(fld_ctype: str) -> Optional[tuple[str, int, str]]:
+    m = re.match(r"^(.+?)\s+allocatable\[([^\[\]]+)\]$", (fld_ctype or '').strip())
+    if not m:
+        return None
+    base = m.group(1).strip()
+    dim = m.group(2).strip()
+    rank = len([x for x in _split_args_top_level(dim) if x.strip()])
+    return base, max(1, rank), dim
+
+
+def _lookup_derived_component(expr: str, vars_map: Dict[str, Var]) -> Optional[dict]:
+    parts = [x.strip().lower() for x in expr.split('%') if x.strip()]
+    if len(parts) < 2:
+        return None
+    first = parts[0]
+    vv = vars_map.get(first)
+    if vv is None:
+        return None
+    cur_type = (vv.ctype or '').lower()
+    container_parts = [first]
+    for k, fld in enumerate(parts[1:], start=1):
+        fields = _ACTIVE_DERIVED_TYPES.get(cur_type)
+        if not fields:
+            return None
+        found = None
+        for fn, fc in fields:
+            if fn.lower() == fld:
+                found = (fn, fc)
+                break
+        if found is None:
+            return None
+        fld_name, fld_ctype = found
+        alloc_info = _parse_alloc_field_spec(fld_ctype)
+        is_last = (k == len(parts) - 1)
+        if alloc_info is not None:
+            if not is_last:
+                return None
+            base, rank, dim = alloc_info
+            container_expr = '.'.join(container_parts)
+            field_expr = f"{container_expr}.{fld_name}"
+            if rank <= 1:
+                extent_exprs = [f"{container_expr}.__n_{fld_name}"]
+            else:
+                extent_exprs = [f"{container_expr}.__n_{fld_name}_{j+1}" for j in range(rank)]
+            return {
+                'container_expr': container_expr,
+                'field_name': fld_name,
+                'field_expr': field_expr,
+                'base_ctype': base,
+                'rank': rank,
+                'dim': dim,
+                'extent_exprs': extent_exprs,
+            }
+        cur_type = (fld_ctype or '').lower().strip()
+        container_parts.append(fld_name)
+    return None
+
+
 def _scan_balanced_parens(text: str, open_pos: int) -> Optional[int]:
     if open_pos < 0 or open_pos >= len(text) or text[open_pos] != "(":
         return None
@@ -1307,6 +1409,12 @@ def _convert_expr(
         if nm == "allocated" and len(args) >= 1:
             carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             return f"({carg} != NULL)"
+        if nm == "rank" and len(args) >= 1:
+            arr = args[0].lower()
+            v = vars_map.get(arr)
+            if v is not None and v.is_array:
+                return str(len(_resolved_dim_parts(v, arr, assumed_extents)))
+            return "0"
         if nm in {"lbound", "ubound", "shape"} and len(args) >= 1:
             arr = args[0].lower()
             v = vars_map.get(arr)
@@ -2135,6 +2243,8 @@ def _emit_decl(nm: str, v: Var, vars_map: Dict[str, Var], real_type: str, for_ma
     if v.init is not None:
         init = _convert_expr(v.init, vars_map, real_type)
         return f"{prefix}{v.ctype} {nm} = {init};"
+    if (v.ctype or '').lower() in _ACTIVE_DERIVED_TYPES:
+        return f"{prefix}{v.ctype} {nm} = {{0}};"
     return f"{prefix}{v.ctype} {nm};"
 
 
@@ -3363,37 +3473,38 @@ def _transpile_unit(
             indent += 3
             loop_stack.append(v)
             continue
-        m_alloc = re.match(r"^allocate\s*\(\s*([a-z_]\w*)(?:\s*\(\s*(.*?)\s*\))?\s*(?:,\s*(source|mold)\s*=\s*(.+))?\s*\)\s*$", code, re.IGNORECASE)
+        m_alloc = re.match(r"^allocate\s*\(\s*([a-z_]\w*)(?:\s*\(\s*(.*?)\s*\))?(?:\s*,\s*(source|mold)\s*=\s*(.+))?\s*\)\s*$", code, re.IGNORECASE)
         if m_alloc:
             an = m_alloc.group(1).lower()
+            shp_txt = (m_alloc.group(2) or "").strip()
+            kw = (m_alloc.group(3) or "").lower()
+            kw_val = (m_alloc.group(4) or "").strip()
             av = vars_map.get(an)
             if av is not None and av.is_array and av.is_allocatable:
                 rank = max(1, len(_dim_parts(av.dim)))
-                shp_c = None
-                shp_text = m_alloc.group(2)
-                if shp_text is not None:
-                    shp_items = [x.strip() for x in _split_args_top_level(shp_text) if x.strip()]
+                shp_c: List[str] = []
+                fill_source: Optional[str] = None
+                if shp_txt:
+                    shp_items = [x.strip() for x in _split_args_top_level(shp_txt) if x.strip()]
                     if len(shp_items) == rank:
                         shp_c = [_convert_expr(s, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names) for s in shp_items]
-                attr_kind = (m_alloc.group(3) or "").lower()
-                attr_expr = (m_alloc.group(4) or "").strip()
-                if shp_c is None and attr_kind == "mold" and attr_expr:
-                    mold_name = attr_expr.lower()
-                    mv = vars_map.get(mold_name)
+                elif kw == 'mold' and kw_val:
+                    mv = vars_map.get(kw_val.lower())
                     if mv is not None and mv.is_array:
-                        mold_parts = _resolved_dim_parts(mv, mold_name, assumed_extents)
-                        if len(mold_parts) == rank:
-                            shp_c = [_convert_expr(s, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names) for s in mold_parts]
-                if shp_c is not None:
+                        shp_c = _resolved_dim_parts(mv, kw_val.lower(), assumed_extents)
+                if kw == 'source' and kw_val:
+                    fill_source = _convert_expr(kw_val, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                if shp_c and len(shp_c) == rank:
                     n_total = _dim_product_from_parts(shp_c, vars_map, real_type, byref_scalars, assumed_extents)
                     out.append(" " * indent + f"if ({an}) free({an});")
                     out.append(" " * indent + f"{an} = ({av.ctype}*) malloc(sizeof({av.ctype}) * {n_total});")
                     out.append(" " * indent + f"if (!{an} && ({n_total}) > 0) return 1;")
                     for k, en in enumerate(_alloc_extent_names(an, rank)):
                         out.append(" " * indent + f"{en} = {shp_c[k]};")
-                    if attr_kind == "source" and attr_expr:
-                        src_c = _convert_expr(attr_expr, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-                        out.append(" " * indent + f"for (int __i_{an} = 0; __i_{an} < ({n_total}); ++__i_{an}) {an}[__i_{an}] = {src_c};")
+                    if fill_source is not None:
+                        out.append(" " * indent + f"for (int i_fill = 0; i_fill < {n_total}; ++i_fill) {{")
+                        out.append(" " * (indent + 3) + f"{an}[i_fill] = {fill_source};")
+                        out.append(" " * indent + "}")
                     continue
             out.append(" " * indent + f"/* unsupported: {code} */")
             continue
@@ -3782,6 +3893,17 @@ def _transpile_unit(
                 else:
                     items.append(rit)
             if len(items) == 1:
+                comp_info = _lookup_derived_component(items[0], vars_map)
+                if comp_info is not None and comp_info['rank'] == 1:
+                    npr = comp_info['extent_exprs'][0]
+                    an = comp_info['field_expr']
+                    cty = (comp_info['base_ctype'] or real_type).lower()
+                    efmt = "%12d" if cty == "int" else "%13.6f"
+                    sep = "" if cty == "int" else "    "
+                    out.append(" " * indent + f"for (int i_pr = 0; i_pr < {npr}; ++i_pr) {{")
+                    out.append(" " * (indent + 3) + f'printf("{sep}{efmt}%s", {an}[i_pr], (i_pr + 1 < {npr}) ? "" : "\\n");')
+                    out.append(" " * indent + "}")
+                    continue
                 m_vsub1 = re.match(r"^([a-z_]\w*)\s*\(\s*(.+)\s*\)\s*$", items[0], re.IGNORECASE)
                 if m_vsub1:
                     an = m_vsub1.group(1).lower()
@@ -4341,6 +4463,13 @@ def _transpile_unit(
             cargs: List[str] = []
             ctypes_ld: List[str] = []
             for it in items:
+                exp_items = _expand_intrinsic_array_list_item(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                if exp_items is not None:
+                    for cit in exp_items:
+                        cargs.append(cit)
+                        ctypes_ld.append('int')
+                        fmts.append(_list_directed_scalar_fmt('int'))
+                    continue
                 if (it.startswith('"') and it.endswith('"')) or (it.startswith("'") and it.endswith("'")):
                     content = it[1:-1]
                     content = content.replace('\\', '\\\\')
@@ -4796,8 +4925,24 @@ def _transpile_unit(
             rhs_raw = m_asn.group(2).strip()
             if use_implicit_result and lhs_raw.lower() == unit_name_l:
                 lhs_raw = implicit_result_name
-            m_lhs_whole_ctor = re.match(r"^([a-z_]\w*)$", lhs_raw, re.IGNORECASE)
+            comp_lhs = _lookup_derived_component(lhs_raw, vars_map)
             m_rhs_ctor = re.match(r"^\[\s*(.*)\s*\]\s*$", rhs_raw)
+            if comp_lhs is not None and m_rhs_ctor and comp_lhs['rank'] == 1:
+                ctor_inner = m_rhs_ctor.group(1).strip()
+                ctor_items = _split_args_top_level(ctor_inner) if ctor_inner else []
+                n_ctor = len([x for x in ctor_items if x.strip()])
+                lhs_ptr = comp_lhs['field_expr']
+                lhs_ct = comp_lhs['base_ctype']
+                lhs_n = comp_lhs['extent_exprs'][0]
+                out.append(" " * indent + f"if ({lhs_ptr}) free({lhs_ptr});")
+                out.append(" " * indent + f"{lhs_ptr} = ({lhs_ct}*) malloc(sizeof({lhs_ct}) * {n_ctor});")
+                out.append(" " * indent + f"if (!{lhs_ptr} && {n_ctor} > 0) return 1;")
+                out.append(" " * indent + f"{lhs_n} = {n_ctor};")
+                for k, it in enumerate([x.strip() for x in ctor_items if x.strip()]):
+                    cv = _convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    out.append(" " * indent + f"{lhs_ptr}[{k}] = {cv};")
+                continue
+            m_lhs_whole_ctor = re.match(r"^([a-z_]\w*)$", lhs_raw, re.IGNORECASE)
             if m_lhs_whole_ctor and m_rhs_ctor:
                 lhs_nm_ctor = m_lhs_whole_ctor.group(1).lower()
                 lv_ctor = vars_map.get(lhs_nm_ctor)
@@ -5092,8 +5237,9 @@ def _transpile_unit(
                             assumed_extents,
                             proc_arg_extent_names,
                         )
-                        if lv_arr.is_allocatable and len(_dim_parts(lv_arr.dim)) == 1:
-                            nfill = _alloc_len_name(lhs_nm_arr)
+                        if lv_arr.is_allocatable:
+                            nfill_parts = _resolved_dim_parts(lv_arr, lhs_nm_arr, assumed_extents)
+                            nfill = _dim_product_from_parts(nfill_parts, vars_map, real_type, byref_scalars, assumed_extents)
                         else:
                             nfill = _dim_product_expr(
                                 lv_arr.dim or "1",
@@ -5138,8 +5284,26 @@ def _transpile_unit(
                             assumed_extents,
                             proc_arg_extent_names,
                         )
-                        if lv_arr.is_allocatable and len(_dim_parts(lv_arr.dim)) == 1:
-                            nfill = _alloc_len_name(lhs_nm_arr)
+                        if lv_arr.is_allocatable:
+                            rank_arr = max(1, len(_dim_parts(lv_arr.dim)))
+                            rhs_base = vars_map.get(rhs_array_names[0])
+                            rhs_parts = _resolved_dim_parts(rhs_base, rhs_array_names[0], assumed_extents) if rhs_base is not None else []
+                            if len(rhs_parts) == rank_arr:
+                                n_total = _dim_product_from_parts(rhs_parts, vars_map, real_type, byref_scalars, assumed_extents)
+                                mismatch_terms = []
+                                for k, en in enumerate(_alloc_extent_names(lhs_nm_arr, rank_arr)):
+                                    mismatch_terms.append(f"({en} != {rhs_parts[k]})")
+                                mismatch = " || ".join(mismatch_terms) if mismatch_terms else "0"
+                                out.append(" " * indent + f"if ((!{lhs_nm_arr}) || ({mismatch})) {{")
+                                out.append(" " * (indent + 3) + f"if ({lhs_nm_arr}) free({lhs_nm_arr});")
+                                out.append(" " * (indent + 3) + f"{lhs_nm_arr} = ({lv_arr.ctype}*) malloc(sizeof({lv_arr.ctype}) * {n_total});")
+                                out.append(" " * (indent + 3) + f"if (!{lhs_nm_arr} && ({n_total}) > 0) return 1;")
+                                for k, en in enumerate(_alloc_extent_names(lhs_nm_arr, rank_arr)):
+                                    out.append(" " * (indent + 3) + f"{en} = {rhs_parts[k]};")
+                                out.append(" " * indent + "}")
+                                nfill = n_total
+                            else:
+                                nfill = _dim_product_from_parts(_resolved_dim_parts(lv_arr, lhs_nm_arr, assumed_extents), vars_map, real_type, byref_scalars, assumed_extents)
                         else:
                             nfill = _dim_product_expr(
                                 lv_arr.dim or "1",
@@ -5215,6 +5379,10 @@ def _transpile_unit(
         for nm, v in vars_map.items():
             if v.is_array and (v.is_allocatable or (v.dim or "").strip() in {"", "*"}):
                 out.append(" " * indent + f"free({nm});")
+            elif (v.ctype or '').lower() in _ACTIVE_DERIVED_TYPES:
+                for fld_name, fld_ctype in _ACTIVE_DERIVED_TYPES.get((v.ctype or '').lower(), []):
+                    if _parse_alloc_field_spec(fld_ctype) is not None:
+                        out.append(" " * indent + f"if ({nm}.{fld_name}) free({nm}.{fld_name});")
         has_terminal_return = False
         for j in range(len(out) - 1, -1, -1):
             s = out[j].strip()
