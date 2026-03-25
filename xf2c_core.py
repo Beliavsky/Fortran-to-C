@@ -1651,6 +1651,35 @@ def _convert_expr(
     out = re.sub(r"(?i)\bsum\s*\(\s*([a-z_]\w*)\s*,\s*dim\s*=\s*([0-9]+)\s*\)", _sum_dim_repl, out)
     out = re.sub(r"(?i)\bsum\s*\(\s*([a-z_]\w*)\s*,\s*([0-9]+)\s*\)", _sum_dim_repl, out)
 
+    # PRODUCT lowering for simple whole-array forms with DIM on rank-1 arrays.
+    def _product_dim_repl(m: re.Match[str]) -> str:
+        arr = m.group(1).lower()
+        dim_txt = (m.group(2) or "").strip()
+        try:
+            dim_no = int(dim_txt)
+        except Exception:
+            return m.group(0)
+        v = vars_map.get(arr)
+        if v is None or not v.is_array:
+            return m.group(0)
+        dparts = _resolved_dim_parts(v, arr, assumed_extents)
+        rank = max(1, len(dparts))
+        cty = (v.ctype or real_type).lower()
+        if cty == "double":
+            suf = "double"
+        elif cty == "int":
+            suf = "int"
+        else:
+            suf = "float"
+        if rank == 1 and dim_no == 1:
+            n1 = _dim_product_expr(v.dim, vars_map, real_type, byref_scalars, assumed_extents)
+            return f"product_1d_{suf}({n1}, {arr})"
+        return m.group(0)
+
+    out = re.sub(r"(?i)\bproduct\s*\(\s*([a-z_]\w*)\s*,\s*dim\s*=\s*([0-9]+)\s*\)", _product_dim_repl, out)
+    out = re.sub(r"(?i)\bproduct\s*\(\s*([a-z_]\w*)\s*,\s*([0-9]+)\s*\)", _product_dim_repl, out)
+
+
     # SUM lowering for simple whole-array forms: sum(x), sum(x2d)
     def _sum_repl(m: re.Match[str]) -> str:
         arr = m.group(1).lower()
@@ -1684,7 +1713,12 @@ def _convert_expr(
         dparts = _resolved_dim_parts(v, arr, assumed_extents)
         rank = max(1, len(dparts))
         cty = (v.ctype or real_type).lower()
-        suf = "double" if cty == "double" else "float"
+        if cty == "double":
+            suf = "double"
+        elif cty == "int":
+            suf = "int"
+        else:
+            suf = "float"
         if rank >= 2 and len(dparts) >= 2:
             d1 = _convert_expr(dparts[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             d2 = _convert_expr(dparts[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
@@ -4710,6 +4744,88 @@ def _transpile_unit(
                                         out.append(" " * (indent + 9) + "__sum = 0;")
                                         out.append(" " * (indent + 9) + f"for (int k = 1; k <= {d[2]}; ++k) __sum += {an}[(i - 1) + ({d[0]}) * (j - 1) + ({d[0]}) * ({d[1]}) * (k - 1)];")
                                         out.append(" " * (indent + 9) + f'printf("%s{efmt}", __first ? "" : " ", __sum);')
+                                        out.append(" " * (indent + 9) + "__first = 0;")
+                                        out.append(" " * (indent + 6) + "}")
+                                        out.append(" " * (indent + 3) + "}")
+                                    out.append(" " * (indent + 3) + 'printf("\\n");')
+                                    out.append(" " * indent + "}")
+                                    continue
+                m_product_call = re.match(r"^product\s*\((.*)\)\s*$", expr0, re.IGNORECASE)
+                if m_product_call:
+                    sargs = [x.strip() for x in _split_args_top_level(m_product_call.group(1)) if x.strip()]
+                    if sargs:
+                        arg0 = sargs[0]
+                        dim_no = None
+                        if len(sargs) >= 2:
+                            s1 = sargs[1]
+                            m_dim_kw = re.match(r"(?i)^dim\s*=\s*([0-9]+)$", s1)
+                            if m_dim_kw:
+                                dim_no = int(m_dim_kw.group(1))
+                            elif re.fullmatch(r"[0-9]+", s1):
+                                dim_no = int(s1)
+                        m_arr0 = re.match(r"^([a-z_]\w*)$", arg0, re.IGNORECASE)
+                        if m_arr0:
+                            an = m_arr0.group(1).lower()
+                            av = vars_map.get(an)
+                            if av is not None and av.is_array:
+                                dparts = _resolved_dim_parts(av, an, assumed_extents)
+                                rank = len(dparts)
+                                cty = (av.ctype or real_type).lower()
+                                efmt = "%d" if cty == "int" else "%g"
+                                if dim_no is None:
+                                    cprod = _convert_expr(expr0, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                    out.append(" " * indent + f'printf("{efmt}\\n", {cprod});')
+                                    continue
+                                if rank == 1 and dim_no == 1:
+                                    cprod = _convert_expr(f"product({an})", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                    out.append(" " * indent + f'printf("{efmt}\\n", {cprod});')
+                                    continue
+                                if rank in {2, 3} and 1 <= dim_no <= rank:
+                                    d = [
+                                        _convert_expr(dparts[k], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                        for k in range(rank)
+                                    ]
+                                    out.append(" " * indent + "{")
+                                    out.append(" " * (indent + 3) + "int __first = 1;")
+                                    out.append(" " * (indent + 3) + f"{av.ctype} __prod;")
+                                    if rank == 2 and dim_no == 1:
+                                        out.append(" " * (indent + 3) + f"for (int j = 1; j <= {d[1]}; ++j) {{")
+                                        out.append(" " * (indent + 6) + "__prod = 1;")
+                                        out.append(" " * (indent + 6) + f"for (int i = 1; i <= {d[0]}; ++i) __prod *= {an}[(i - 1) + ({d[0]}) * (j - 1)];")
+                                        out.append(" " * (indent + 6) + f'printf("%s{efmt}", __first ? "" : " ", __prod);')
+                                        out.append(" " * (indent + 6) + "__first = 0;")
+                                        out.append(" " * (indent + 3) + "}")
+                                    elif rank == 2 and dim_no == 2:
+                                        out.append(" " * (indent + 3) + f"for (int i = 1; i <= {d[0]}; ++i) {{")
+                                        out.append(" " * (indent + 6) + "__prod = 1;")
+                                        out.append(" " * (indent + 6) + f"for (int j = 1; j <= {d[1]}; ++j) __prod *= {an}[(i - 1) + ({d[0]}) * (j - 1)];")
+                                        out.append(" " * (indent + 6) + f'printf("%s{efmt}", __first ? "" : " ", __prod);')
+                                        out.append(" " * (indent + 6) + "__first = 0;")
+                                        out.append(" " * (indent + 3) + "}")
+                                    elif rank == 3 and dim_no == 1:
+                                        out.append(" " * (indent + 3) + f"for (int k = 1; k <= {d[2]}; ++k) {{")
+                                        out.append(" " * (indent + 6) + f"for (int j = 1; j <= {d[1]}; ++j) {{")
+                                        out.append(" " * (indent + 9) + "__prod = 1;")
+                                        out.append(" " * (indent + 9) + f"for (int i = 1; i <= {d[0]}; ++i) __prod *= {an}[(i - 1) + ({d[0]}) * (j - 1) + ({d[0]}) * ({d[1]}) * (k - 1)];")
+                                        out.append(" " * (indent + 9) + f'printf("%s{efmt}", __first ? "" : " ", __prod);')
+                                        out.append(" " * (indent + 9) + "__first = 0;")
+                                        out.append(" " * (indent + 6) + "}")
+                                        out.append(" " * (indent + 3) + "}")
+                                    elif rank == 3 and dim_no == 2:
+                                        out.append(" " * (indent + 3) + f"for (int k = 1; k <= {d[2]}; ++k) {{")
+                                        out.append(" " * (indent + 6) + f"for (int i = 1; i <= {d[0]}; ++i) {{")
+                                        out.append(" " * (indent + 9) + "__prod = 1;")
+                                        out.append(" " * (indent + 9) + f"for (int j = 1; j <= {d[1]}; ++j) __prod *= {an}[(i - 1) + ({d[0]}) * (j - 1) + ({d[0]}) * ({d[1]}) * (k - 1)];")
+                                        out.append(" " * (indent + 9) + f'printf("%s{efmt}", __first ? "" : " ", __prod);')
+                                        out.append(" " * (indent + 9) + "__first = 0;")
+                                        out.append(" " * (indent + 6) + "}")
+                                        out.append(" " * (indent + 3) + "}")
+                                    elif rank == 3 and dim_no == 3:
+                                        out.append(" " * (indent + 3) + f"for (int j = 1; j <= {d[1]}; ++j) {{")
+                                        out.append(" " * (indent + 6) + f"for (int i = 1; i <= {d[0]}; ++i) {{")
+                                        out.append(" " * (indent + 9) + "__prod = 1;")
+                                        out.append(" " * (indent + 9) + f"for (int k = 1; k <= {d[2]}; ++k) __prod *= {an}[(i - 1) + ({d[0]}) * (j - 1) + ({d[0]}) * ({d[1]}) * (k - 1)];")
+                                        out.append(" " * (indent + 9) + f'printf("%s{efmt}", __first ? "" : " ", __prod);')
                                         out.append(" " * (indent + 9) + "__first = 0;")
                                         out.append(" " * (indent + 6) + "}")
                                         out.append(" " * (indent + 3) + "}")
