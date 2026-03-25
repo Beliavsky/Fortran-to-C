@@ -5391,9 +5391,9 @@ def _transpile_unit(
                 if m_merge_call:
                     margs = [x.strip() for x in _split_args_top_level(m_merge_call.group(1)) if x.strip()]
                     if len(margs) >= 3:
-                        toks_m = {t.lower() for t in re.findall(r"[a-z_]\w*", _strip_comment(expr0), flags=re.IGNORECASE)}
+                        toks_m = {t.lower() for t in re.findall(r"\b[a-z_]\w*\b", _strip_comment(expr0), flags=re.IGNORECASE)}
                         arrs_m = [t for t in sorted(toks_m) if t in vars_map and vars_map[t].is_array]
-                        if arrs_m and not any(re.search(rf"{re.escape(a)}\s*\(", expr0, flags=re.IGNORECASE) for a in arrs_m):
+                        if arrs_m and not any(re.search(rf"\b{re.escape(a)}\s*\(", expr0, flags=re.IGNORECASE) for a in arrs_m):
                             base = vars_map.get(arrs_m[0])
                             compatible = base is not None and all((vars_map.get(a) is not None and vars_map.get(a).dim == base.dim) for a in arrs_m)
                             if compatible and base is not None:
@@ -5403,7 +5403,7 @@ def _transpile_unit(
                                     npr = _dim_product_expr(base.dim or "1", vars_map, real_type, byref_scalars, assumed_extents)
                                 expr_i = expr0
                                 for a in sorted(arrs_m, key=len, reverse=True):
-                                    expr_i = re.sub(rf"{re.escape(a)}", f"{a}[i_pr]", expr_i, flags=re.IGNORECASE)
+                                    expr_i = re.sub(rf"\b{re.escape(a)}\b", f"{a}[i_pr]", expr_i, flags=re.IGNORECASE)
                                 cit = _convert_expr(expr_i, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                                 expr_cty = _format_item_ctype(expr0, vars_map, real_type)
                                 _emit_list_directed_1d_value_stream(out, indent, cit, expr_cty, f"for (int i_pr = 0; i_pr < {npr}; ++i_pr)")
@@ -5740,8 +5740,8 @@ def _transpile_unit(
                 if m_elem_intr:
                     intr = m_elem_intr.group(1).lower()
                     arg_expr = m_elem_intr.group(2).strip()
-                    arrs_intr = [t for t in sorted({t.lower() for t in re.findall(r"[a-z_]\w*", _strip_comment(arg_expr), flags=re.IGNORECASE)}) if t in vars_map and vars_map[t].is_array]
-                    if arrs_intr and not any(re.search(rf"{re.escape(a)}\s*\(", arg_expr, flags=re.IGNORECASE) for a in arrs_intr):
+                    arrs_intr = [t for t in sorted({t.lower() for t in re.findall(r"\b[a-z_]\w*\b", _strip_comment(arg_expr), flags=re.IGNORECASE)}) if t in vars_map and vars_map[t].is_array]
+                    if arrs_intr and not any(re.search(rf"\b{re.escape(a)}\s*\(", arg_expr, flags=re.IGNORECASE) for a in arrs_intr):
                         base = vars_map.get(arrs_intr[0])
                         compatible = base is not None and all((vars_map.get(a) is not None and vars_map.get(a).dim == base.dim) for a in arrs_intr)
                         if compatible and base is not None:
@@ -5751,11 +5751,11 @@ def _transpile_unit(
                                 npr = _dim_product_expr(base.dim or "1", vars_map, real_type, byref_scalars, assumed_extents)
                             expr_i = expr0
                             for a in sorted(arrs_intr, key=len, reverse=True):
-                                expr_i = re.sub(rf"{re.escape(a)}", f"{a}[i_pr]", expr_i, flags=re.IGNORECASE)
+                                expr_i = re.sub(rf"\b{re.escape(a)}\b", f"{a}[i_pr]", expr_i, flags=re.IGNORECASE)
                             cit = _convert_expr(expr_i, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                             efmt = "%d" if intr in {"nint", "floor", "ceiling", "int"} else "%g"
                             out.append(" " * indent + f"for (int i_pr = 0; i_pr < {npr}; ++i_pr) {{")
-                            out.append(" " * (indent + 3) + f'printf("{efmt}%s", {cit}, (i_pr + 1 < {npr}) ? " " : "\n");')
+                            out.append(" " * (indent + 3) + f'printf("{efmt}%s", {cit}, (i_pr + 1 < {npr}) ? " " : "\\n");')
                             out.append(" " * indent + "}")
                             continue
                             continue
