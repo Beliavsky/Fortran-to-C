@@ -1347,7 +1347,7 @@ def _emit_string_concat_expr(
         out.append(' ' * (indent + 3) + "__buf[0] = '\\0';")
         for expr in append_exprs_scalar:
             out.append(' ' * (indent + 3) + f'strncat(__buf, {expr}, sizeof(__buf) - strlen(__buf) - 1);')
-        if newline_each:
+        if list_directed_strings or newline_each:
             out.append(' ' * (indent + 3) + 'printf("%s\\n", __buf);')
         else:
             out.append(' ' * (indent + 3) + 'printf("%s", __buf);')
