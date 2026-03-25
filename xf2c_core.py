@@ -963,19 +963,38 @@ def _emit_implied_do_formatted_output(
 def _replace_pow(expr: str) -> str:
     # Conservative repeated replacement for simple operands.
     var = r"[a-z_]\w*(?:\[[^\[\]]+\])*"
-    num = r"[0-9]+(?:\.[0-9]*)?(?:[eEdD][+\-]?[0-9]+)?"
+    num = r"[0-9]+(?:\.[0-9]*)?(?:[eEdD][+\-]?\d+)?"
     par = r"\([^()]+\)"
+    pat_int = re.compile(
+        rf"({var}|{par}|{num})\s*\*\*\s*([0-9]+)",
+        re.IGNORECASE,
+    )
     pat = re.compile(
         rf"({var}|{par}|{num})\s*\*\*\s*({var}|{par}|{num})",
         re.IGNORECASE,
     )
+
+    def _int_pow_repl(m: re.Match[str]) -> str:
+        base = m.group(1)
+        try:
+            expo = int(m.group(2))
+        except Exception:
+            return m.group(0)
+        if expo == 0:
+            return "1"
+        if expo == 1:
+            return f"({base})"
+        if 2 <= expo <= 8:
+            return "(" + " * ".join([f"({base})"] * expo) + ")"
+        return f"pow({base}, {expo})"
+
     prev = None
     out = expr
     while out != prev:
         prev = out
+        out = pat_int.sub(_int_pow_repl, out)
         out = pat.sub(r"pow(\1, \2)", out)
     return out
-
 
 def _split_args_top_level(text: str) -> List[str]:
     out: List[str] = []
@@ -3823,7 +3842,8 @@ def _transpile_unit(
                             for k, it in enumerate(items):
                                 cv = _convert_expr(it, vars_map, real_type)
                                 out.append(" " * indent + f"{nm}[{k}] = {cv};")
-    loop_stack: List[str] = []
+    loop_stack: List[Dict[str, str]] = []
+    loop_counter = 0
     select_stack: List[Dict[str, bool]] = []
     if_stack: List[Dict[str, bool]] = []
     last_comment_lineno: Optional[int] = None
@@ -3879,6 +3899,29 @@ def _transpile_unit(
         top["case_open"] = False
         top["current_default"] = False
 
+    def _new_loop_info(loop_name: str, *, var: str = "", step: str = "") -> Dict[str, str]:
+        nonlocal loop_counter
+        loop_counter += 1
+        base = f"xf2c_loop_{loop_counter}"
+        return {
+            "name": loop_name.lower(),
+            "var": var,
+            "step": step,
+            "continue_label": f"{base}_continue",
+            "break_label": f"{base}_break",
+        }
+
+    def _find_loop_info(loop_name: str) -> Optional[Dict[str, str]]:
+        target = loop_name.strip().lower()
+        if not loop_stack:
+            return None
+        if not target:
+            return loop_stack[-1]
+        for info in reversed(loop_stack):
+            if info.get("name", "") == target:
+                return info
+        return None
+
     def _emit_fortran_annot(code_line: str) -> None:
         if not annotate:
             return
@@ -3915,18 +3958,18 @@ def _transpile_unit(
                     out.append(" " * indent + f"/* {cmt} */")
                     last_comment_lineno = ln
 
-        m_do = re.match(r"^do\s+([a-z_]\w*)\s*=\s*([^,]+)\s*,\s*([^,]+)(?:\s*,\s*([^,]+))?$", code, re.IGNORECASE)
+        m_do = re.match(r"^(?:([a-z_]\w*)\s*:\s*)?do\s+([a-z_]\w*)\s*=\s*([^,]+)\s*,\s*([^,]+)(?:\s*,\s*([^,]+))?$", code, re.IGNORECASE)
         if m_do:
-            v = m_do.group(1).strip()
-            lo = _convert_expr(m_do.group(2).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-            hi = _convert_expr(m_do.group(3).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-            st = _convert_expr((m_do.group(4) or "1").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-            if st.strip() == "1":
-                out.append(" " * indent + f"for ({v} = {lo}; {v} <= {hi}; ++{v}) {{")
-            else:
-                out.append(" " * indent + f"for ({v} = {lo}; {v} <= {hi}; {v} += {st}) {{")
+            loop_name = (m_do.group(1) or "").strip().lower()
+            v = m_do.group(2).strip()
+            lo = _convert_expr(m_do.group(3).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            hi = _convert_expr(m_do.group(4).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            st = _convert_expr((m_do.group(5) or "1").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            info = _new_loop_info(loop_name, var=v, step=st)
+            out.append(" " * indent + f"{v} = {lo};")
+            out.append(" " * indent + f"while ((({st}) >= 0) ? ({v} <= ({hi})) : ({v} >= ({hi}))) {{")
             indent += 3
-            loop_stack.append(v)
+            loop_stack.append(info)
             continue
         parsed_open = _split_leading_paren_group(code, "open")
         if parsed_open:
@@ -4097,19 +4140,42 @@ def _transpile_unit(
                 continue
             out.append(" " * indent + f"/* unsupported: {code} */")
             continue
-        if low == "do":
-            out.append(" " * indent + "for (;;) {")
+        m_do_forever = re.match(r"^(?:([a-z_]\w*)\s*:\s*)?do\s*$", code, re.IGNORECASE)
+        if m_do_forever:
+            loop_name = (m_do_forever.group(1) or "").strip().lower()
+            info = _new_loop_info(loop_name)
+            out.append(" " * indent + "while (1) {")
             indent += 3
-            loop_stack.append("")
+            loop_stack.append(info)
             continue
-        if low == "end do":
+        m_end_do = re.match(r"^end\s+do(?:\s+([a-z_]\w*))?\s*$", code, re.IGNORECASE)
+        if m_end_do:
+            if not loop_stack:
+                out.append(" " * indent + f"/* unsupported: {code} */")
+                continue
+            info = loop_stack.pop()
+            out.append(" " * indent + f"{info['continue_label']}: ;")
+            if info.get("var"):
+                out.append(" " * indent + f"{info['var']} += {info['step']};")
             indent = max(indent - 3, 0)
             out.append(" " * indent + "}")
-            if loop_stack:
-                loop_stack.pop()
+            out.append(" " * indent + f"{info['break_label']}: ;")
             continue
-        if low == "exit":
-            out.append(" " * indent + "break;")
+        m_exit = re.match(r"^exit(?:\s+([a-z_]\w*))?\s*$", code, re.IGNORECASE)
+        if m_exit:
+            info = _find_loop_info(m_exit.group(1) or "")
+            if info is None:
+                out.append(" " * indent + f"/* unsupported: {code} */")
+            else:
+                out.append(" " * indent + f"goto {info['break_label']};")
+            continue
+        m_cycle = re.match(r"^cycle(?:\s+([a-z_]\w*))?\s*$", code, re.IGNORECASE)
+        if m_cycle:
+            info = _find_loop_info(m_cycle.group(1) or "")
+            if info is None:
+                out.append(" " * indent + f"/* unsupported: {code} */")
+            else:
+                out.append(" " * indent + f"goto {info['continue_label']};")
             continue
         if low == "return":
             if unit["kind"] == "function":
@@ -4321,6 +4387,24 @@ def _transpile_unit(
         if m_if_ret:
             cond = _convert_expr(m_if_ret.group(1).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             out.append(" " * indent + f"if ({cond}) return;")
+            continue
+        m_if_exit = re.match(r"^if\s*\((.+)\)\s*exit(?:\s+([a-z_]\w*))?\s*$", code, re.IGNORECASE)
+        if m_if_exit:
+            cond = _convert_expr(m_if_exit.group(1).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            info = _find_loop_info(m_if_exit.group(2) or "")
+            if info is None:
+                out.append(" " * indent + f"/* unsupported: {code} */")
+            else:
+                out.append(" " * indent + f"if ({cond}) goto {info['break_label']};")
+            continue
+        m_if_cycle = re.match(r"^if\s*\((.+)\)\s*cycle(?:\s+([a-z_]\w*))?\s*$", code, re.IGNORECASE)
+        if m_if_cycle:
+            cond = _convert_expr(m_if_cycle.group(1).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            info = _find_loop_info(m_if_cycle.group(2) or "")
+            if info is None:
+                out.append(" " * indent + f"/* unsupported: {code} */")
+            else:
+                out.append(" " * indent + f"if ({cond}) goto {info['continue_label']};")
             continue
         m_if_inline = re.match(r"^if\s*\((.+)\)\s*(.+)$", code, re.IGNORECASE)
         if m_if_inline:
