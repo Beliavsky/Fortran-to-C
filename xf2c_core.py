@@ -1211,17 +1211,28 @@ def _split_concat_top_level(text: str) -> List[str]:
     out: List[str] = []
     cur: List[str] = []
     depth = 0
+    bdepth = 0
     in_single = False
     in_double = False
     i = 0
     while i < len(text):
         ch = text[i]
         if ch == "'" and not in_double:
+            if in_single and i + 1 < len(text) and text[i + 1] == "'":
+                cur.append(ch)
+                cur.append(text[i + 1])
+                i += 2
+                continue
             in_single = not in_single
             cur.append(ch)
             i += 1
             continue
         if ch == '"' and not in_single:
+            if in_double and i + 1 < len(text) and text[i + 1] == '"':
+                cur.append(ch)
+                cur.append(text[i + 1])
+                i += 2
+                continue
             in_double = not in_double
             cur.append(ch)
             i += 1
@@ -1231,7 +1242,11 @@ def _split_concat_top_level(text: str) -> List[str]:
                 depth += 1
             elif ch == ")" and depth > 0:
                 depth -= 1
-            elif ch == "/" and i + 1 < len(text) and text[i + 1] == "/" and depth == 0:
+            elif ch == "[":
+                bdepth += 1
+            elif ch == "]" and bdepth > 0:
+                bdepth -= 1
+            elif ch == "/" and i + 1 < len(text) and text[i + 1] == "/" and depth == 0 and bdepth == 0:
                 part = "".join(cur).strip()
                 if part:
                     out.append(part)
@@ -1244,6 +1259,123 @@ def _split_concat_top_level(text: str) -> List[str]:
     if tail:
         out.append(tail)
     return out
+
+
+def _emit_string_concat_expr(
+    out: List[str],
+    indent: int,
+    expr_raw: str,
+    vars_map: Dict[str, Var],
+    real_type: str,
+    byref_scalars: Optional[set[str]] = None,
+    assumed_extents: Optional[Dict[str, List[str]]] = None,
+    proc_arg_extent_names: Optional[Dict[str, List[List[str]]]] = None,
+    newline_each: bool = False,
+    list_directed_strings: bool = False,
+) -> bool:
+    parts = _split_concat_top_level(expr_raw)
+    if len(parts) <= 1:
+        return False
+    byref_scalars = byref_scalars or set()
+    assumed_extents = assumed_extents or {}
+    proc_arg_extent_names = proc_arg_extent_names or {}
+
+    kind_parts: List[tuple[str, object]] = []
+    ctor_lengths: List[int] = []
+    array_lengths: List[str] = []
+
+    for part in parts:
+        p = part.strip()
+        ctor_items = _array_constructor_items(p)
+        if ctor_items is not None:
+            if any(_format_item_ctype(it, vars_map, real_type) != 'string' for it in ctor_items):
+                return False
+            kind_parts.append(('ctor', ctor_items))
+            ctor_lengths.append(len(ctor_items))
+            continue
+        m_arr = re.fullmatch(r'([a-z_]\w*)', p, re.IGNORECASE)
+        if m_arr:
+            an = m_arr.group(1).lower()
+            av = vars_map.get(an)
+            if av is not None and av.is_array and (av.ctype or '').lower() == 'char *':
+                dparts = _resolved_dim_parts(av, an, assumed_extents)
+                if len(dparts) != 1:
+                    return False
+                kind_parts.append(('array', an))
+                array_lengths.append(_dim_product_from_parts(dparts, vars_map, real_type, byref_scalars, assumed_extents))
+                continue
+        if _format_item_ctype(p, vars_map, real_type) != 'string':
+            return False
+        kind_parts.append(('scalar', p))
+
+    npr_expr: Optional[str] = None
+    if ctor_lengths:
+        if any(n != ctor_lengths[0] for n in ctor_lengths):
+            return False
+        npr_expr = str(ctor_lengths[0])
+    if array_lengths:
+        arr_len = array_lengths[0]
+        if any(n != arr_len for n in array_lengths):
+            return False
+        if npr_expr is None:
+            npr_expr = arr_len
+        elif any(re.fullmatch(r'[0-9]+', n) and n != npr_expr for n in array_lengths):
+            return False
+
+    ctor_decls: List[str] = []
+    append_exprs_scalar: List[str] = []
+    append_exprs_loop: List[str] = []
+    ctor_idx = 0
+    for kind, payload in kind_parts:
+        if kind == 'ctor':
+            items = payload
+            cname = f'__ctor_{ctor_idx}'
+            ctor_idx += 1
+            cinit = ', '.join(_convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names) for it in items)
+            ctor_decls.append(f'char * {cname}[] = {{{cinit}}};')
+            append_exprs_loop.append(f'{cname}[i_pr]')
+        elif kind == 'array':
+            append_exprs_loop.append(f'{payload}[i_pr]')
+        else:
+            cexpr = _convert_expr(str(payload), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            append_exprs_scalar.append(cexpr)
+            append_exprs_loop.append(cexpr)
+
+    if npr_expr is None:
+        out.append(' ' * indent + '{')
+        out.append(' ' * (indent + 3) + 'char __buf[4096];')
+        out.append(' ' * (indent + 3) + "__buf[0] = '\\0';")
+        for expr in append_exprs_scalar:
+            out.append(' ' * (indent + 3) + f'strncat(__buf, {expr}, sizeof(__buf) - strlen(__buf) - 1);')
+        if newline_each:
+            out.append(' ' * (indent + 3) + 'printf("%s\\n", __buf);')
+        else:
+            out.append(' ' * (indent + 3) + 'printf("%s", __buf);')
+        out.append(' ' * indent + '}')
+        return True
+
+    out.append(' ' * indent + '{')
+    for decl in ctor_decls:
+        out.append(' ' * (indent + 3) + decl)
+    if list_directed_strings:
+        out.append(' ' * (indent + 3) + 'int __first = 1;')
+    out.append(' ' * (indent + 3) + f'for (int i_pr = 0; i_pr < {npr_expr}; ++i_pr) {{')
+    out.append(' ' * (indent + 6) + 'char __buf[4096];')
+    out.append(' ' * (indent + 6) + "__buf[0] = '\\0';")
+    for expr in append_exprs_loop:
+        out.append(' ' * (indent + 6) + f'strncat(__buf, {expr}, sizeof(__buf) - strlen(__buf) - 1);')
+    if list_directed_strings:
+        out.append(' ' * (indent + 6) + 'printf("%s%s", __first ? "" : " ", __buf);')
+        out.append(' ' * (indent + 6) + '__first = 0;')
+    elif newline_each:
+        out.append(' ' * (indent + 6) + 'printf("%s\\n", __buf);')
+    else:
+        out.append(' ' * (indent + 6) + 'printf("%s", __buf);')
+    out.append(' ' * (indent + 3) + '}')
+    if list_directed_strings:
+        out.append(' ' * (indent + 3) + 'printf("\n");')
+    out.append(' ' * indent + '}')
+    return True
 
 
 def _split_colon_top_level(text: str) -> List[str]:
@@ -4707,6 +4839,9 @@ def _transpile_unit(
                 fmt_raw = parts_print[0].strip()
                 items = parts_print[1:]
                 if _is_fortran_string_literal(fmt_raw):
+                    fmt_clean = _unquote_fortran_string_literal(fmt_raw).strip().lower()
+                    if fmt_clean == '(a)' and len(items) == 1 and _emit_string_concat_expr(out, indent, items[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names, newline_each=True):
+                        continue
                     if len(items) == 1 and _emit_implied_do_formatted_output(out, indent, fmt_raw, items[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names):
                         continue
                     if _emit_basic_formatted_items_output(out, indent, fmt_raw, items, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names):
@@ -4717,12 +4852,10 @@ def _transpile_unit(
             raw_items = [x.strip() for x in _split_args_top_level(m_print.group(1)) if x.strip()]
             items: List[str] = []
             for rit in raw_items:
-                parts = _split_concat_top_level(rit)
-                if len(parts) > 1:
-                    items.extend(parts)
-                else:
-                    items.append(rit)
+                items.append(rit)
             if len(items) == 1:
+                if _emit_string_concat_expr(out, indent, items[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names, list_directed_strings=True):
+                    continue
                 if '%' in items[0] and _emit_list_directed_component_array(out, indent, items[0], vars_map, real_type):
                     continue
                 if _emit_list_directed_derived_expr(out, indent, items[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names):
@@ -5537,6 +5670,9 @@ def _transpile_unit(
                 if fmt_txt is not None and _is_fortran_string_literal(fmt_txt):
                     tail_fmt = tail[1:].strip() if tail.startswith(",") else tail
                     items_fmt = [x.strip() for x in _split_args_top_level(tail_fmt) if x.strip()]
+                    fmt_clean = _unquote_fortran_string_literal(fmt_txt).strip().lower()
+                    if fmt_clean == '(a)' and len(items_fmt) == 1 and _emit_string_concat_expr(out, indent, items_fmt[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names, newline_each=True):
+                        continue
                     if len(items_fmt) == 1 and _emit_implied_do_formatted_output(out, indent, fmt_txt, items_fmt[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names):
                         continue
                     if _emit_basic_formatted_items_output(out, indent, fmt_txt, items_fmt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names):
