@@ -620,20 +620,20 @@ def _format_item_ctype(expr: str, vars_map: Dict[str, Var], real_type: str) -> s
         return 'int'
     if re.fullmatch(r"[+\-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eEdD][+\-]?\d+)?(?:_[a-z_]\w*)?", s):
         return real_type.lower()
-    if re.match(r'^(?:rank|size)\s*\(', s, re.IGNORECASE):
+    if re.match(r'^(?:rank|size|len|len_trim|index|scan|verify|iachar)\s*\(', s, re.IGNORECASE):
         return 'int'
     if re.match(r'^(?:shape|lbound|ubound)\s*\(', s, re.IGNORECASE):
         return 'int'
-    if re.match(r'^trim\s*\(', s, re.IGNORECASE):
+    if re.match(r'^(?:trim|adjustl|adjustr|repeat|achar)\s*\(', s, re.IGNORECASE):
         return 'string'
     if re.fullmatch(r'__n_[a-z_]\w*(?:_\d+)?', s, re.IGNORECASE):
         return 'int'
-    m_sub_arr = re.match(r'^([a-z_]\w*)\s*\((.+)\)\s*\((.+):(.+)\)$', s, re.IGNORECASE)
+    m_sub_arr = re.match(r'^([a-z_]\w*)\s*\((.+)\)\s*\((.+):(.*)\)$', s, re.IGNORECASE)
     if m_sub_arr:
         vv = vars_map.get(m_sub_arr.group(1).lower())
         if vv is not None and (vv.ctype or '').lower() == 'char *':
             return 'string'
-    m_sub = re.match(r'^([a-z_]\w*)\s*\((.+):(.+)\)$', s, re.IGNORECASE)
+    m_sub = re.match(r'^([a-z_]\w*)\s*\((.+):(.*)\)$', s, re.IGNORECASE)
     if m_sub:
         vv = vars_map.get(m_sub.group(1).lower())
         if vv is not None and (vv.ctype or '').lower() == 'char *' and not vv.is_array:
@@ -1778,6 +1778,40 @@ def _rewrite_assumed_shape_calls(
     return "".join(out)
 
 
+def _replace_single_quoted_literals_outside_double(text: str) -> str:
+    out = []
+    i = 0
+    in_double = False
+    while i < len(text):
+        ch = text[i]
+        if ch == '"':
+            out.append(ch)
+            if in_double and i + 1 < len(text) and text[i + 1] == '"':
+                out.append(text[i + 1])
+                i += 2
+                continue
+            in_double = not in_double
+            i += 1
+            continue
+        if ch == "'" and not in_double:
+            j = i + 1
+            buf = []
+            while j < len(text):
+                if text[j] == "'":
+                    if j + 1 < len(text) and text[j + 1] == "'":
+                        buf.append("'")
+                        j += 2
+                        continue
+                    break
+                buf.append(text[j])
+                j += 1
+            if j < len(text) and text[j] == "'":
+                out.append('"' + ''.join(buf).replace('\\', '\\\\').replace('"', '\\"') + '"')
+                i = j + 1
+                continue
+        out.append(ch)
+        i += 1
+    return ''.join(out)
 def _convert_expr(
     expr: str,
     vars_map: Dict[str, Var],
@@ -1787,8 +1821,9 @@ def _convert_expr(
     proc_arg_extent_names: Optional[Dict[str, List[List[str]]]] = None,
 ) -> str:
     out = expr.strip()
-    # Convert Fortran single-quoted strings to C double-quoted strings.
-    out = re.sub(r"'([^']*)'", lambda m: '"' + m.group(1).replace('"', '\\"') + '"', out)
+    # Convert Fortran single-quoted strings to C double-quoted strings,
+    # but leave apostrophes inside double-quoted literals untouched.
+    out = _replace_single_quoted_literals_outside_double(out)
     # Remove kind suffixes only from numeric literals, not identifiers.
     out = re.sub(
         r"(?i)\b(([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[ed][+\-]?[0-9]+)?)_(?:dp|sp)\b",
@@ -1827,22 +1862,34 @@ def _convert_expr(
         return f"({nm}){{{', '.join(cargs)}}}"
 
     out = _rewrite_named_calls(out, _rewrite_derived_ctor)
-    m_sub_arr = re.match(r'^([a-z_]\w*)\s*\((.+)\)\s*\((.+):(.+)\)$', out, re.IGNORECASE)
+    m_sub_arr = re.match(r'^([a-z_]\w*)\s*\((.+)\)\s*\((.+):(.*)\)$', out, re.IGNORECASE)
     if m_sub_arr:
         nm = m_sub_arr.group(1).lower()
         vv = vars_map.get(nm)
         if vv is not None and (vv.ctype or '').lower() == 'char *' and vv.is_array:
             idx = _convert_expr(m_sub_arr.group(2).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             lo = _convert_expr(m_sub_arr.group(3).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-            hi = _convert_expr(m_sub_arr.group(4).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            hi_raw = m_sub_arr.group(4).strip()
+            if hi_raw:
+                hi = _convert_expr(hi_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            elif vv.char_len:
+                hi = _simplify_int_expr_text(vv.char_len)
+            else:
+                hi = f"((int) strlen({nm}[(({idx}) - 1)]))"
             return f"xf_substr({nm}[(({idx}) - 1)], {lo}, {hi})"
-    m_sub = re.match(r'^([a-z_]\w*)\s*\((.+):(.+)\)$', out, re.IGNORECASE)
+    m_sub = re.match(r'^([a-z_]\w*)\s*\((.+):(.*)\)$', out, re.IGNORECASE)
     if m_sub:
         nm = m_sub.group(1).lower()
         vv = vars_map.get(nm)
         if vv is not None and (vv.ctype or '').lower() == 'char *' and not vv.is_array:
             lo = _convert_expr(m_sub.group(2).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-            hi = _convert_expr(m_sub.group(3).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            hi_raw = m_sub.group(3).strip()
+            if hi_raw:
+                hi = _convert_expr(hi_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            elif vv.char_len:
+                hi = _simplify_int_expr_text(vv.char_len)
+            else:
+                hi = f"((int) strlen({nm}))"
             return f"xf_substr({nm}, {lo}, {hi})"
     out = out.replace("%", ".")
     out = _rewrite_assumed_shape_calls(
@@ -1969,11 +2016,36 @@ def _convert_expr(
             carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             return f"xf_len_trim({carg})"
         if nm == "trim" and len(args) >= 1:
-            return _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"xf_trim({carg})"
+        if nm == "adjustl" and len(args) >= 1:
+            carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"xf_adjustl({carg})"
+        if nm == "adjustr" and len(args) >= 1:
+            carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"xf_adjustr({carg})"
+        if nm == "repeat" and len(args) >= 2:
+            s = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            ncopy = _convert_expr(args[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"xf_repeat({s}, {ncopy})"
         if nm == "index" and len(args) >= 2:
             s = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             sub = _convert_expr(args[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             return f"xf_index({s}, {sub})"
+        if nm == "scan" and len(args) >= 2:
+            s = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            setc = _convert_expr(args[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"xf_scan({s}, {setc})"
+        if nm == "verify" and len(args) >= 2:
+            s = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            setc = _convert_expr(args[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"xf_verify({s}, {setc})"
+        if nm == "achar" and len(args) >= 1:
+            carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"xf_achar({carg})"
+        if nm == "iachar" and len(args) >= 1:
+            carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"xf_iachar({carg})"
         if nm in {"count", "any", "all"} and len(args) >= 1 and re.fullmatch(r"[a-z_]\w*", args[0], re.IGNORECASE):
             arr = args[0].lower()
             v = vars_map.get(arr)
@@ -3434,8 +3506,19 @@ def _inject_runtime_helpers(lines: List[str]) -> List[str]:
     need_maxval_1d_double = "maxval_1d_double(" in text
     need_maxval_1d_int = "maxval_1d_int(" in text
     need_len_trim = "xf_len_trim(" in text
+    need_trim = "xf_trim(" in text
+    need_adjustl = "xf_adjustl(" in text
+    need_adjustr = "xf_adjustr(" in text
+    need_repeat = "xf_repeat(" in text
     need_substr = "xf_substr(" in text
     need_index = "xf_index(" in text
+    need_scan = "xf_scan(" in text
+    need_verify = "xf_verify(" in text
+    need_achar = "xf_achar(" in text
+    need_iachar = "xf_iachar(" in text
+    need_assign_str = "xf_assign_str(" in text
+    need_assign_substr = "xf_assign_substr(" in text
+    need_tmp_str_buf = need_trim or need_adjustl or need_adjustr or need_repeat or need_substr or need_achar
     need_file_units = ("xf_open_unit(" in text) or ("xf_close_unit(" in text) or ("xf_write_a(" in text) or ("xf_read_a(" in text)
     need_count_1d_int = "count_1d_int(" in text
     need_count_2d_int = "count_2d_int(" in text
@@ -3473,8 +3556,18 @@ def _inject_runtime_helpers(lines: List[str]) -> List[str]:
         or need_maxval_1d_double
         or need_maxval_1d_int
         or need_len_trim
+        or need_trim
+        or need_adjustl
+        or need_adjustr
+        or need_repeat
         or need_substr
         or need_index
+        or need_scan
+        or need_verify
+        or need_achar
+        or need_iachar
+        or need_assign_str
+        or need_assign_substr
         or need_file_units
         or need_count_1d_int
         or need_count_2d_int
@@ -3739,21 +3832,109 @@ def _inject_runtime_helpers(lines: List[str]) -> List[str]:
                 "",
             ]
         )
+    if need_tmp_str_buf:
+        helpers.extend(
+            [
+                "static char *xf_tmp_str_buf(size_t need) {",
+                "   static char *buf[8] = {0};",
+                "   static size_t cap[8] = {0};",
+                "   static int slot = 0;",
+                "   int use = slot;",
+                "   char *out;",
+                "   slot = (slot + 1) % 8;",
+                "   if (need + 1u > cap[use]) {",
+                "      char *tmp = (char *) realloc(buf[use], need + 1u);",
+                '      if (!tmp) { fprintf(stderr, "xf_tmp_str_buf: out of memory\\n"); exit(1); }',
+                "      buf[use] = tmp;",
+                "      cap[use] = need + 1u;",
+                "   }",
+                "   out = buf[use];",
+                "   out[0] = '\\0';",
+                "   return out;",
+                "}",
+                "",
+            ]
+        )
+    if need_trim:
+        helpers.extend(
+            [
+                "static const char *xf_trim(const char *s) {",
+                "   if (!s) return xf_tmp_str_buf(0);",
+                "   int n = xf_len_trim(s);",
+                "   char *out = xf_tmp_str_buf((size_t) n);",
+                "   memcpy(out, s, (size_t) n);",
+                "   out[n] = '\\0';",
+                "   return out;",
+                "}",
+                "",
+            ]
+        )
+    if need_adjustl:
+        helpers.extend(
+            [
+                "static const char *xf_adjustl(const char *s) {",
+                "   if (!s) return xf_tmp_str_buf(0);",
+                "   int n = (int) strlen(s);",
+                "   char *out = xf_tmp_str_buf((size_t) n);",
+                "   int i = 0;",
+                "   while (i < n && s[i] == ' ') ++i;",
+                "   int m = n - i;",
+                "   if (m > 0) memcpy(out, s + i, (size_t) m);",
+                "   for (int k = m; k < n; ++k) out[k] = ' ';",
+                "   out[n] = '\\0';",
+                "   return out;",
+                "}",
+                "",
+            ]
+        )
+    if need_adjustr:
+        helpers.extend(
+            [
+                "static const char *xf_adjustr(const char *s) {",
+                "   if (!s) return xf_tmp_str_buf(0);",
+                "   int n = (int) strlen(s);",
+                "   int m = xf_len_trim(s);",
+                "   char *out = xf_tmp_str_buf((size_t) n);",
+                "   if (m > n) m = n;",
+                "   for (int k = 0; k < n - m; ++k) out[k] = ' ';",
+                "   if (m > 0) memcpy(out + (n - m), s, (size_t) m);",
+                "   out[n] = '\\0';",
+                "   return out;",
+                "}",
+                "",
+            ]
+        )
+    if need_repeat:
+        helpers.extend(
+            [
+                "static const char *xf_repeat(const char *s, int ncopy) {",
+                "   if (!s || ncopy <= 0) return xf_tmp_str_buf(0);",
+                "   size_t used = 0;",
+                "   size_t m = strlen(s);",
+                "   size_t copies = (size_t) ncopy;",
+                "   size_t need = (m > 0u && copies > ((((size_t)-1) - 1u) / m)) ? (((size_t)-1) - 1u) : (m * copies);",
+                "   char *out = xf_tmp_str_buf(need);",
+                "   for (int i = 0; i < ncopy; ++i) {",
+                "      if (m > 0u) memcpy(out + used, s, m);",
+                "      used += m;",
+                "   }",
+                "   out[used] = '\\0';",
+                "   return out;",
+                "}",
+                "",
+            ]
+        )
     if need_substr:
         helpers.extend(
             [
                 "static const char *xf_substr(const char *s, int lo, int hi) {",
-                "   static char buf[8][1024];",
-                "   static int slot = 0;",
-                "   char *out = buf[slot];",
-                "   slot = (slot + 1) % 8;",
-                "   if (!s) { out[0] = '\\0'; return out; }",
+                "   if (!s) return xf_tmp_str_buf(0);",
                 "   int n = (int) strlen(s);",
                 "   if (lo < 1) lo = 1;",
                 "   if (hi > n) hi = n;",
-                "   if (hi < lo) { out[0] = '\\0'; return out; }",
+                "   if (hi < lo) return xf_tmp_str_buf(0);",
                 "   int m = hi - lo + 1;",
-                "   if (m > 1023) m = 1023;",
+                "   char *out = xf_tmp_str_buf((size_t) m);",
                 "   memcpy(out, s + (lo - 1), (size_t) m);",
                 "   out[m] = '\\0';",
                 "   return out;",
@@ -3811,6 +3992,97 @@ def _inject_runtime_helpers(lines: List[str]) -> List[str]:
                 "static int xf_index(const char *s, const char *sub) {",
                 "   const char *p = strstr(s, sub);",
                 "   return p ? (int) (p - s) + 1 : 0;",
+                "}",
+                "",
+            ]
+        )
+    if need_assign_str:
+        helpers.extend(
+            [
+                "static void xf_assign_str(char *dst, int len, const char *src) {",
+                "   if (!dst || len < 0) return;",
+                "   const char *src_use = src;",
+                "   char *tmp = NULL;",
+                "   int n = 0;",
+                "   if (src_use) {",
+                "      n = (int) strlen(src_use);",
+                "      if (n > len) n = len;",
+                "      if (src_use >= dst && src_use <= dst + len) {",
+                "         tmp = (char *) malloc((size_t) n + 1u);",
+                "         if (tmp) {",
+                "            if (n > 0) memcpy(tmp, src_use, (size_t) n);",
+                "            tmp[n] = '\\0';",
+                "            src_use = tmp;",
+                "         }",
+                "      }",
+                "   }",
+                "   for (int i = 0; i < len; ++i) dst[i] = ' ';",
+                "   if (src_use) {",
+                "      if (n > 0) memcpy(dst, src_use, (size_t) n);",
+                "   }",
+                "   dst[len] = '\\0';",
+                "   if (tmp) free(tmp);",
+                "}",
+                "",
+            ]
+        )
+    if need_assign_substr:
+        helpers.extend(
+            [
+                "static void xf_assign_substr(char *dst, int len, int lo, int hi, const char *src) {",
+                "   if (!dst || len < 0) return;",
+                "   if (lo < 1) lo = 1;",
+                "   if (hi > len) hi = len;",
+                "   if (hi < lo) return;",
+                "   int span = hi - lo + 1;",
+                "   int n = src ? (int) strlen(src) : 0;",
+                "   if (n > span) n = span;",
+                "   if (n > 0) memmove(dst + (lo - 1), src, (size_t) n);",
+                "   for (int i = lo - 1 + n; i <= hi - 1; ++i) dst[i] = ' ';",
+                "   dst[len] = '\\0';",
+                "}",
+                "",
+            ]
+        )
+    if need_scan:
+        helpers.extend(
+            [
+                "static int xf_scan(const char *s, const char *set) {",
+                "   if (!s || !set) return 0;",
+                "   for (int i = 0; s[i] != '\\0'; ++i) if (strchr(set, s[i])) return i + 1;",
+                "   return 0;",
+                "}",
+                "",
+            ]
+        )
+    if need_verify:
+        helpers.extend(
+            [
+                "static int xf_verify(const char *s, const char *set) {",
+                "   if (!s || !set) return 0;",
+                "   for (int i = 0; s[i] != '\\0'; ++i) if (!strchr(set, s[i])) return i + 1;",
+                "   return 0;",
+                "}",
+                "",
+            ]
+        )
+    if need_achar:
+        helpers.extend(
+            [
+                "static const char *xf_achar(int code) {",
+                "   char *out = xf_tmp_str_buf(1u);",
+                "   out[0] = (char) (unsigned char) code;",
+                "   out[1] = '\\0';",
+                "   return out;",
+                "}",
+                "",
+            ]
+        )
+    if need_iachar:
+        helpers.extend(
+            [
+                "static int xf_iachar(const char *s) {",
+                "   return (s && s[0] != '\\0') ? (int) ((unsigned char) s[0]) : 0;",
                 "}",
                 "",
             ]
@@ -6568,6 +6840,35 @@ def _transpile_unit(
                     out.append(" " * (indent + 3) + f"{lhs_nm}[i_copy] = {tmp}[i_copy];")
                     out.append(" " * indent + "}")
                     out.append(" " * indent + f"free({tmp});")
+                    continue
+            m_lhs_char = re.match(r"^([a-z_]\w*)$", lhs_raw, re.IGNORECASE)
+            if m_lhs_char:
+                lhs_nm = m_lhs_char.group(1).lower()
+                lv = vars_map.get(lhs_nm)
+                if lv is not None and (lv.ctype or '').lower() == 'char *' and (not lv.is_array) and lv.char_len:
+                    m_rhs_any_call = re.match(r"^\s*([a-z_]\w*)\s*\((.*)\)\s*$", rhs_raw, re.IGNORECASE)
+                    if m_rhs_any_call and any(proc_arg_optional.get(m_rhs_any_call.group(1).lower(), [])):
+                        args_rhs = _split_args_top_level(m_rhs_any_call.group(2).strip()) if m_rhs_any_call.group(2).strip() else []
+                        rhs = _convert_optional_call_expr(m_rhs_any_call.group(1), args_rhs)
+                    else:
+                        rhs = _convert_expr(rhs_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    out.append(" " * indent + f"xf_assign_str({lhs_nm}, {_simplify_int_expr_text(lv.char_len)}, {rhs});")
+                    continue
+            m_lhs_sub = re.match(r"^([a-z_]\w*)\s*\((.+):(.*)\)$", lhs_raw, re.IGNORECASE)
+            if m_lhs_sub:
+                lhs_nm = m_lhs_sub.group(1).lower()
+                lv = vars_map.get(lhs_nm)
+                if lv is not None and (lv.ctype or '').lower() == 'char *' and (not lv.is_array) and lv.char_len:
+                    lo = _convert_expr(m_lhs_sub.group(2).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    hi_raw = m_lhs_sub.group(3).strip()
+                    hi = _convert_expr(hi_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names) if hi_raw else _simplify_int_expr_text(lv.char_len)
+                    m_rhs_any_call = re.match(r"^\s*([a-z_]\w*)\s*\((.*)\)\s*$", rhs_raw, re.IGNORECASE)
+                    if m_rhs_any_call and any(proc_arg_optional.get(m_rhs_any_call.group(1).lower(), [])):
+                        args_rhs = _split_args_top_level(m_rhs_any_call.group(2).strip()) if m_rhs_any_call.group(2).strip() else []
+                        rhs = _convert_optional_call_expr(m_rhs_any_call.group(1), args_rhs)
+                    else:
+                        rhs = _convert_expr(rhs_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    out.append(" " * indent + f"xf_assign_substr({lhs_nm}, {_simplify_int_expr_text(lv.char_len)}, {lo}, {hi}, {rhs});")
                     continue
             lhs = _convert_expr(lhs_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             m_rhs_any_call = re.match(r"^\s*([a-z_]\w*)\s*\((.*)\)\s*$", rhs_raw, re.IGNORECASE)
