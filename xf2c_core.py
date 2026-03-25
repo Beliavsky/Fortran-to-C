@@ -457,11 +457,23 @@ def _format_item_ctype(expr: str, vars_map: Dict[str, Var], real_type: str) -> s
         return 'string'
     if re.fullmatch(r'__n_[a-z_]\w*(?:_\d+)?', s, re.IGNORECASE):
         return 'int'
+    m_sub_arr = re.match(r'^([a-z_]\w*)\s*\((.+)\)\s*\((.+):(.+)\)$', s, re.IGNORECASE)
+    if m_sub_arr:
+        vv = vars_map.get(m_sub_arr.group(1).lower())
+        if vv is not None and (vv.ctype or '').lower() == 'char *':
+            return 'string'
+    m_sub = re.match(r'^([a-z_]\w*)\s*\((.+):(.+)\)$', s, re.IGNORECASE)
+    if m_sub:
+        vv = vars_map.get(m_sub.group(1).lower())
+        if vv is not None and (vv.ctype or '').lower() == 'char *' and not vv.is_array:
+            return 'string'
     m = re.match(r'^([a-z_]\w*)$', s, re.IGNORECASE)
     if m:
         vv = vars_map.get(m.group(1).lower())
         if vv is not None:
-            return (vv.ctype or real_type).lower() if not getattr(vv, 'is_char', False) else 'string'
+            if (vv.ctype or '').lower() == 'char *':
+                return 'string'
+            return (vv.ctype or real_type).lower()
     return real_type.lower()
 
 
@@ -1429,6 +1441,23 @@ def _convert_expr(
         return f"({nm}){{{', '.join(cargs)}}}"
 
     out = _rewrite_named_calls(out, _rewrite_derived_ctor)
+    m_sub_arr = re.match(r'^([a-z_]\w*)\s*\((.+)\)\s*\((.+):(.+)\)$', out, re.IGNORECASE)
+    if m_sub_arr:
+        nm = m_sub_arr.group(1).lower()
+        vv = vars_map.get(nm)
+        if vv is not None and (vv.ctype or '').lower() == 'char *' and vv.is_array:
+            idx = _convert_expr(m_sub_arr.group(2).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            lo = _convert_expr(m_sub_arr.group(3).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            hi = _convert_expr(m_sub_arr.group(4).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"xf_substr({nm}[(({idx}) - 1)], {lo}, {hi})"
+    m_sub = re.match(r'^([a-z_]\w*)\s*\((.+):(.+)\)$', out, re.IGNORECASE)
+    if m_sub:
+        nm = m_sub.group(1).lower()
+        vv = vars_map.get(nm)
+        if vv is not None and (vv.ctype or '').lower() == 'char *' and not vv.is_array:
+            lo = _convert_expr(m_sub.group(2).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            hi = _convert_expr(m_sub.group(3).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"xf_substr({nm}, {lo}, {hi})"
     out = out.replace("%", ".")
     out = _rewrite_assumed_shape_calls(
         out, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names
@@ -1537,6 +1566,14 @@ def _convert_expr(
             if vals:
                 return "((int[]){" + ", ".join(vals) + "})"
             return None
+        if nm == "len" and len(args) >= 1:
+            arg0 = args[0].strip().lower()
+            vv = vars_map.get(arg0)
+            if vv is not None and (vv.ctype or '').lower() == 'char *':
+                if vv.char_len:
+                    return _simplify_int_expr_text(vv.char_len)
+                carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                return f"((int) strlen({carg}))"
         if nm == "len_trim" and len(args) >= 1:
             carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             return f"xf_len_trim({carg})"
@@ -2012,7 +2049,13 @@ def _parse_decls(
                     lhs, init = [x.strip() for x in ent.split("=", 1)]
                 else:
                     lhs, init = ent, None
-                vars_map[lhs.lower()] = Var("char *", init=init, intent=intent, is_param=is_param, optional=is_optional, comment=inline_comment, char_len=char_len)
+                ma = re.match(r"^([a-z_]\w*)\s*\(\s*(.+)\s*\)$", lhs, re.IGNORECASE)
+                if ma:
+                    nm = ma.group(1)
+                    dim = _infer_array_dim_from_init(ma.group(2).strip(), init)
+                    vars_map[nm.lower()] = Var("char *", is_array=True, dim=dim, init=init, intent=intent, is_param=is_param, optional=is_optional, comment=inline_comment, char_len=char_len)
+                else:
+                    vars_map[lhs.lower()] = Var("char *", init=init, intent=intent, is_param=is_param, optional=is_optional, comment=inline_comment, char_len=char_len)
             continue
         if m_real or m_real_attr:
             # Normalize group layout across the two accepted real-decl forms.
@@ -2302,7 +2345,13 @@ def _parse_decls(
                     lhs, init = [x.strip() for x in ent.split("=", 1)]
                 else:
                     lhs, init = ent, None
-                vars_map[lhs.lower()] = Var("char *", init=init, intent=intent, optional=is_optional, comment=inline_comment, char_len=char_len)
+                ma = re.match(r"^([a-z_]\w*)\s*\(\s*(.+)\s*\)$", lhs, re.IGNORECASE)
+                if ma:
+                    nm = ma.group(1)
+                    dim = _infer_array_dim_from_init(ma.group(2).strip(), init)
+                    vars_map[nm.lower()] = Var("char *", is_array=True, dim=dim, init=init, intent=intent, optional=is_optional, comment=inline_comment, char_len=char_len)
+                else:
+                    vars_map[lhs.lower()] = Var("char *", init=init, intent=intent, optional=is_optional, comment=inline_comment, char_len=char_len)
             continue
         if m_char_no_colon and "::" not in code_no_opt:
             m_char_len = re.match(r"^character\s*\(\s*len\s*=\s*([^)]*)\)", code_no_opt, re.IGNORECASE)
@@ -2314,7 +2363,13 @@ def _parse_decls(
                     lhs, init = [x.strip() for x in ent.split("=", 1)]
                 else:
                     lhs, init = ent, None
-                vars_map[lhs.lower()] = Var("char *", init=init, intent=intent, optional=is_optional, comment=inline_comment, char_len=char_len)
+                ma = re.match(r"^([a-z_]\w*)\s*\(\s*(.+)\s*\)$", lhs, re.IGNORECASE)
+                if ma:
+                    nm = ma.group(1)
+                    dim = _infer_array_dim_from_init(ma.group(2).strip(), init)
+                    vars_map[nm.lower()] = Var("char *", is_array=True, dim=dim, init=init, intent=intent, optional=is_optional, comment=inline_comment, char_len=char_len)
+                else:
+                    vars_map[lhs.lower()] = Var("char *", init=init, intent=intent, optional=is_optional, comment=inline_comment, char_len=char_len)
             continue
     return vars_map
 
@@ -2340,6 +2395,16 @@ def _emit_decl(nm: str, v: Var, vars_map: Dict[str, Var], real_type: str, for_ma
     prefix = "static " if (v.is_save or implicit_save_init) else ""
     if v.is_array:
         const_prefix = "const " if v.is_param else ""
+        if (v.ctype or '').lower() == 'char *' and v.char_len and not v.is_allocatable:
+            clen = _simplify_int_expr_text(v.char_len)
+            dim = _dim_product_expr(v.dim or "1", vars_map, real_type)
+            if v.init is not None:
+                m_ctor = re.match(r"^\[\s*(.*)\s*\]$", (v.init or '').strip())
+                if m_ctor:
+                    items = [x.strip() for x in _split_args_top_level(m_ctor.group(1)) if x.strip()]
+                    citems = [_convert_expr(it, vars_map, real_type) for it in items]
+                    return f"{prefix}char {nm}[{dim}][({clen}) + 1] = {{{', '.join(citems)}}};"
+            return f"{prefix}char {nm}[{dim}][({clen}) + 1];"
         if v.init is not None:
             cinit = _convert_array_initializer(v.init, vars_map, real_type)
             if (v.dim or "").strip() in {"", "*"}:
@@ -2877,6 +2942,7 @@ def _inject_runtime_helpers(lines: List[str]) -> List[str]:
     need_maxval_1d_double = "maxval_1d_double(" in text
     need_maxval_1d_int = "maxval_1d_int(" in text
     need_len_trim = "xf_len_trim(" in text
+    need_substr = "xf_substr(" in text
     need_index = "xf_index(" in text
     need_file_units = ("xf_open_unit(" in text) or ("xf_close_unit(" in text) or ("xf_write_a(" in text) or ("xf_read_a(" in text)
     need_count_1d_int = "count_1d_int(" in text
@@ -2915,6 +2981,7 @@ def _inject_runtime_helpers(lines: List[str]) -> List[str]:
         or need_maxval_1d_double
         or need_maxval_1d_int
         or need_len_trim
+        or need_substr
         or need_index
         or need_file_units
         or need_count_1d_int
@@ -3176,6 +3243,28 @@ def _inject_runtime_helpers(lines: List[str]) -> List[str]:
                 "   int n = (int) strlen(s);",
                 "   while (n > 0 && s[n - 1] == ' ') --n;",
                 "   return n;",
+                "}",
+                "",
+            ]
+        )
+    if need_substr:
+        helpers.extend(
+            [
+                "static const char *xf_substr(const char *s, int lo, int hi) {",
+                "   static char buf[8][1024];",
+                "   static int slot = 0;",
+                "   char *out = buf[slot];",
+                "   slot = (slot + 1) % 8;",
+                "   if (!s) { out[0] = '\\0'; return out; }",
+                "   int n = (int) strlen(s);",
+                "   if (lo < 1) lo = 1;",
+                "   if (hi > n) hi = n;",
+                "   if (hi < lo) { out[0] = '\\0'; return out; }",
+                "   int m = hi - lo + 1;",
+                "   if (m > 1023) m = 1023;",
+                "   memcpy(out, s + (lo - 1), (size_t) m);",
+                "   out[m] = '\\0';",
+                "   return out;",
                 "}",
                 "",
             ]
@@ -4830,7 +4919,8 @@ def _transpile_unit(
                 fmts.append(_list_directed_scalar_fmt(cty))
             if cargs:
                 trail = '    ' if _list_directed_has_trailing_real(ctypes_ld) else ''
-                out.append(" " * indent + f'printf("{"".join(fmts)}{trail}\\n", {", ".join(cargs)});')
+                prefix = ' ' if ctypes_ld and all((ct or '').lower() == 'string' for ct in ctypes_ld) else ''
+                out.append(" " * indent + f'printf("{prefix}{"".join(fmts)}{trail}\\n", {", ".join(cargs)});')
             else:
                 out.append(" " * indent + 'printf("\\n");')
             continue
@@ -5262,7 +5352,8 @@ def _transpile_unit(
                     ctypes_ld.append(cty)
                     fmts.append(_list_directed_scalar_fmt(cty))
                 trail = '    ' if _list_directed_has_trailing_real(ctypes_ld) else ''
-                out.append(" " * indent + f'printf("{"".join(fmts)}{trail}\\n", {", ".join(cargs)});')
+                prefix = ' ' if ctypes_ld and all((ct or '').lower() == 'string' for ct in ctypes_ld) else ''
+                out.append(" " * indent + f'printf("{prefix}{"".join(fmts)}{trail}\\n", {", ".join(cargs)});')
                 continue
             out.append(" " * indent + f"/* unsupported: {code} */")
             continue
