@@ -1541,6 +1541,11 @@ def _convert_expr(
         if nm == "allocated" and len(args) >= 1:
             carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             return f"({carg} != NULL)"
+        if nm == "merge" and len(args) >= 3:
+            tsource = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            fsource = _convert_expr(args[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            mask = _convert_expr(args[2], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"(({mask}) ? ({tsource}) : ({fsource}))"
         if nm == "rank" and len(args) >= 1:
             arr = args[0].strip().lower()
             v = vars_map.get(arr)
