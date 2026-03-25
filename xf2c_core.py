@@ -395,6 +395,175 @@ def _emit_list_directed_1d_value_stream(
     out.append(' ' * indent + '}')
 
 
+
+def _find_array_constructor_spans(expr: str) -> List[tuple[int, int, List[str]]]:
+    spans: List[tuple[int, int, List[str]]] = []
+    in_single = False
+    in_double = False
+    depth = 0
+    start: Optional[int] = None
+    i = 0
+    while i < len(expr):
+        ch = expr[i]
+        if ch == "'" and not in_double:
+            if in_single and i + 1 < len(expr) and expr[i + 1] == "'":
+                i += 2
+                continue
+            in_single = not in_single
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            if in_double and i + 1 < len(expr) and expr[i + 1] == '"':
+                i += 2
+                continue
+            in_double = not in_double
+            i += 1
+            continue
+        if not in_single and not in_double:
+            if ch == '[':
+                if depth == 0:
+                    start = i
+                depth += 1
+            elif ch == ']' and depth > 0:
+                depth -= 1
+                if depth == 0 and start is not None:
+                    ctor_text = expr[start : i + 1]
+                    items = _array_constructor_items(ctor_text)
+                    if items is not None:
+                        spans.append((start, i + 1, items))
+                    start = None
+        i += 1
+    return spans
+
+
+def _merge_numeric_ctypes(ctypes: List[str], real_type: str) -> str:
+    merged = 'int'
+    for ct in ctypes:
+        cty = (ct or '').lower()
+        if cty == 'string':
+            return 'string'
+        if cty != 'int':
+            merged = real_type.lower()
+    return merged
+
+
+def _array_constructor_ctype(items: List[str], vars_map: Dict[str, Var], real_type: str) -> str:
+    if not items:
+        return real_type.lower()
+    ctypes = [_format_item_ctype(it, vars_map, real_type) for it in items]
+    return _merge_numeric_ctypes(ctypes, real_type)
+
+
+def _broadcast_expr_ctype(
+    expr: str,
+    ctor_spans: List[tuple[int, int, List[str]]],
+    vars_map: Dict[str, Var],
+    real_type: str,
+) -> str:
+    ctypes: List[str] = []
+    for _, _, items in ctor_spans:
+        ctypes.append(_array_constructor_ctype(items, vars_map, real_type))
+    toks = {t.lower() for t in re.findall(r'\b[a-z_]\w*\b', _strip_comment(expr), flags=re.IGNORECASE)}
+    for tok in sorted(toks):
+        vv = vars_map.get(tok)
+        if vv is None:
+            continue
+        if (vv.ctype or '').lower() == 'char *':
+            ctypes.append('string')
+        else:
+            ctypes.append((vv.ctype or real_type).lower())
+    if re.search(r'(?i)(?:[0-9]\.[0-9]*|\.[0-9]+|[0-9][eEdD][+\-]?[0-9])', expr):
+        ctypes.append(real_type.lower())
+    if re.search(r'(?i)\b(?:real|dble|anint|abs|sqrt|sin|cos|tan|asin|acos|atan|exp|log|log10)\s*\(', expr):
+        ctypes.append(real_type.lower())
+    if not ctypes:
+        return real_type.lower()
+    return _merge_numeric_ctypes(ctypes, real_type)
+
+
+def _emit_list_directed_ctor_broadcast_expr(
+    out: List[str],
+    indent: int,
+    expr_raw: str,
+    vars_map: Dict[str, Var],
+    real_type: str,
+    byref_scalars: Optional[set[str]] = None,
+    assumed_extents: Optional[Dict[str, List[str]]] = None,
+    proc_arg_extent_names: Optional[Dict[str, List[List[str]]]] = None,
+) -> bool:
+    ctor_spans = _find_array_constructor_spans(expr_raw)
+    if not ctor_spans:
+        return False
+    if re.match(r'^\s*[a-z_]\w*\s*\(.*\)\s*$', expr_raw, re.IGNORECASE):
+        return False
+    ctor_lens = [len(items) for _, _, items in ctor_spans]
+    if ctor_lens and any(n != ctor_lens[0] for n in ctor_lens):
+        return False
+    toks0 = {t.lower() for t in re.findall(r'\b[a-z_]\w*\b', _strip_comment(expr_raw), flags=re.IGNORECASE)}
+    arrs0 = [t for t in sorted(toks0) if t in vars_map and vars_map[t].is_array]
+    if any(re.search(rf'\b{re.escape(a)}\s*\(', expr_raw, flags=re.IGNORECASE) for a in arrs0):
+        return False
+    npr_expr: Optional[str] = str(ctor_lens[0]) if ctor_lens else None
+    if arrs0:
+        base = vars_map.get(arrs0[0])
+        if base is None:
+            return False
+        compatible = all((vars_map.get(a) is not None and vars_map.get(a).dim == base.dim) for a in arrs0)
+        if not compatible:
+            return False
+        if base.is_allocatable and len(_dim_parts(base.dim)) == 1:
+            arr_npr = _alloc_len_name(arrs0[0])
+        else:
+            arr_npr = _dim_product_expr(base.dim or '1', vars_map, real_type, byref_scalars, assumed_extents)
+        if npr_expr is None:
+            npr_expr = arr_npr
+    if npr_expr is None:
+        return False
+    expr_i_parts: List[str] = []
+    ctor_decls: List[str] = []
+    pos = 0
+    for idx, (start, stop, items) in enumerate(ctor_spans):
+        expr_i_parts.append(expr_raw[pos:start])
+        cty = _array_constructor_ctype(items, vars_map, real_type)
+        cname = f'__ctor_{idx}'
+        cdecl = 'char *' if cty == 'string' else ('int' if cty == 'int' else real_type)
+        cinit = ', '.join(_convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names) for it in items)
+        ctor_decls.append(f'{cdecl} {cname}[] = {{{cinit}}};')
+        expr_i_parts.append(f'{cname}[i_pr]')
+        pos = stop
+    expr_i_parts.append(expr_raw[pos:])
+    expr_i = ''.join(expr_i_parts)
+    for a in sorted(arrs0, key=len, reverse=True):
+        expr_i = re.sub(rf'\b{re.escape(a)}\b', f'{a}[i_pr]', expr_i, flags=re.IGNORECASE)
+    cit = _convert_expr(expr_i, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+    expr_cty = _broadcast_expr_ctype(expr_raw, ctor_spans, vars_map, real_type)
+    out.append(' ' * indent + '{')
+    for decl in ctor_decls:
+        out.append(' ' * (indent + 3) + decl)
+    if expr_cty == 'int':
+        out.append(' ' * (indent + 3) + f'for (int i_pr = 0; i_pr < {npr_expr}; ++i_pr) {{')
+        out.append(' ' * (indent + 6) + f'printf("%12d", {cit});')
+        out.append(' ' * (indent + 3) + '}')
+        out.append(' ' * (indent + 3) + 'printf("\\n");')
+    elif expr_cty == 'string':
+        out.append(' ' * (indent + 3) + 'int __first = 1;')
+        out.append(' ' * (indent + 3) + f'for (int i_pr = 0; i_pr < {npr_expr}; ++i_pr) {{')
+        out.append(' ' * (indent + 6) + f'printf("%s%s", __first ? "" : " ", {cit});')
+        out.append(' ' * (indent + 6) + '__first = 0;')
+        out.append(' ' * (indent + 3) + '}')
+        out.append(' ' * (indent + 3) + 'printf("\\n");')
+    else:
+        out.append(' ' * (indent + 3) + 'int __first = 1;')
+        out.append(' ' * (indent + 3) + f'for (int i_pr = 0; i_pr < {npr_expr}; ++i_pr) {{')
+        out.append(' ' * (indent + 6) + f'if (__first) printf("%13.6f", {cit});')
+        out.append(' ' * (indent + 6) + f'else printf("    %13.6f", {cit});')
+        out.append(' ' * (indent + 6) + '__first = 0;')
+        out.append(' ' * (indent + 3) + '}')
+        out.append(' ' * (indent + 3) + 'printf("    \\n");')
+    out.append(' ' * indent + '}')
+    return True
+
+
 def _emit_formatted_1d_array_output(
     out: List[str],
     indent: int,
@@ -4586,7 +4755,7 @@ def _transpile_unit(
                             for vv in vals0:
                                 out.append(" " * (indent + 3) + f'printf("%s%d", __first ? "" : " ", {vv});')
                                 out.append(" " * (indent + 3) + "__first = 0;")
-                            out.append(" " * (indent + 3) + 'printf("\n");')
+                            out.append(" " * (indent + 3) + 'printf("\\n");')
                             out.append(" " * indent + "}")
                             continue
                 m_vsub1 = re.match(r"^([a-z_]\w*)\s*\(\s*(.+)\s*\)\s*$", items[0], re.IGNORECASE)
@@ -5185,6 +5354,8 @@ def _transpile_unit(
                             out.append(" " * indent + "}")
                             continue
                             continue
+                if _emit_list_directed_ctor_broadcast_expr(out, indent, expr0, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names):
+                    continue
                 toks0 = {t.lower() for t in re.findall(r"\b[a-z_]\w*\b", _strip_comment(expr0), flags=re.IGNORECASE)}
                 arrs0 = [t for t in sorted(toks0) if t in vars_map and vars_map[t].is_array]
                 if arrs0 and not any(re.search(rf"\b{re.escape(a)}\s*\(", expr0, flags=re.IGNORECASE) for a in arrs0):
