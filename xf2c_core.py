@@ -451,7 +451,9 @@ def _format_item_ctype(expr: str, vars_map: Dict[str, Var], real_type: str) -> s
         return 'int'
     if re.fullmatch(r"[+\-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eEdD][+\-]?\d+)?(?:_[a-z_]\w*)?", s):
         return real_type.lower()
-    if re.match(r'^rank\s*\(', s, re.IGNORECASE):
+    if re.match(r'^(?:rank|size)\s*\(', s, re.IGNORECASE):
+        return 'int'
+    if re.match(r'^(?:shape|lbound|ubound)\s*\(', s, re.IGNORECASE):
         return 'int'
     if re.match(r'^trim\s*\(', s, re.IGNORECASE):
         return 'string'
@@ -1060,6 +1062,11 @@ def _array_constructor_items(init: Optional[str]) -> Optional[List[str]]:
     inner = m.group(1).strip()
     if not inner:
         return []
+    # Typed zero-size constructors such as [real ::], [integer ::], [type(t) ::]
+    if "::" in inner:
+        lhs, rhs = inner.split("::", 1)
+        if rhs.strip() == "":
+            return []
     return [x.strip() for x in _split_args_top_level(inner) if x.strip()]
 
 
@@ -1078,6 +1085,8 @@ def _convert_array_initializer(init: str, vars_map: Dict[str, Var], real_type: s
     items = _array_constructor_items(init)
     if items is None:
         return _convert_expr(init, vars_map, real_type)
+    if len(items) == 0:
+        return "{0}"
     citems = [_convert_expr(it, vars_map, real_type) for it in items]
     return "{" + ", ".join(citems) + "}"
 
@@ -2460,18 +2469,26 @@ def _emit_decl(nm: str, v: Var, vars_map: Dict[str, Var], real_type: str, for_ma
         if (v.ctype or '').lower() == 'char *' and v.char_len and not v.is_allocatable:
             clen = _simplify_int_expr_text(v.char_len)
             dim = _dim_product_expr(v.dim or "1", vars_map, real_type)
+            dim_eval = _eval_int_expr(dim)
             if v.init is not None:
                 m_ctor = re.match(r"^\[\s*(.*)\s*\]$", (v.init or '').strip())
                 if m_ctor:
                     items = [x.strip() for x in _split_args_top_level(m_ctor.group(1)) if x.strip()]
+                    if dim_eval == 0 or len(items) == 0:
+                        return f"{prefix}char {nm}[1][({clen}) + 1] = {{ {{0}} }};"
                     citems = [_convert_expr(it, vars_map, real_type) for it in items]
                     return f"{prefix}char {nm}[{dim}][({clen}) + 1] = {{{', '.join(citems)}}};"
+            if dim_eval == 0:
+                return f"{prefix}char {nm}[1][({clen}) + 1] = {{ {{0}} }};"
             return f"{prefix}char {nm}[{dim}][({clen}) + 1];"
         if v.init is not None:
             cinit = _convert_array_initializer(v.init, vars_map, real_type)
             if (v.dim or "").strip() in {"", "*"}:
                 return f"{prefix}{const_prefix}{v.ctype} {nm}[] = {cinit};"
             dim = _dim_product_expr(v.dim or "1", vars_map, real_type)
+            dim_eval = _eval_int_expr(dim)
+            if dim_eval == 0:
+                return f"{prefix}{const_prefix}{v.ctype} {nm}[1] = {{0}};"
             return f"{prefix}{const_prefix}{v.ctype} {nm}[{dim}] = {cinit};"
         if for_main:
             if v.is_allocatable:
@@ -2479,8 +2496,14 @@ def _emit_decl(nm: str, v: Var, vars_map: Dict[str, Var], real_type: str, for_ma
             if (v.dim or "").strip() in {"", "*"}:
                 return f"{prefix}{v.ctype} *{nm};"
             dim = _dim_product_expr(v.dim or "1", vars_map, real_type)
+            dim_eval = _eval_int_expr(dim)
+            if dim_eval == 0:
+                return f"{prefix}{v.ctype} {nm}[1] = {{0}};"
             return f"{prefix}{v.ctype} {nm}[{dim}];"
         dim = _dim_product_expr(v.dim or "1", vars_map, real_type)
+        dim_eval = _eval_int_expr(dim)
+        if dim_eval == 0:
+            return f"{prefix}{const_prefix}{v.ctype} {nm}[1] = {{0}};"
         return f"{prefix}{const_prefix}{v.ctype} {nm}[{dim}];"
     if (v.ctype or '').lower() == 'char *' and v.char_len and not v.is_param and not as_arg:
         clen = _simplify_int_expr_text(v.char_len)
@@ -2511,8 +2534,14 @@ def _emit_decl(nm: str, v: Var, vars_map: Dict[str, Var], real_type: str, for_ma
             if (v.dim or "").strip() in {"", "*"}:
                 return f"{prefix}{v.ctype} *{nm};"
             dim = _dim_product_expr(v.dim or "1", vars_map, real_type)
+            dim_eval = _eval_int_expr(dim)
+            if dim_eval == 0:
+                return f"{prefix}{v.ctype} {nm}[1] = {{0}};"
             return f"{prefix}{v.ctype} {nm}[{dim}];"
         dim = _dim_product_expr(v.dim or "1", vars_map, real_type)
+        dim_eval = _eval_int_expr(dim)
+        if dim_eval == 0:
+            return f"{prefix}{const_prefix}{v.ctype} {nm}[1] = {{0}};"
         return f"{prefix}{const_prefix}{v.ctype} {nm}[{dim}];"
         return f"{prefix}{v.ctype} {nm}[{dim}];"
     if v.init is not None:
@@ -4364,6 +4393,37 @@ def _transpile_unit(
                     continue
                 if _emit_list_directed_derived_expr(out, indent, items[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names):
                     continue
+                m_intr0 = re.match(r"^(size|rank|shape|lbound|ubound)\s*\((.*)\)\s*$", items[0], re.IGNORECASE)
+                if m_intr0:
+                    inm = m_intr0.group(1).lower()
+                    iargs = [x.strip() for x in _split_args_top_level(m_intr0.group(2)) if x.strip()]
+                    if iargs:
+                        a0 = iargs[0].lower()
+                        av0 = vars_map.get(a0)
+                        if av0 is not None and av0.is_array:
+                            dparts0 = _resolved_dim_parts(av0, a0, assumed_extents)
+                            if inm in {"size", "rank"} or len(iargs) >= 2 or len(dparts0) == 1:
+                                cexpr0 = _convert_expr(items[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                out.append(" " * indent + f'printf("%d\\n", {cexpr0});')
+                                continue
+                            vals0 = []
+                            if inm == "shape":
+                                vals0 = [_dim_extent_expr(p, vars_map, real_type, byref_scalars, assumed_extents) for p in dparts0]
+                            elif inm == "lbound":
+                                vals0 = [_dim_lb_expr(p, vars_map, real_type, byref_scalars, assumed_extents) for p in dparts0]
+                            else:
+                                for p in dparts0:
+                                    lo0 = _dim_lb_expr(p, vars_map, real_type, byref_scalars, assumed_extents)
+                                    ex0 = _dim_extent_expr(p, vars_map, real_type, byref_scalars, assumed_extents)
+                                    vals0.append(f"(({lo0}) + ({ex0}) - 1)")
+                            out.append(" " * indent + "{")
+                            out.append(" " * (indent + 3) + "int __first = 1;")
+                            for vv in vals0:
+                                out.append(" " * (indent + 3) + f'printf("%s%d", __first ? "" : " ", {vv});')
+                                out.append(" " * (indent + 3) + "__first = 0;")
+                            out.append(" " * (indent + 3) + 'printf("\n");')
+                            out.append(" " * indent + "}")
+                            continue
                 m_vsub1 = re.match(r"^([a-z_]\w*)\s*\(\s*(.+)\s*\)\s*$", items[0], re.IGNORECASE)
                 if m_vsub1:
                     an = m_vsub1.group(1).lower()
