@@ -5469,6 +5469,107 @@ def _transpile_unit(
                                     else:
                                         out.append(" " * indent + f"for (int i_fill = {src_n}; i_fill < ({n_total}); ++i_fill) {lhs_nm_r}[i_fill] = {lhs_nm_r}[i_fill % {src_n}];")
                                 continue
+            # 2D array section assignment with one scalar index and one full section.
+            # Examples: y(1,:) = x ; y(:,2) = 10*x
+            m_lhs_row_sec2 = re.match(r"^([a-z_]\w*)\s*\(\s*([^,:\)]+)\s*,\s*:\s*\)$", lhs_raw, re.IGNORECASE)
+            if m_lhs_row_sec2:
+                lhs_nm_sec2 = m_lhs_row_sec2.group(1).lower()
+                lv_sec2 = vars_map.get(lhs_nm_sec2)
+                if lv_sec2 is not None and lv_sec2.is_array and len(_dim_parts(lv_sec2.dim)) == 2:
+                    d1_raw, d2_raw = _dim_parts(lv_sec2.dim)[:2]
+                    i_raw = m_lhs_row_sec2.group(2).strip()
+                    i_idx = _convert_expr(i_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    rhs_scan = _strip_comment(rhs_raw)
+                    rhs_tokens = {t.lower() for t in re.findall(r"\b[a-z_]\w*\b", rhs_scan, flags=re.IGNORECASE)}
+                    rhs_expr_raw = rhs_raw
+                    sec_pat = re.compile(
+                        r"\b([a-z_]\w*)\s*\(\s*([^():,\)]*)\s*:\s*([^():,\)]*)(?:\s*:\s*([^():,\)]+))?\s*\)",
+                        re.IGNORECASE,
+                    )
+
+                    def _rhs_sec2_repl(mm: re.Match[str]) -> str:
+                        arr = mm.group(1).lower()
+                        vv = vars_map.get(arr)
+                        if vv is None or (not vv.is_array) or len(_dim_parts(vv.dim)) != 1:
+                            return mm.group(0)
+                        rdim0 = _dim_parts(vv.dim)[0] if _dim_parts(vv.dim) else "1"
+                        rlo_raw = (mm.group(2) or "").strip() or "1"
+                        rst_raw = (mm.group(4) or "").strip() or "1"
+                        rlo = _convert_expr(rlo_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        rst = _convert_expr(rst_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        idx = f"(({rlo}) + (p_fill * ({rst})))"
+                        return f"{arr}[{idx} - 1]"
+
+                    rhs_expr_raw = sec_pat.sub(_rhs_sec2_repl, rhs_expr_raw)
+                    unresolved_whole_array = False
+                    for an in sorted(rhs_tokens, key=len, reverse=True):
+                        vv = vars_map.get(an)
+                        if vv is None or (not vv.is_array):
+                            continue
+                        if re.search(rf"\b{re.escape(an)}\s*\(", rhs_expr_raw, flags=re.IGNORECASE):
+                            unresolved_whole_array = True
+                            break
+                        if len(_dim_parts(vv.dim)) != 1:
+                            unresolved_whole_array = True
+                            break
+                        rhs_expr_raw = re.sub(rf"\b{re.escape(an)}\b", f"{an}[p_fill]", rhs_expr_raw, flags=re.IGNORECASE)
+                    if not unresolved_whole_array:
+                        rhs = _convert_expr(rhs_expr_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        d1 = _convert_expr(d1_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        d2 = _convert_expr(d2_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        out.append(" " * indent + f"for (int p_fill = 0; p_fill < ({d2}); ++p_fill) {{")
+                        out.append(" " * (indent + 3) + f"{lhs_nm_sec2}[(({i_idx}) - 1) + ({d1}) * p_fill] = {rhs};")
+                        out.append(" " * indent + "}")
+                        continue
+            m_lhs_col_sec2 = re.match(r"^([a-z_]\w*)\s*\(\s*:\s*,\s*([^,:\)]+)\s*\)$", lhs_raw, re.IGNORECASE)
+            if m_lhs_col_sec2:
+                lhs_nm_sec2 = m_lhs_col_sec2.group(1).lower()
+                lv_sec2 = vars_map.get(lhs_nm_sec2)
+                if lv_sec2 is not None and lv_sec2.is_array and len(_dim_parts(lv_sec2.dim)) == 2:
+                    d1_raw, d2_raw = _dim_parts(lv_sec2.dim)[:2]
+                    j_raw = m_lhs_col_sec2.group(2).strip()
+                    j_idx = _convert_expr(j_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    rhs_scan = _strip_comment(rhs_raw)
+                    rhs_tokens = {t.lower() for t in re.findall(r"\b[a-z_]\w*\b", rhs_scan, flags=re.IGNORECASE)}
+                    rhs_expr_raw = rhs_raw
+                    sec_pat = re.compile(
+                        r"\b([a-z_]\w*)\s*\(\s*([^():,\)]*)\s*:\s*([^():,\)]*)(?:\s*:\s*([^():,\)]+))?\s*\)",
+                        re.IGNORECASE,
+                    )
+
+                    def _rhs_sec2_repl(mm: re.Match[str]) -> str:
+                        arr = mm.group(1).lower()
+                        vv = vars_map.get(arr)
+                        if vv is None or (not vv.is_array) or len(_dim_parts(vv.dim)) != 1:
+                            return mm.group(0)
+                        rdim0 = _dim_parts(vv.dim)[0] if _dim_parts(vv.dim) else "1"
+                        rlo_raw = (mm.group(2) or "").strip() or "1"
+                        rst_raw = (mm.group(4) or "").strip() or "1"
+                        rlo = _convert_expr(rlo_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        rst = _convert_expr(rst_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        idx = f"(({rlo}) + (p_fill * ({rst})))"
+                        return f"{arr}[{idx} - 1]"
+
+                    rhs_expr_raw = sec_pat.sub(_rhs_sec2_repl, rhs_expr_raw)
+                    unresolved_whole_array = False
+                    for an in sorted(rhs_tokens, key=len, reverse=True):
+                        vv = vars_map.get(an)
+                        if vv is None or (not vv.is_array):
+                            continue
+                        if re.search(rf"\b{re.escape(an)}\s*\(", rhs_expr_raw, flags=re.IGNORECASE):
+                            unresolved_whole_array = True
+                            break
+                        if len(_dim_parts(vv.dim)) != 1:
+                            unresolved_whole_array = True
+                            break
+                        rhs_expr_raw = re.sub(rf"\b{re.escape(an)}\b", f"{an}[p_fill]", rhs_expr_raw, flags=re.IGNORECASE)
+                    if not unresolved_whole_array:
+                        rhs = _convert_expr(rhs_expr_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        d1 = _convert_expr(d1_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        out.append(" " * indent + f"for (int p_fill = 0; p_fill < ({d1}); ++p_fill) {{")
+                        out.append(" " * (indent + 3) + f"{lhs_nm_sec2}[p_fill + ({d1}) * (({j_idx}) - 1)] = {rhs};")
+                        out.append(" " * indent + "}")
+                        continue
             # Whole allocatable 1D assignment from section expression:
             # x = f(a(l:u:s), ...)
             m_lhs_whole_sec_expr = re.match(r"^([a-z_]\w*)$", lhs_raw, re.IGNORECASE)
