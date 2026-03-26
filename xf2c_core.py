@@ -948,6 +948,18 @@ def _format_item_ctype(expr: str, vars_map: Dict[str, Var], real_type: str) -> s
     if m_call:
         call_name = m_call.group(1).lower()
         call_args = [x.strip() for x in _split_args_top_level(m_call.group(2)) if x.strip()]
+        if call_name in {"mod", "modulo"} and len(call_args) >= 2:
+            def _looks_int_arg(raw: str) -> bool:
+                t = raw.strip().lower()
+                if re.fullmatch(r'[+\-]?\d+', t):
+                    return True
+                if re.fullmatch(r'[a-z_]\w*', t):
+                    vv = vars_map.get(t)
+                    return vv is not None and (((vv.ctype or "").lower() == "int") or vv.is_logical)
+                if re.match(r"^(?:int|nint|floor|ceiling)\s*\(", t, re.IGNORECASE):
+                    return True
+                return False
+            return "int" if _looks_int_arg(call_args[0]) and _looks_int_arg(call_args[1]) else real_type.lower()
         if call_name in {"cmplx", "conjg"}:
             return "complex"
         if call_name in {"real", "aimag"} and call_args and _format_item_ctype(call_args[0], vars_map, real_type) == "complex":
@@ -2863,8 +2875,13 @@ def _convert_expr(
                     return True
                 return False
             if _looks_int(a_raw) and _looks_int(b_raw):
-                return f"((({a}) % ({b})))"
-            return f"({'fmodf' if real_type == 'float' else 'fmod'}({a}, {b}))"
+                if nm == "mod":
+                    return f"((({a}) % ({b})))"
+                rem = f"((({a}) % ({b})))"
+                return f"((({rem}) != 0 && ((({rem}) < 0) != (({b}) < 0))) ? (({rem}) + ({b})) : ({rem}))"
+            if nm == "mod":
+                return f"({'fmodf' if real_type == 'float' else 'fmod'}({a}, {b}))"
+            return f"(({a}) - ({b}) * ({'floorf' if real_type == 'float' else 'floor'}(({a}) / ({b}))))"
         if nm == "sign" and len(args) >= 2:
             a = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             b = _convert_expr(args[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
