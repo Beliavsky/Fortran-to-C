@@ -2327,6 +2327,19 @@ def _convert_expr(
     out = _replace_single_quoted_literals_outside_double(out)
     if _is_fortran_string_literal(out):
         return out
+    concat_parts = _split_concat_top_level(out)
+    if len(concat_parts) > 1:
+        cparts: List[str] = []
+        for part in concat_parts:
+            if _format_item_ctype(part.strip(), vars_map, real_type) != "string":
+                cparts = []
+                break
+            cparts.append(_convert_expr(part.strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names))
+        if cparts:
+            acc = cparts[0]
+            for cp in cparts[1:]:
+                acc = f"concat_s2({acc}, {cp})"
+            return acc
     # Remove kind suffixes only from numeric literals, not identifiers.
     out = re.sub(
         r"(?i)\b(([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[ed][+\-]?[0-9]+)?)_(?:dp|sp)\b",
@@ -6614,7 +6627,17 @@ def _transpile_unit(
                         else:
                             npr = _dim_product_expr(av.dim or "1", vars_map, real_type, byref_scalars, assumed_extents)
                         cty = (av.ctype or real_type).lower()
-                        _emit_list_directed_1d_value_stream(out, indent, f"{an}[i_pr]", cty, f"for (int i_pr = 0; i_pr < {npr}; ++i_pr)")
+                        if cty == "char *":
+                            out.append(" " * indent + "{")
+                            out.append(" " * (indent + 3) + "int __first = 1;")
+                            out.append(" " * (indent + 3) + f"for (int i_pr = 0; i_pr < {npr}; ++i_pr) {{")
+                            out.append(" " * (indent + 6) + f'printf("%s%.*s", __first ? "" : " ", len_trim_s({an}[i_pr]), {an}[i_pr]);')
+                            out.append(" " * (indent + 6) + "__first = 0;")
+                            out.append(" " * (indent + 3) + "}")
+                            out.append(" " * (indent + 3) + 'printf("\\n");')
+                            out.append(" " * indent + "}")
+                        else:
+                            _emit_list_directed_1d_value_stream(out, indent, f"{an}[i_pr]", cty, f"for (int i_pr = 0; i_pr < {npr}; ++i_pr)")
                         continue
                         continue
                 # Array expression print, e.g. print*, 10*x
@@ -7827,10 +7850,20 @@ def _transpile_unit(
                             else:
                                 npr = _dim_product_expr(av.dim or "1", vars_map, real_type, byref_scalars, assumed_extents)
                             cty = (av.ctype or real_type).lower()
-                            efmt = "%d" if cty == "int" else "%g"
-                            out.append(" " * indent + f"for (int i_wr = 0; i_wr < {npr}; ++i_wr) {{")
-                            out.append(" " * (indent + 3) + f'printf("{efmt}%s", {an}[i_wr], (i_wr + 1 < {npr}) ? " " : "\\n");')
-                            out.append(" " * indent + "}")
+                            if cty == "char *":
+                                out.append(" " * indent + "{")
+                                out.append(" " * (indent + 3) + "int __first = 1;")
+                                out.append(" " * (indent + 3) + f"for (int i_wr = 0; i_wr < {npr}; ++i_wr) {{")
+                                out.append(" " * (indent + 6) + f'printf("%s%.*s", __first ? "" : " ", len_trim_s({an}[i_wr]), {an}[i_wr]);')
+                                out.append(" " * (indent + 6) + "__first = 0;")
+                                out.append(" " * (indent + 3) + "}")
+                                out.append(" " * (indent + 3) + 'printf("\\n");')
+                                out.append(" " * indent + "}")
+                            else:
+                                efmt = "%d" if cty == "int" else "%g"
+                                out.append(" " * indent + f"for (int i_wr = 0; i_wr < {npr}; ++i_wr) {{")
+                                out.append(" " * (indent + 3) + f'printf("{efmt}%s", {an}[i_wr], (i_wr + 1 < {npr}) ? " " : "\\n");')
+                                out.append(" " * indent + "}")
                             continue
                     expr0 = items[0]
                     toks0 = {t.lower() for t in re.findall(r"\b[a-z_]\w*\b", _strip_comment(expr0), flags=re.IGNORECASE)}
