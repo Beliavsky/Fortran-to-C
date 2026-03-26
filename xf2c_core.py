@@ -2565,12 +2565,12 @@ def _parse_decls(
                     vars_map[nm.lower()] = Var("int", is_param=is_param, init=init, intent=intent, optional=is_optional, comment=inline_comment)
             continue
         m_real = re.match(
-            r"^real\s*\(\s*kind\s*=\s*([a-z_]\w*|[0-9]+)\s*\)(?:\s*,\s*intent\s*\(\s*(in|out|inout)\s*\))?\s*::\s*(.+)$",
+            r"^real\s*\(\s*(?:kind\s*=\s*)?([a-z_]\w*|[0-9]+)\s*\)(?:\s*,\s*intent\s*\(\s*(in|out|inout)\s*\))?\s*::\s*(.+)$",
             code_no_opt,
             re.IGNORECASE,
         )
         m_real_attr = re.match(
-            r"^real\s*\(\s*kind\s*=\s*([a-z_]\w*|[0-9]+)\s*\)\s*(?:,\s*([^:]+))?\s*::\s*(.+)$",
+            r"^real\s*\(\s*(?:kind\s*=\s*)?([a-z_]\w*|[0-9]+)\s*\)\s*(?:,\s*([^:]+))?\s*::\s*(.+)$",
             code_no_opt,
             re.IGNORECASE,
         )
@@ -2581,7 +2581,7 @@ def _parse_decls(
                 re.IGNORECASE,
             )
         m_real_kind_no_colon = re.match(
-            r"^real\s*\(\s*kind\s*=\s*([a-z_]\w*|[0-9]+)\s*\)\s+(.+)$",
+            r"^real\s*\(\s*(?:kind\s*=\s*)?([a-z_]\w*|[0-9]+)\s*\)\s+(.+)$",
             code_no_opt,
             re.IGNORECASE,
         )
@@ -4616,9 +4616,9 @@ def _transpile_unit(
                         base = _derived_field_base_ctype(fld_spec)
                         out.append(' ' * indent + f'if ({comp_expr}) free({comp_expr});')
                         if base == 'char *':
-                            out.append(' ' * indent + f'{comp_expr} = (char**) malloc(sizeof(char*) * {n_total});')
+                            out.append(' ' * indent + f'{comp_expr} = (char**) malloc(sizeof(char*) * ({n_total}));')
                         else:
-                            out.append(' ' * indent + f'{comp_expr} = ({base}*) malloc(sizeof({base}) * {n_total});')
+                            out.append(' ' * indent + f'{comp_expr} = ({base}*) malloc(sizeof({base}) * ({n_total}));')
                         out.append(' ' * indent + f'if (!{comp_expr} && ({n_total}) > 0) {fail_stmt}')
                         for k in range(rank):
                             en = f"{parent_expr}.__n_{fld_name}" if rank == 1 else f"{parent_expr}.__n_{fld_name}_{k+1}"
@@ -4641,12 +4641,12 @@ def _transpile_unit(
                             if (av.ctype or "").lower() == "char *":
                                 n0 = _alloc_len_name(an)
                                 out.append(" " * indent + f"if ({an}) free_str_array({an}, {n0});")
-                                out.append(" " * indent + f"{an} = (char**) malloc(sizeof(char*) * {n_total});")
+                                out.append(" " * indent + f"{an} = (char**) malloc(sizeof(char*) * ({n_total}));")
                                 out.append(" " * indent + f"if (!{an} && ({n_total}) > 0) {fail_stmt}")
                                 out.append(" " * indent + f"for (int i_fill = 0; i_fill < ({n_total}); ++i_fill) {an}[i_fill] = NULL;")
                             else:
                                 out.append(" " * indent + f"if ({an}) free({an});")
-                                out.append(" " * indent + f"{an} = ({av.ctype}*) malloc(sizeof({av.ctype}) * {n_total});")
+                                out.append(" " * indent + f"{an} = ({av.ctype}*) malloc(sizeof({av.ctype}) * ({n_total}));")
                                 out.append(" " * indent + f"if (!{an} && ({n_total}) > 0) {fail_stmt}")
                             for k, en in enumerate(_alloc_extent_names(an, rank)):
                                 out.append(" " * indent + f"{en} = {shp_c[k]};")
@@ -4659,12 +4659,12 @@ def _transpile_unit(
                     if (av.ctype or "").lower() == "char *":
                         n0 = _alloc_len_name(an)
                         out.append(" " * indent + f"if ({an}) free_str_array({an}, {n0});")
-                        out.append(" " * indent + f"{an} = (char**) malloc(sizeof(char*) * {n_total});")
+                        out.append(" " * indent + f"{an} = (char**) malloc(sizeof(char*) * ({n_total}));")
                         out.append(" " * indent + f"if (!{an} && ({n_total}) > 0) {fail_stmt}")
                         out.append(" " * indent + f"for (int i_fill = 0; i_fill < ({n_total}); ++i_fill) {an}[i_fill] = NULL;")
                     else:
                         out.append(" " * indent + f"if ({an}) free({an});")
-                        out.append(" " * indent + f"{an} = ({av.ctype}*) malloc(sizeof({av.ctype}) * {n_total});")
+                        out.append(" " * indent + f"{an} = ({av.ctype}*) malloc(sizeof({av.ctype}) * ({n_total}));")
                         out.append(" " * indent + f"if (!{an} && ({n_total}) > 0) {fail_stmt}")
                     for k, en in enumerate(_alloc_extent_names(an, rank)):
                         out.append(" " * indent + f"{en} = {shp_c[k]};")
@@ -4905,6 +4905,23 @@ def _transpile_unit(
                     else:
                         out.append(" " * indent + f"if (read_a({unit_c}, {tgt}, {len_c}) != 0) {fail_stmt}")
                     continue
+            if unit_txt is not None and fmt_txt is not None and fmt_txt.strip() == '*' and len(items) == 1:
+                src_c = _convert_expr(unit_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                tgt_raw = items[0].strip()
+                tgt_c = _convert_expr(tgt_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                tgt_cty = _format_item_ctype(tgt_raw, vars_map, real_type)
+                helper = None
+                if tgt_cty == "int":
+                    helper = "read_int_s"
+                elif tgt_cty == "float":
+                    helper = "read_float_s"
+                else:
+                    helper = "read_double_s"
+                if iostat_txt:
+                    out.append(" " * indent + f"{iostat_txt} = {helper}({src_c}, &({tgt_c}));")
+                else:
+                    out.append(" " * indent + f"if ({helper}({src_c}, &({tgt_c})) != 0) {fail_stmt}")
+                continue
             out.append(" " * indent + f"/* unsupported: {code} */")
             continue
         m_alloc_multi = re.match(r"^allocate\s*\(\s*(.+)\s*\)\s*$", code, re.IGNORECASE)
@@ -5295,6 +5312,8 @@ def _transpile_unit(
                 opts = proc_arg_optional.get(callee.lower(), [])
                 extent_lists = proc_arg_extent_names.get(callee.lower(), [])
                 cargs: List[str] = []
+                pre_call: List[str] = []
+                post_call: List[str] = []
                 n_expected = max(len(modes), len(opts))
                 for k in range(n_expected):
                     if k >= len(fargs):
@@ -5321,7 +5340,13 @@ def _transpile_unit(
                     mode = modes[k] if k < len(modes) else "value"
                     cexpr = _convert_expr(a, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                     if mode == "value":
-                        cargs.append(cexpr)
+                        if _format_item_ctype(a, vars_map, real_type) == "string" and (not re.fullmatch(r"\s*[a-z_]\w*\s*", a, re.IGNORECASE)) and (not _is_fortran_string_literal(a.strip())):
+                            tmp_nm = f"__arg_str_{k}"
+                            pre_call.append(" " * (indent + 3) + f"char *{tmp_nm} = copy_str_s({cexpr});")
+                            cargs.append(tmp_nm)
+                            post_call.append(" " * (indent + 3) + f"if ({tmp_nm}) free({tmp_nm});")
+                        else:
+                            cargs.append(cexpr)
                     else:
                         m_id = re.match(r"^\s*([a-z_]\w*)\s*$", a, re.IGNORECASE)
                         if m_id:
@@ -5333,7 +5358,14 @@ def _transpile_unit(
                                 cargs.append(f"&({cexpr})")
                         else:
                             cargs.append(f"&({cexpr})")
-                out.append(" " * indent + f"if ({cond}) {callee}({', '.join(cargs)});")
+                if pre_call or post_call:
+                    out.append(" " * indent + f"if ({cond}) {{")
+                    out.extend(pre_call)
+                    out.append(" " * (indent + 3) + f"{callee}({', '.join(cargs)});")
+                    out.extend(post_call)
+                    out.append(" " * indent + "}")
+                else:
+                    out.append(" " * indent + f"if ({cond}) {callee}({', '.join(cargs)});")
                 continue
             out.append(" " * indent + f"/* unsupported: {code} */")
             continue
@@ -5353,6 +5385,8 @@ def _transpile_unit(
             opts = proc_arg_optional.get(callee.lower(), [])
             extent_lists = proc_arg_extent_names.get(callee.lower(), [])
             cargs: List[str] = []
+            pre_call: List[str] = []
+            post_call: List[str] = []
             n_expected = max(len(modes), len(opts))
             for k in range(n_expected):
                 if k >= len(fargs):
@@ -5382,7 +5416,13 @@ def _transpile_unit(
                 mode = modes[k] if k < len(modes) else "value"
                 cexpr = _convert_expr(a, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                 if mode == "value":
-                    cargs.append(cexpr)
+                    if _format_item_ctype(a, vars_map, real_type) == "string" and (not re.fullmatch(r"\s*[a-z_]\w*\s*", a, re.IGNORECASE)) and (not _is_fortran_string_literal(a.strip())):
+                        tmp_nm = f"__arg_str_{k}"
+                        pre_call.append(" " * indent + f"char *{tmp_nm} = copy_str_s({cexpr});")
+                        cargs.append(tmp_nm)
+                        post_call.append(" " * indent + f"if ({tmp_nm}) free({tmp_nm});")
+                    else:
+                        cargs.append(cexpr)
                 else:
                     m_id = re.match(r"^\s*([a-z_]\w*)\s*$", a, re.IGNORECASE)
                     if m_id:
@@ -5397,7 +5437,9 @@ def _transpile_unit(
                             cargs.append(f"&({cexpr})")
                     else:
                         cargs.append(f"&({cexpr})")
+            out.extend(pre_call)
             out.append(" " * indent + f"{callee}({', '.join(cargs)});")
+            out.extend(post_call)
             continue
 
         m_print_any = re.match(r'^print\s+(.+)$', code, re.IGNORECASE)
@@ -6778,7 +6820,7 @@ def _transpile_unit(
                                 n_total = _dim_product_from_parts(shp_c, vars_map, real_type, byref_scalars, assumed_extents)
                                 exts = _alloc_extent_names(lhs_nm_r, rank_lhs)
                                 out.append(" " * indent + f"if ({lhs_nm_r}) free({lhs_nm_r});")
-                                out.append(" " * indent + f"{lhs_nm_r} = ({lv_r.ctype}*) malloc(sizeof({lv_r.ctype}) * {n_total});")
+                                out.append(" " * indent + f"{lhs_nm_r} = ({lv_r.ctype}*) malloc(sizeof({lv_r.ctype}) * ({n_total}));")
                                 out.append(" " * indent + f"if (!{lhs_nm_r} && ({n_total}) > 0) {fail_stmt}")
                                 for k, en in enumerate(exts):
                                     val = shp_c[k] if k < len(shp_c) else "1"
@@ -7233,7 +7275,7 @@ def _transpile_unit(
                             shp_c = [_convert_expr(p, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names) for p in (rhs_ref_parts or [])]
                             nfill = _dim_product_from_parts(shp_c, vars_map, real_type, byref_scalars, assumed_extents)
                             out.append(" " * indent + f"if ({lhs_nm_arr}) free({lhs_nm_arr});")
-                            out.append(" " * indent + f"{lhs_nm_arr} = ({lv_arr.ctype}*) malloc(sizeof({lv_arr.ctype}) * {nfill});")
+                            out.append(" " * indent + f"{lhs_nm_arr} = ({lv_arr.ctype}*) malloc(sizeof({lv_arr.ctype}) * ({nfill}));")
                             out.append(" " * indent + f"if (!{lhs_nm_arr} && ({nfill}) > 0) {fail_stmt}")
                             for k, en in enumerate(_alloc_extent_names(lhs_nm_arr, max(1, len(shp_c)))):
                                 out.append(" " * indent + f"{en} = {shp_c[k]};")
