@@ -2325,8 +2325,9 @@ def _convert_expr(
     # Convert Fortran single-quoted strings to C double-quoted strings,
     # but leave apostrophes inside double-quoted literals untouched.
     out = _replace_single_quoted_literals_outside_double(out)
-    if _is_fortran_string_literal(out):
+    if _is_fortran_string_literal(out) and ("//" not in out):
         return out
+    out = re.sub(r"(?i)\bnew_line\s*\(\s*[^)]*\)", lambda _m: '"\\n"', out)
     concat_parts = _split_concat_top_level(out)
     if len(concat_parts) > 1:
         cparts: List[str] = []
@@ -4107,6 +4108,7 @@ def _inject_runtime_helpers(lines: List[str]) -> List[str]:
         or ("trim_s(" in text)
         or ("adjustl_s(" in text)
         or ("adjustr_s(" in text)
+        or ("concat_s2(" in text)
         or ("repeat_s(" in text)
         or ("substr_s(" in text)
         or ("index_s(" in text)
