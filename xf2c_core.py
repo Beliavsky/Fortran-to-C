@@ -1532,9 +1532,9 @@ def _dim_product_expr(
     parts = _dim_parts(dim)
     if not parts:
         return "1"
-    conv = [_dim_extent_expr(p, vars_map, real_type, byref_scalars, assumed_extents) for p in parts]
+    conv = [f"({_dim_extent_expr(p, vars_map, real_type, byref_scalars, assumed_extents)})" for p in parts]
     if len(conv) == 1:
-        return conv[0]
+        return conv[0][1:-1]
     return "(" + " * ".join(conv) + ")"
 
 
@@ -1547,10 +1547,14 @@ def _dim_product_from_parts(
 ) -> str:
     if not parts:
         return "1"
-    conv = [_dim_extent_expr(p, vars_map, real_type, byref_scalars, assumed_extents) for p in parts]
+    conv = [f"({_dim_extent_expr(p, vars_map, real_type, byref_scalars, assumed_extents)})" for p in parts]
     if len(conv) == 1:
-        return conv[0]
+        return conv[0][1:-1]
     return "(" + " * ".join(conv) + ")"
+
+
+def _section_count_expr(lo: str, hi: str, st: str) -> str:
+    return f"(((({st}) > 0) ? ((({hi}) - ({lo})) / ({st}) + 1) : ((({lo}) - ({hi})) / (-({st})) + 1)))"
 
 
 def _fortran_sub_to_linear(
@@ -1651,6 +1655,19 @@ def _scan_balanced_parens(text: str, open_pos: int) -> Optional[int]:
                     return i
         i += 1
     return None
+
+
+def _match_whole_name_call(text: str) -> Optional[tuple[str, str]]:
+    m = re.match(r"^\s*([a-z_]\w*)\s*\(", text, re.IGNORECASE)
+    if not m:
+        return None
+    open_pos = text.find("(", m.start(1) + len(m.group(1)))
+    if open_pos < 0:
+        return None
+    close_pos = _scan_balanced_parens(text, open_pos)
+    if close_pos is None or text[close_pos + 1 :].strip():
+        return None
+    return m.group(1), text[open_pos + 1 : close_pos]
 
 
 def _rewrite_named_calls(expr: str, rewriter) -> str:
@@ -5486,12 +5503,12 @@ def _transpile_unit(
                                 out.append(" " * (indent + 3) + f'printf("{efmt}%s", {an}[__iv - 1], (i_pr + 1 < {nidx}) ? " " : "\\n");')
                                 out.append(" " * indent + "}")
                                 continue
-                m_sec = re.match(r"^([a-z_]\w*)\s*\((.+)\)\s*$", items[0], re.IGNORECASE)
+                m_sec = _match_whole_name_call(items[0])
                 if m_sec:
-                    an = m_sec.group(1).lower()
+                    an = m_sec[0].lower()
                     av = vars_map.get(an)
                     if av is not None and av.is_array:
-                        idx_parts = _split_args_top_level(m_sec.group(2))
+                        idx_parts = _split_args_top_level(m_sec[1])
                         dparts = _resolved_dim_parts(av, an, assumed_extents)
                         rank = len(dparts)
                         if rank in {2, 3} and len(idx_parts) == rank:
@@ -5935,8 +5952,8 @@ def _transpile_unit(
                                     out.append(" " * (indent + 3) + 'printf("\\n");')
                                     out.append(" " * indent + "}")
                                     continue
-                m_expr_vsub = re.match(r"^(.*?)([a-z_]\w*)\s*\(\s*(.+)\s*\)(.*)$", expr0, re.IGNORECASE)
-                if m_expr_vsub:
+                m_expr_vsub = re.match(r"^(.*?)([a-z_]\w*)\s*\(\s*(.+?)\s*\)(.*)$", expr0, re.IGNORECASE)
+                if m_expr_vsub and len(re.findall(r"\b[a-z_]\w*\s*\(", expr0, flags=re.IGNORECASE)) == 1:
                     pre = m_expr_vsub.group(1)
                     an = m_expr_vsub.group(2).lower()
                     inner = m_expr_vsub.group(3).strip()
@@ -6043,6 +6060,70 @@ def _transpile_unit(
                             continue
                             continue
                 if _emit_list_directed_ctor_broadcast_expr(out, indent, expr0, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names):
+                    continue
+                expr_sec = expr0
+                npr_sec: Optional[str] = None
+                sec_changed = False
+                for an_sec, av_sec in sorted(vars_map.items(), key=lambda kv: len(kv[0]), reverse=True):
+                    if not av_sec.is_array:
+                        continue
+                    dparts_sec = _resolved_dim_parts(av_sec, an_sec, assumed_extents)
+                    pat_sec = re.compile(rf"\b{re.escape(an_sec)}\s*\(\s*([^()]*)\s*\)", re.IGNORECASE)
+
+                    def _repl_print_sec(mm: re.Match[str]) -> str:
+                        nonlocal npr_sec, sec_changed
+                        inner = mm.group(1)
+                        idx_parts = _split_args_top_level(inner)
+                        if len(dparts_sec) == 1 and len(idx_parts) == 1 and ":" in idx_parts[0]:
+                            sp = _split_colon_top_level(idx_parts[0].strip())
+                            lo = _convert_expr((sp[0] or "1").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            hi = _convert_expr((sp[1] or dparts_sec[0]).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            st = _convert_expr((sp[2] if len(sp) == 3 else "1").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            ncur = _section_count_expr(lo, hi, st)
+                            if npr_sec is None:
+                                npr_sec = ncur
+                            elif npr_sec.replace(" ", "") != ncur.replace(" ", ""):
+                                return mm.group(0)
+                            sec_changed = True
+                            return f"{an_sec}[(({lo}) + i_pr * ({st})) - 1]"
+                        if len(dparts_sec) == 2 and len(idx_parts) == 2:
+                            d1 = _convert_expr(dparts_sec[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            d2 = _convert_expr(dparts_sec[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            sec0 = ":" in idx_parts[0]
+                            sec1 = ":" in idx_parts[1]
+                            if sec0 and not sec1:
+                                sp0 = _split_colon_top_level(idx_parts[0].strip())
+                                lo0 = _convert_expr((sp0[0] or "1").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                hi0 = _convert_expr((sp0[1] or d1).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                st0 = _convert_expr((sp0[2] if len(sp0) == 3 else "1").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                col = _convert_expr(idx_parts[1].strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                ncur = _section_count_expr(lo0, hi0, st0)
+                                if npr_sec is None:
+                                    npr_sec = ncur
+                                elif npr_sec.replace(" ", "") != ncur.replace(" ", ""):
+                                    return mm.group(0)
+                                sec_changed = True
+                                return f"{an_sec}[(({lo0}) + i_pr * ({st0})) - 1 + ({d1}) * (({col}) - 1)]"
+                            if sec1 and not sec0:
+                                row = _convert_expr(idx_parts[0].strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                sp1 = _split_colon_top_level(idx_parts[1].strip())
+                                lo1 = _convert_expr((sp1[0] or "1").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                hi1 = _convert_expr((sp1[1] or d2).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                st1 = _convert_expr((sp1[2] if len(sp1) == 3 else "1").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                ncur = _section_count_expr(lo1, hi1, st1)
+                                if npr_sec is None:
+                                    npr_sec = ncur
+                                elif npr_sec.replace(" ", "") != ncur.replace(" ", ""):
+                                    return mm.group(0)
+                                sec_changed = True
+                                return f"{an_sec}[(({row}) - 1) + ({d1}) * ((({lo1}) + i_pr * ({st1})) - 1)]"
+                        return mm.group(0)
+
+                    expr_sec = pat_sec.sub(_repl_print_sec, expr_sec)
+                if sec_changed and npr_sec is not None:
+                    cit = _convert_expr(expr_sec, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    expr_cty = _format_item_ctype(expr0, vars_map, real_type)
+                    _emit_list_directed_1d_value_stream(out, indent, cit, expr_cty, f"for (int i_pr = 0; i_pr < {npr_sec}; ++i_pr)")
                     continue
                 toks0 = {t.lower() for t in re.findall(r"\b[a-z_]\w*\b", _strip_comment(expr0), flags=re.IGNORECASE)}
                 arrs0 = [t for t in sorted(toks0) if t in vars_map and vars_map[t].is_array]
@@ -6441,12 +6522,12 @@ def _transpile_unit(
                                     out.append(" " * (indent + 3) + f'printf("{efmt}%s", {an}[__iv - 1], (i_wr + 1 < {nidx}) ? " " : "\\n");')
                                     out.append(" " * indent + "}")
                                     continue
-                    m_sec = re.match(r"^([a-z_]\w*)\s*\((.+)\)\s*$", items[0], re.IGNORECASE)
+                    m_sec = _match_whole_name_call(items[0])
                     if m_sec:
-                        an = m_sec.group(1).lower()
+                        an = m_sec[0].lower()
                         av = vars_map.get(an)
                         if av is not None and av.is_array:
-                            idx_parts = _split_args_top_level(m_sec.group(2))
+                            idx_parts = _split_args_top_level(m_sec[1])
                             dparts = _resolved_dim_parts(av, an, assumed_extents)
                             rank = len(dparts)
                             if rank in {2, 3} and len(idx_parts) == rank:
@@ -7023,6 +7104,7 @@ def _transpile_unit(
                     rhs_tokens = {t.lower() for t in re.findall(r"\b[a-z_]\w*\b", rhs_scan, flags=re.IGNORECASE)}
                     rhs_array_names = [tok for tok in sorted(rhs_tokens) if tok in vars_map and vars_map[tok].is_array]
                     rhs_uses_array = len(rhs_array_names) > 0
+                    lhs_parts_resolved = _resolved_dim_parts(lv_arr, lhs_nm_arr, assumed_extents) if (lv_arr.is_allocatable or _is_assumed_shape(lv_arr.dim)) else _dim_parts(lv_arr.dim)
                     if not rhs_uses_array:
                         # Scalar-to-whole-array assignment.
                         rhs = _convert_expr(
@@ -7061,6 +7143,45 @@ def _transpile_unit(
                             out.append(" " * (indent + 3) + f"{lhs_nm_arr}[i_fill] = {rhs};")
                         out.append(" " * indent + "}")
                         continue
+                    if len(lhs_parts_resolved) == 2:
+                        rhs_sec_expr = rhs_raw
+                        sec_changed = False
+                        for an_sec, av_sec in sorted(vars_map.items(), key=lambda kv: len(kv[0]), reverse=True):
+                            if not av_sec.is_array:
+                                continue
+                            dparts_sec = _resolved_dim_parts(av_sec, an_sec, assumed_extents)
+                            pat_sec = re.compile(rf"\b{re.escape(an_sec)}\s*\(\s*([^()]*)\s*\)", re.IGNORECASE)
+
+                            def _repl_rhs_rank2(mm: re.Match[str]) -> str:
+                                nonlocal sec_changed
+                                inner = mm.group(1)
+                                idx_parts = _split_args_top_level(inner)
+                                if len(dparts_sec) != 2 or len(idx_parts) != 2:
+                                    return mm.group(0)
+                                if (":" not in idx_parts[0]) or (":" not in idx_parts[1]):
+                                    return mm.group(0)
+                                d1 = _convert_expr(dparts_sec[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                d2 = _convert_expr(dparts_sec[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                sp0 = _split_colon_top_level(idx_parts[0].strip())
+                                sp1 = _split_colon_top_level(idx_parts[1].strip())
+                                lo0 = _convert_expr((sp0[0] or "1").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                lo1 = _convert_expr((sp1[0] or "1").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                st0 = _convert_expr((sp0[2] if len(sp0) == 3 else "1").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                st1 = _convert_expr((sp1[2] if len(sp1) == 3 else "1").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                sec_changed = True
+                                return f"{an_sec}[((({lo0}) + i1_fill * ({st0})) - 1) + ({d1}) * (((( {lo1}) + i2_fill * ({st1})) - 1))]"
+
+                            rhs_sec_expr = pat_sec.sub(_repl_rhs_rank2, rhs_sec_expr)
+                        if sec_changed:
+                            rhs = _convert_expr(rhs_sec_expr, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            d1_lhs = _convert_expr(lhs_parts_resolved[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            d2_lhs = _convert_expr(lhs_parts_resolved[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            out.append(" " * indent + f"for (int i2_fill = 0; i2_fill < {d2_lhs}; ++i2_fill) {{")
+                            out.append(" " * (indent + 3) + f"for (int i1_fill = 0; i1_fill < {d1_lhs}; ++i1_fill) {{")
+                            out.append(" " * (indent + 6) + f"{lhs_nm_arr}[i1_fill + ({d1_lhs}) * i2_fill] = {rhs};")
+                            out.append(" " * (indent + 3) + "}")
+                            out.append(" " * indent + "}")
+                            continue
                     # Elementwise array-expression assignment (e.g. y = 2*x, y = x + z).
                     # Conservative: skip if array operands are explicitly subscripted in RHS.
                     explicit_subscript = any(
