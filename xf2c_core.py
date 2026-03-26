@@ -2000,7 +2000,18 @@ def _convert_array_initializer(init: str, vars_map: Dict[str, Var], real_type: s
 
 
 def _is_assumed_shape(dim: Optional[str]) -> bool:
-    return any(p == ":" for p in _dim_parts(dim))
+    return any(_dim_part_is_assumed_shape(p) for p in _dim_parts(dim))
+
+
+def _dim_part_is_assumed_shape(part: str) -> bool:
+    p = part.strip()
+    if p == ":":
+        return True
+    if ":" not in p:
+        return False
+    sp = _split_colon_top_level(p)
+    hi = (sp[1] if len(sp) >= 2 else "").strip()
+    return hi == ""
 
 
 def _dim_lb_expr(
@@ -2126,19 +2137,29 @@ def _resolved_dim_parts(
         out: List[str] = []
         ei = 0
         for d in dparts:
-            if d == ":":
-                out.append(exts[ei] if ei < len(exts) else "1")
+            if _dim_part_is_assumed_shape(d):
+                ext = exts[ei] if ei < len(exts) else "1"
+                if d.strip() == ":":
+                    out.append(ext)
+                else:
+                    lo = (_split_colon_top_level(d)[0] if _split_colon_top_level(d) else "").strip() or "1"
+                    out.append(f"{lo}:(({lo}) + ({ext}) - 1)")
                 ei += 1
             else:
                 out.append(d)
         return out
-    if (v.is_allocatable or v.is_pointer) and any(d == ":" for d in dparts):
+    if (v.is_allocatable or v.is_pointer) and any(_dim_part_is_assumed_shape(d) for d in dparts):
         exts = _alloc_extent_names(var_name, len(dparts))
         out: List[str] = []
         ei = 0
         for d in dparts:
-            if d == ":":
-                out.append(exts[ei] if ei < len(exts) else "1")
+            if _dim_part_is_assumed_shape(d):
+                ext = exts[ei] if ei < len(exts) else "1"
+                if d.strip() == ":":
+                    out.append(ext)
+                else:
+                    lo = (_split_colon_top_level(d)[0] if _split_colon_top_level(d) else "").strip() or "1"
+                    out.append(f"{lo}:(({lo}) + ({ext}) - 1)")
                 ei += 1
             else:
                 out.append(d)
@@ -2552,7 +2573,7 @@ def _expand_assumed_shape_actual_arg(
                 dps = _resolved_dim_parts(vv, nm, assumed_extents)
                 if len(dps) >= len(exts):
                     for d in dps[: len(exts)]:
-                        extent_args.append(_convert_expr(d, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names))
+                        extent_args.append(_dim_extent_expr(d, vars_map, real_type, byref_scalars, assumed_extents))
                 else:
                     extent_args.extend(["1"] * len(exts))
                 return extent_args, a_strip
@@ -2927,7 +2948,11 @@ def _convert_expr(
                     ext = _dim_extent_expr(p, vars_map, real_type, byref_scalars, assumed_extents)
                     vals.append(f"(({lo}) + ({ext}) - 1)")
             if len(args) >= 2:
-                dim_expr = _convert_expr(args[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                dim_raw = args[1]
+                m_dim_kw = re.match(r"^\s*dim\s*=\s*(.+?)\s*$", dim_raw, re.IGNORECASE)
+                if m_dim_kw:
+                    dim_raw = m_dim_kw.group(1).strip()
+                dim_expr = _convert_expr(dim_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                 dim_int = _eval_int_expr(dim_expr)
                 if dim_int is not None and 1 <= dim_int <= len(vals):
                     return vals[dim_int - 1]
@@ -5550,7 +5575,7 @@ def _transpile_unit(
                     continue
                 if _main_fixed_array_uses_heap(v):
                     dim = _dim_product_expr(v.dim or "1", vars_map, real_type)
-                    out.append(" " * indent + f"{nm} = ({v.ctype}*) malloc(sizeof({v.ctype}) * {_drop_redundant_outer_parens(dim)});")
+                    out.append(" " * indent + f"{nm} = ({v.ctype}*) malloc(sizeof({v.ctype}) * ({_drop_redundant_outer_parens(dim)}));")
                     out.append(" " * indent + f"if (!{nm}) {fail_stmt}")
                     if v.init is not None:
                         m_ctor_init = re.match(r"^\[\s*(.*)\s*\]$", v.init.strip())
