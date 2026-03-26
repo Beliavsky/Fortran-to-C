@@ -925,7 +925,7 @@ def _format_item_ctype(expr: str, vars_map: Dict[str, Var], real_type: str) -> s
         return 'int'
     if re.match(r'^(?:shape|lbound|ubound)\s*\(', s, re.IGNORECASE):
         return 'int'
-    if re.match(r'^(?:trim|adjustl|adjustr|repeat|achar)\s*\(', s, re.IGNORECASE):
+    if re.match(r'^(?:trim|adjustl|adjustr|repeat|achar|char)\s*\(', s, re.IGNORECASE):
         return 'string'
     if re.fullmatch(r'__n_[a-z_]\w*(?:_\d+)?', s, re.IGNORECASE):
         return 'int'
@@ -3244,7 +3244,7 @@ def _convert_expr(
             s = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             setc = _convert_expr(args[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             return f"verify_s({s}, {setc})"
-        if nm == "achar" and len(args) >= 1:
+        if nm in {"achar", "char"} and len(args) >= 1:
             carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             return f"achar_s({carg})"
         if nm == "iachar" and len(args) >= 1:
