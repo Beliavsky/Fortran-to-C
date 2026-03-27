@@ -3888,6 +3888,15 @@ def _convert_expr(
             return "ilogbf" if _ctype_for_arg(raw) == "float" else "ilogb"
         def _scalbn_name(raw: str) -> str:
             return "scalbnf" if _ctype_for_arg(raw) == "float" else "scalbn"
+        def _math1_name(base: str, raw: str) -> str:
+            return f"{base}f" if _ctype_for_arg(raw) == "float" else base
+        def _pi_expr(raw: str) -> str:
+            return "acosf(-1.0f)" if _ctype_for_arg(raw) == "float" else "acos(-1.0)"
+        def _deg_to_rad(raw_expr: str, raw_type_ref: str) -> str:
+            carg = _convert_expr(raw_expr, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"(({carg}) * ({_pi_expr(raw_type_ref)}) / 180.0)"
+        def _rad_to_deg(rad_expr: str, raw_type_ref: str) -> str:
+            return f"(({rad_expr}) * 180.0 / ({_pi_expr(raw_type_ref)}))"
         if nm == "selected_real_kind":
             p_val: Optional[int] = None
             r_val: Optional[int] = None
@@ -4025,6 +4034,39 @@ def _convert_expr(
         if nm == "log10" and len(args) >= 1:
             carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             return f"({'log10f' if real_type == 'float' else 'log10'}({carg}))"
+        if nm in {"sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "exp", "log"} and len(args) >= 1:
+            carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"{_math1_name(nm, args[0])}({carg})"
+        if nm == "gamma" and len(args) >= 1:
+            carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"{_math1_name('tgamma', args[0])}({carg})"
+        if nm == "log_gamma" and len(args) >= 1:
+            carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"{_math1_name('lgamma', args[0])}({carg})"
+        if nm == "cosd" and len(args) >= 1:
+            return f"{_math1_name('cos', args[0])}({_deg_to_rad(args[0], args[0])})"
+        if nm == "sind" and len(args) >= 1:
+            return f"{_math1_name('sin', args[0])}({_deg_to_rad(args[0], args[0])})"
+        if nm == "tand" and len(args) >= 1:
+            return f"{_math1_name('tan', args[0])}({_deg_to_rad(args[0], args[0])})"
+        if nm == "acosd" and len(args) >= 1:
+            carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return _rad_to_deg(f"{_math1_name('acos', args[0])}({carg})", args[0])
+        if nm == "asind" and len(args) >= 1:
+            carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return _rad_to_deg(f"{_math1_name('asin', args[0])}({carg})", args[0])
+        if nm in {"bessel_j0", "bessel_j1", "bessel_y0", "bessel_y1"} and len(args) >= 1:
+            carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            base_map = {
+                "bessel_j0": "j0",
+                "bessel_j1": "j1",
+                "bessel_y0": "y0",
+                "bessel_y1": "y1",
+            }
+            base_nm = base_map[nm]
+            if _ctype_for_arg(args[0]) == "float":
+                return f"((float) {base_nm}((double) ({carg})))"
+            return f"{base_nm}({carg})"
         if nm in {"mod", "modulo"} and len(args) >= 2:
             a_raw = args[0]
             b_raw = args[1]
