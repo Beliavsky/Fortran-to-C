@@ -1067,7 +1067,7 @@ def _format_item_ctype(expr: str, vars_map: Dict[str, Var], real_type: str) -> s
         return real_type.lower()
     if re.match(r'^(?:allocated|present)\s*\(', s, re.IGNORECASE):
         return 'logical'
-    if re.match(r'^(?:rank|size|len|len_trim|index|scan|verify|iachar|minloc|maxloc|findloc|selected_real_kind|selected_int_kind|digits|maxexponent|minexponent|precision|radix|range|bit_size|exponent)\s*\(', s, re.IGNORECASE):
+    if re.match(r'^(?:rank|size|len|len_trim|index|scan|verify|iachar|minloc|maxloc|findloc|selected_real_kind|selected_int_kind|digits|maxexponent|minexponent|precision|radix|range|bit_size|exponent|storage_size)\s*\(', s, re.IGNORECASE):
         return 'int'
     if re.match(r'^(?:shape|lbound|ubound)\s*\(', s, re.IGNORECASE):
         return 'int'
@@ -3782,6 +3782,9 @@ def _convert_expr(
                 return "18"
             return "37" if ct0 == "float" else "307"
         if nm == "bit_size" and len(args) >= 1:
+            carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"((int) (sizeof({carg}) * CHAR_BIT))"
+        if nm == "storage_size" and len(args) >= 1:
             carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             return f"((int) (sizeof({carg}) * CHAR_BIT))"
         if nm == "nearest" and len(args) >= 2:
@@ -7021,6 +7024,7 @@ def _transpile_unit(
             unit_txt = None
             fmt_txt = None
             iostat_txt = None
+            pos_txt = None
             if ctl_items:
                 first_ctl = ctl_items[0]
                 m_first_kw = re.match(r"(?i)^([a-z_]\w*)\s*=\s*(.+)$", first_ctl)
@@ -7040,9 +7044,66 @@ def _transpile_unit(
                         fmt_txt = val
                     elif key == 'iostat':
                         iostat_txt = val
+                    elif key == 'pos':
+                        pos_txt = val
             if tail.startswith(','):
                 tail = tail[1:].strip()
             items = [x.strip() for x in _split_args_top_level(tail) if x.strip()] if tail else []
+            if unit_txt is not None and fmt_txt is None and len(items) == 1:
+                tgt_raw = items[0].strip()
+                tgt_nm_m = re.match(r"^\s*([a-z_]\w*)\s*$", tgt_raw, re.IGNORECASE)
+                unit_c = _convert_expr(unit_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                pos_c = _convert_expr(pos_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names) if pos_txt else "0L"
+                ptr_c = None
+                elem_size_c = None
+                count_c = None
+                if tgt_nm_m:
+                    tgt_nm = tgt_nm_m.group(1).lower()
+                    tv = vars_map.get(tgt_nm)
+                    if tv is not None:
+                        cty = (tv.ctype or real_type).lower()
+                        if tv.is_array:
+                            ptr_c = tgt_nm
+                            if cty == "int" or tv.is_logical:
+                                elem_size_c = "sizeof(int)"
+                            elif cty in {"long long", "long long int"}:
+                                elem_size_c = "sizeof(long long)"
+                            elif cty == "char *":
+                                elem_size_c = "1"
+                            else:
+                                elem_size_c = "sizeof(double)" if cty == "double" else "sizeof(float)"
+                            if cty == "char *":
+                                count_c = _simplify_int_expr_text(tv.char_len) if tv.char_len else "1"
+                            elif tv.is_allocatable or tv.is_pointer:
+                                count_c = _dim_product_from_parts(
+                                    _resolved_dim_parts(tv, tgt_nm, assumed_extents),
+                                    vars_map,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                )
+                            else:
+                                count_c = _dim_product_expr(tv.dim or "1", vars_map, real_type, byref_scalars, assumed_extents)
+                        else:
+                            if cty == "char *":
+                                ptr_c = tgt_nm
+                                elem_size_c = "1"
+                                count_c = _simplify_int_expr_text(tv.char_len) if tv.char_len else "1"
+                            else:
+                                ptr_c = f"&({tgt_nm})"
+                                if cty == "int" or tv.is_logical:
+                                    elem_size_c = "sizeof(int)"
+                                elif cty in {"long long", "long long int"}:
+                                    elem_size_c = "sizeof(long long)"
+                                else:
+                                    elem_size_c = "sizeof(double)" if cty == "double" else "sizeof(float)"
+                                count_c = "1"
+                if ptr_c is not None and elem_size_c is not None and count_c is not None:
+                    if iostat_txt:
+                        out.append(" " * indent + f"{iostat_txt} = read_bytes_unit({unit_c}, (long) ({pos_c}), {ptr_c}, {elem_size_c}, {count_c});")
+                    else:
+                        out.append(" " * indent + f"if (read_bytes_unit({unit_c}, (long) ({pos_c}), {ptr_c}, {elem_size_c}, {count_c}) != 0) {fail_stmt}")
+                    continue
             if unit_txt is not None and fmt_txt is not None and _is_fortran_string_literal(fmt_txt) and len(items) == 1:
                 fmt_clean = _unquote_fortran_string_literal(fmt_txt).strip().lower()
                 tgt = items[0].lower()
@@ -7211,6 +7272,19 @@ def _transpile_unit(
         if m_error_stop:
             code_arg = (m_error_stop.group(1) if m_error_stop.group(1) is not None else m_error_stop.group(2)) or ""
             _emit_error_stop_inline(code_arg, indent)
+            continue
+        m_rewind = re.match(r"^rewind\s*\(\s*(.+)\s*\)\s*$", code, re.IGNORECASE)
+        if m_rewind:
+            unit_expr = _convert_expr(
+                m_rewind.group(1).strip(),
+                vars_map,
+                real_type,
+                byref_scalars,
+                assumed_extents,
+                proc_arg_extent_names,
+            )
+            fail_stmt = "return 1;" if unit["kind"] == "program" else "return;"
+            out.append(" " * indent + f"if (rewind_unit({unit_expr}) != 0) {fail_stmt}")
             continue
 
         m_select = re.match(r"^select\s+case\s*\((.+)\)\s*$", code, re.IGNORECASE)
@@ -7737,6 +7811,7 @@ def _transpile_unit(
             out.extend(post_call)
             continue
 
+        items: List[str] = []
         m_print_any = re.match(r'^print\s+(.+)$', code, re.IGNORECASE)
         if m_print_any:
             print_tail = m_print_any.group(1).strip()
@@ -9434,6 +9509,67 @@ def _transpile_unit(
                     arg_c = _convert_expr(items_file[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                     out.append(" " * indent + f"write_a({unit_c}, {arg_c});")
                     continue
+            if (not write_to_stdout) and fmt_txt is None:
+                tail_file = tail[1:].strip() if tail.startswith(",") else tail
+                items_file = [x.strip() for x in _split_args_top_level(tail_file) if x.strip()]
+                pos_txt = None
+                for ctl_item in ctl_items:
+                    m_kw = re.match(r"(?i)^([a-z_]\w*)\s*=\s*(.+)$", ctl_item)
+                    if m_kw and m_kw.group(1).lower() == "pos":
+                        pos_txt = m_kw.group(2).strip()
+                        break
+                if unit_txt is not None and len(items_file) == 1:
+                    arg_raw = items_file[0].strip()
+                    arg_nm_m = re.match(r"^\s*([a-z_]\w*)\s*$", arg_raw, re.IGNORECASE)
+                    unit_c = _convert_expr(unit_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    pos_c = _convert_expr(pos_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names) if pos_txt else "0L"
+                    ptr_c = None
+                    elem_size_c = None
+                    count_c = None
+                    if arg_nm_m:
+                        arg_nm = arg_nm_m.group(1).lower()
+                        av = vars_map.get(arg_nm)
+                        if av is not None:
+                            cty = (av.ctype or real_type).lower()
+                            if av.is_array:
+                                ptr_c = arg_nm
+                                if cty == "int" or av.is_logical:
+                                    elem_size_c = "sizeof(int)"
+                                elif cty in {"long long", "long long int"}:
+                                    elem_size_c = "sizeof(long long)"
+                                elif cty == "char *":
+                                    elem_size_c = "1"
+                                else:
+                                    elem_size_c = "sizeof(double)" if cty == "double" else "sizeof(float)"
+                                if cty == "char *":
+                                    count_c = _simplify_int_expr_text(av.char_len) if av.char_len else "1"
+                                elif av.is_allocatable or av.is_pointer:
+                                    count_c = _dim_product_from_parts(
+                                        _resolved_dim_parts(av, arg_nm, assumed_extents),
+                                        vars_map,
+                                        real_type,
+                                        byref_scalars,
+                                        assumed_extents,
+                                    )
+                                else:
+                                    count_c = _dim_product_expr(av.dim or "1", vars_map, real_type, byref_scalars, assumed_extents)
+                            else:
+                                if cty == "char *":
+                                    ptr_c = arg_nm
+                                    elem_size_c = "1"
+                                    count_c = _simplify_int_expr_text(av.char_len) if av.char_len else "1"
+                                else:
+                                    ptr_c = f"&({arg_nm})"
+                                    if cty == "int" or av.is_logical:
+                                        elem_size_c = "sizeof(int)"
+                                    elif cty in {"long long", "long long int"}:
+                                        elem_size_c = "sizeof(long long)"
+                                    else:
+                                        elem_size_c = "sizeof(double)" if cty == "double" else "sizeof(float)"
+                                    count_c = "1"
+                    if ptr_c is not None and elem_size_c is not None and count_c is not None:
+                        out.append(" " * indent + f"if (write_bytes_unit({unit_c}, (long) ({pos_c}), {ptr_c}, {elem_size_c}, {count_c}) != 0) {fail_stmt}")
+                        continue
             # Support formatted/list-directed WRITE to stdout, including
             # USE iso_fortran_env, ONLY: output_unit ; write(unit=output_unit,...)
             if write_to_stdout:
