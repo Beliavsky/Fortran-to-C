@@ -1008,6 +1008,8 @@ def _format_item_ctype(expr: str, vars_map: Dict[str, Var], real_type: str) -> s
         return 'int'
     if re.fullmatch(r"[+\-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eEdD][+\-]?\d+)?(?:_[a-z_]\w*)?", s):
         return real_type.lower()
+    if re.match(r'^(?:allocated|present)\s*\(', s, re.IGNORECASE):
+        return 'logical'
     if re.match(r'^(?:rank|size|len|len_trim|index|scan|verify|iachar|minloc|maxloc|findloc)\s*\(', s, re.IGNORECASE):
         return 'int'
     if re.match(r'^(?:shape|lbound|ubound)\s*\(', s, re.IGNORECASE):
@@ -3786,7 +3788,7 @@ def _convert_expr(
             arg0 = args[0].strip().lower()
             vv = vars_map.get(arg0)
             if vv is not None and (vv.ctype or '').lower() == 'char *':
-                if vv.char_len:
+                if vv.char_len and ":" not in vv.char_len:
                     return _simplify_int_expr_text(vv.char_len)
                 carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                 return f"((int) strlen({carg}))"
@@ -4872,6 +4874,8 @@ def _emit_decl(
         if dim_eval == 0:
             return f"{prefix}{const_prefix}{v.ctype} {nm}[1] = {{0}};"
         return f"{prefix}{const_prefix}{v.ctype} {nm}[{dim}];"
+    if (v.ctype or '').lower() == 'char *' and (v.is_allocatable or v.is_pointer) and not v.is_array:
+        return f"{prefix}char *{nm} = NULL;"
     if (v.ctype or '').lower() == 'char *' and v.char_len and not v.is_param and not as_arg:
         clen = _simplify_int_expr_text(v.char_len)
         cinit = _convert_expr(v.init or '""', vars_map, real_type)
@@ -5423,7 +5427,9 @@ def _inject_runtime_helpers(lines: List[str]) -> List[str]:
         or ("achar_s(" in text)
         or ("iachar_s(" in text)
         or ("assign_str(" in text)
+        or ("assign_str_alloc(" in text)
         or ("assign_substr(" in text)
+        or ("free_str_array(" in text)
         or ("open_unit(" in text)
         or ("close_unit(" in text)
         or ("write_a(" in text)
@@ -6885,6 +6891,10 @@ def _transpile_unit(
                 for en in _alloc_extent_names(an, max(1, len(_dim_parts(av.dim)))):
                     out.append(" " * indent + f"{en} = 0;")
                 continue
+            if av is not None and (av.ctype or "").lower() == "char *" and (av.is_allocatable or av.is_pointer) and (not av.is_array):
+                out.append(" " * indent + f"if ({an}) free({an});")
+                out.append(" " * indent + f"{an} = NULL;")
+                continue
             out.append(" " * indent + f"/* unsupported: {code} */")
             continue
         m_do_forever = re.match(r"^(?:([a-z_]\w*)\s*:\s*)?do\s*$", code, re.IGNORECASE)
@@ -7245,8 +7255,11 @@ def _transpile_unit(
                 if m_lhs_char:
                     lhs_nm = m_lhs_char.group(1).lower()
                     lv = vars_map.get(lhs_nm)
-                    if lv is not None and (lv.ctype or '').lower() == 'char *' and (not lv.is_array) and lv.char_len:
-                        out.append(" " * indent + f"if ({cond}) assign_str({lhs_nm}, {_simplify_int_expr_text(lv.char_len)}, {rhs});")
+                    if lv is not None and (lv.ctype or '').lower() == 'char *' and (not lv.is_array):
+                        if lv.is_allocatable or lv.is_pointer or not lv.char_len:
+                            out.append(" " * indent + f"if ({cond}) assign_str_alloc(&{lhs_nm}, {rhs});")
+                        else:
+                            out.append(" " * indent + f"if ({cond}) assign_str({lhs_nm}, {_simplify_int_expr_text(lv.char_len)}, {rhs});")
                         continue
                 lhs = _convert_expr(lhs_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                 out.append(" " * indent + f"if ({cond}) {lhs} = {rhs};")
@@ -10629,7 +10642,7 @@ def _transpile_unit(
             if m_lhs_char:
                 lhs_nm = m_lhs_char.group(1).lower()
                 lv = vars_map.get(lhs_nm)
-                if lv is not None and (lv.ctype or '').lower() == 'char *' and (not lv.is_array) and lv.char_len:
+                if lv is not None and (lv.ctype or '').lower() == 'char *' and (not lv.is_array):
                     m_rhs_any_call = re.match(r"^\s*([a-z_]\w*)\s*\((.*)\)\s*$", rhs_raw, re.IGNORECASE)
                     if m_rhs_any_call and any(proc_arg_optional.get(m_rhs_any_call.group(1).lower(), [])):
                         args_rhs = _split_args_top_level(m_rhs_any_call.group(2).strip()) if m_rhs_any_call.group(2).strip() else []
@@ -10638,6 +10651,8 @@ def _transpile_unit(
                         rhs = _convert_expr(rhs_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                     if lhs_nm == ret_name_c:
                         out.append(" " * indent + f"{lhs_nm} = {rhs};")
+                    elif lv.is_allocatable or lv.is_pointer or not lv.char_len:
+                        out.append(" " * indent + f"assign_str_alloc(&{lhs_nm}, {rhs});")
                     else:
                         out.append(" " * indent + f"assign_str({lhs_nm}, {_convert_expr(lv.char_len, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)}, {rhs});")
                     continue
