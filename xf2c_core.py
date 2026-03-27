@@ -369,10 +369,11 @@ def _fortran_to_c_real_type(text: str) -> str:
 
 
 def _extract_kind_alias_c_types(text: str) -> Dict[str, str]:
-    """Extract simple Fortran kind aliases and map to C float/double.
+    """Extract simple Fortran kind aliases and map to C scalar types.
 
     Examples:
     - integer, parameter :: sp = kind(1.0), dp = kind(1.0d0)
+    - integer, parameter :: i8 = selected_int_kind(18)
     - integer, parameter :: qp = dp
     """
     out: Dict[str, str] = {}
@@ -400,6 +401,37 @@ def _extract_kind_alias_c_types(text: str) -> Dict[str, str]:
                 out[key] = "float"
             elif k_double.match(rl):
                 out[key] = "double"
+            elif rl in {"int8", "int16", "int32"}:
+                out[key] = "int"
+            elif rl == "int64":
+                out[key] = "long long"
+            elif re.match(r"(?i)^selected_real_kind\s*\(", rl):
+                p_val: Optional[int] = None
+                r_val: Optional[int] = None
+                inner = rl[rl.find("(") + 1 : rl.rfind(")")]
+                for idx, arg in enumerate([x.strip() for x in _split_args_top_level(inner) if x.strip()]):
+                    m_kw = re.match(r"(?i)^([pr])\s*=\s*([0-9]+)$", arg)
+                    if m_kw:
+                        if m_kw.group(1).lower() == "p":
+                            p_val = int(m_kw.group(2))
+                        else:
+                            r_val = int(m_kw.group(2))
+                        continue
+                    if re.fullmatch(r"[0-9]+", arg):
+                        if idx == 0:
+                            p_val = int(arg)
+                        elif idx == 1:
+                            r_val = int(arg)
+                p_eff = 0 if p_val is None else p_val
+                r_eff = 0 if r_val is None else r_val
+                if p_eff <= 6 and r_eff <= 37:
+                    out[key] = "float"
+                elif p_eff <= 15 and r_eff <= 307:
+                    out[key] = "double"
+            elif re.match(r"(?i)^selected_int_kind\s*\(\s*([0-9]+)\s*\)$", rl):
+                m_digits = re.match(r"(?i)^selected_int_kind\s*\(\s*([0-9]+)\s*\)$", rl)
+                assert m_digits is not None
+                out[key] = "int" if int(m_digits.group(1)) <= 9 else "long long"
             elif re.match(r"^[a-z_]\w*$", rl, re.IGNORECASE):
                 pending_alias[key] = rl
 
@@ -590,6 +622,8 @@ def _list_directed_scalar_fmt(ctype: str) -> str:
     cty = (ctype or '').lower()
     if cty == 'int':
         return "%12d"
+    if cty in {'long long', 'long long int'}:
+        return "%12lld"
     if cty == 'logical':
         return "%s"
     if cty == 'string':
@@ -597,6 +631,19 @@ def _list_directed_scalar_fmt(ctype: str) -> str:
     if cty == 'complex':
         return "%s"
     return "%13.6f"
+
+
+def _prefer_general_real_scalar_fmt(expr: str, ctype: str) -> bool:
+    cty = (ctype or "").lower()
+    if cty not in {"float", "double"}:
+        return False
+    return bool(
+        re.search(
+            r"\b(?:FLT_|DBL_|nextafterf?|scalbnf?|ilogbf?|fabsf?|HUGE_VALF?)\b",
+            expr,
+            re.IGNORECASE,
+        )
+    )
 
 
 def _complex_expr_real_type(expr: str, vars_map: Dict[str, Var], real_type: str) -> str:
@@ -649,6 +696,10 @@ def _emit_list_directed_scalar_printf(
         suffix = '\\n' if newline else ''
         out.append(" " * indent + f'printf("%s%d{suffix}", {prefix}, {expr});')
         return
+    if cty in {"long long", "long long int"}:
+        suffix = '\\n' if newline else ''
+        out.append(" " * indent + f'printf("%s%lld{suffix}", {prefix}, {expr});')
+        return
     if cty == "logical":
         suffix = '\\n' if newline else ''
         out.append(" " * indent + f'printf("%s%s{suffix}", {prefix}, ({expr}) ? "T" : "F");')
@@ -661,6 +712,12 @@ def _emit_list_directed_scalar_printf(
         imag_expr = _complex_imag_expr(expr, c_real_type)
         suffix = '\\n' if newline else ''
         out.append(" " * indent + f'printf("%s(%g,%g){suffix}", {prefix}, {real_expr}, {imag_expr});')
+        return
+    if cty in {"float", "double"} and _prefer_general_real_scalar_fmt(expr, cty):
+        suffix = '\\n' if newline else ''
+        trail = '    ' if newline and _list_directed_has_trailing_real([cty]) else ''
+        fmt = "%s%.9g" if cty == "float" else "%s%.17g"
+        out.append(" " * indent + f'printf("{fmt}{trail}{suffix}", {prefix}, {expr});')
         return
     suffix = '\\n' if newline else ''
     trail = '    ' if newline and _list_directed_has_trailing_real([cty]) else ''
@@ -1004,13 +1061,13 @@ def _format_item_ctype(expr: str, vars_map: Dict[str, Var], real_type: str) -> s
         return 'logical'
     if _parse_complex_literal(s) is not None:
         return 'complex'
-    if re.fullmatch(r'[+\-]?\d+', s):
+    if re.fullmatch(r'[+\-]?\d+(?:_(?:[a-z_]\w*|\d+))?', s, re.IGNORECASE):
         return 'int'
-    if re.fullmatch(r"[+\-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eEdD][+\-]?\d+)?(?:_[a-z_]\w*)?", s):
+    if re.fullmatch(r"[+\-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eEdD][+\-]?\d+)?(?:_(?:[a-z_]\w*|\d+))?", s, re.IGNORECASE):
         return real_type.lower()
     if re.match(r'^(?:allocated|present)\s*\(', s, re.IGNORECASE):
         return 'logical'
-    if re.match(r'^(?:rank|size|len|len_trim|index|scan|verify|iachar|minloc|maxloc|findloc)\s*\(', s, re.IGNORECASE):
+    if re.match(r'^(?:rank|size|len|len_trim|index|scan|verify|iachar|minloc|maxloc|findloc|selected_real_kind|selected_int_kind|digits|maxexponent|minexponent|precision|radix|range|bit_size|exponent)\s*\(', s, re.IGNORECASE):
         return 'int'
     if re.match(r'^(?:shape|lbound|ubound)\s*\(', s, re.IGNORECASE):
         return 'int'
@@ -1060,11 +1117,18 @@ def _format_item_ctype(expr: str, vars_map: Dict[str, Var], real_type: str) -> s
                     return True
                 if re.fullmatch(r'[a-z_]\w*', t):
                     vv = vars_map.get(t)
-                    return vv is not None and (((vv.ctype or "").lower() == "int") or vv.is_logical)
+                    return vv is not None and (((vv.ctype or "").lower() in {"int", "long long", "long long int"}) or vv.is_logical)
                 if re.match(r"^(?:int|nint|floor|ceiling)\s*\(", t, re.IGNORECASE):
                     return True
                 return False
             return "int" if _looks_int_arg(call_args[0]) and _looks_int_arg(call_args[1]) else real_type.lower()
+        if call_name in {"epsilon", "tiny", "nearest", "spacing", "fraction", "set_exponent", "scale"} and call_args:
+            return _format_item_ctype(call_args[0], vars_map, real_type)
+        if call_name == "huge" and call_args:
+            arg_ct = _format_item_ctype(call_args[0], vars_map, real_type)
+            if arg_ct in {"int", "long long", "long long int"}:
+                return arg_ct
+            return arg_ct
         if call_name in {"cmplx", "conjg"}:
             return "complex"
         if call_name in {"real", "aimag"} and call_args and _format_item_ctype(call_args[0], vars_map, real_type) == "complex":
@@ -1097,9 +1161,9 @@ def _format_item_ctype(expr: str, vars_map: Dict[str, Var], real_type: str) -> s
             inner = t[1:-1].strip()
             if inner:
                 return _infer_numeric_ctype(inner)
-        if re.fullmatch(r'[+\-]?\d+', t):
+        if re.fullmatch(r'[+\-]?\d+(?:_(?:[a-z_]\w*|\d+))?', t, re.IGNORECASE):
             return 'int'
-        if re.fullmatch(r"[+\-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eEdD][+\-]?\d+)?(?:_[a-z_]\w*)?", t):
+        if re.fullmatch(r"[+\-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eEdD][+\-]?\d+)?(?:_(?:[a-z_]\w*|\d+))?", t, re.IGNORECASE):
             return real_type.lower()
         if _parse_complex_literal(t) is not None:
             return 'complex'
@@ -3515,6 +3579,11 @@ def _convert_expr(
         r"\1",
         out,
     )
+    out = re.sub(
+        r"(?i)\b(([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[ed][+\-]?[0-9]+)?)_(?:[a-z_]\w*|\d+)\b",
+        r"\1",
+        out,
+    )
     out = re.sub(r"(?i)\bkind\s*\(\s*[^)]*[d][+\-]?\d+\s*\)", "8", out)
     out = re.sub(r"(?i)\bkind\s*\(\s*1(?:\.0*)?(?:[e][+\-]?0)?\s*\)", "4", out)
     out = re.sub(r"([0-9])d([+\-]?[0-9]+)", r"\1e\2", out, flags=re.IGNORECASE)
@@ -3609,7 +3678,6 @@ def _convert_expr(
     out = re.sub(r'(?i)\b([a-z_]\w*)\s*!=\s*("[^"]*")', r"strcmp(\1, \2) != 0", out)
     out = re.sub(r'(?i)(substr_s\([^)]*\)|trim_s\([^)]*\)|adjustl_s\([^)]*\)|adjustr_s\([^)]*\))\s*==\s*("[^"]*")', r"strcmp(\1, \2) == 0", out)
     out = re.sub(r'(?i)(substr_s\([^)]*\)|trim_s\([^)]*\)|adjustl_s\([^)]*\)|adjustr_s\([^)]*\))\s*!=\s*("[^"]*")', r"strcmp(\1, \2) != 0", out)
-    out = re.sub(r"(?i)\bepsilon\s*\(\s*[^)]+\s*\)", "DBL_EPSILON" if real_type == "double" else "FLT_EPSILON", out)
 
     def _whole_array_helper_name(prefix: str, v: Var, rank: int) -> str:
         cty = (v.ctype or real_type).lower()
@@ -3624,6 +3692,123 @@ def _convert_expr(
     def _rewrite_intrinsic_call(name: str, inner: str) -> Optional[str]:
         nm = name.lower()
         args = [x.strip() for x in _split_args_top_level(inner) if x.strip()]
+        def _ctype_for_arg(raw: str) -> str:
+            t = raw.strip()
+            m_id = re.fullmatch(r"([a-z_]\w*)", t, re.IGNORECASE)
+            if m_id:
+                vv = vars_map.get(m_id.group(1).lower())
+                if vv is not None:
+                    return (vv.ctype or real_type).lower()
+            if re.search(r"(?i)_(?:dp|real64)\b", t):
+                return "double"
+            if re.search(r"(?i)_(?:sp|real32)\b", t):
+                return "float"
+            ct = _format_item_ctype(raw, vars_map, real_type).lower()
+            if ct == real_type.lower():
+                vv = vars_map.get(raw.strip().lower())
+                if vv is not None:
+                    ct = (vv.ctype or real_type).lower()
+            return ct
+        def _float_consts(raw: str) -> tuple[str, str, str, str, str, str]:
+            is_float = _ctype_for_arg(raw) == "float"
+            return (
+                "FLT_EPSILON" if is_float else "DBL_EPSILON",
+                "FLT_MIN" if is_float else "DBL_MIN",
+                "FLT_MANT_DIG" if is_float else "DBL_MANT_DIG",
+                "FLT_MAX_EXP" if is_float else "DBL_MAX_EXP",
+                "FLT_MIN_EXP" if is_float else "DBL_MIN_EXP",
+                "FLT_DIG" if is_float else "DBL_DIG",
+            )
+        def _nextafter_name(raw: str) -> str:
+            return "nextafterf" if _ctype_for_arg(raw) == "float" else "nextafter"
+        def _fabs_name(raw: str) -> str:
+            return "fabsf" if _ctype_for_arg(raw) == "float" else "fabs"
+        def _ilogb_name(raw: str) -> str:
+            return "ilogbf" if _ctype_for_arg(raw) == "float" else "ilogb"
+        def _scalbn_name(raw: str) -> str:
+            return "scalbnf" if _ctype_for_arg(raw) == "float" else "scalbn"
+        if nm == "selected_real_kind":
+            p_val: Optional[int] = None
+            r_val: Optional[int] = None
+            for idx, arg in enumerate(args):
+                m_kw = re.match(r"(?i)^([pr])\s*=\s*(.+)$", arg)
+                if m_kw:
+                    val = _eval_int_expr(_convert_expr(m_kw.group(2).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names))
+                    if m_kw.group(1).lower() == "p":
+                        p_val = val
+                    else:
+                        r_val = val
+                    continue
+                val = _eval_int_expr(_convert_expr(arg, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names))
+                if idx == 0:
+                    p_val = val
+                elif idx == 1:
+                    r_val = val
+            p_val = 0 if p_val is None else p_val
+            r_val = 0 if r_val is None else r_val
+            if p_val <= 6 and r_val <= 37:
+                return "4"
+            if p_val <= 15 and r_val <= 307:
+                return "8"
+            return "-1"
+        if nm == "selected_int_kind" and len(args) >= 1:
+            rval = _eval_int_expr(_convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names))
+            if rval is None:
+                return "-1"
+            if rval <= 9:
+                return "4"
+            if rval <= 18:
+                return "8"
+            return "-1"
+        if nm == "digits" and len(args) >= 1:
+            return _float_consts(args[0])[2]
+        if nm == "epsilon" and len(args) >= 1:
+            return _float_consts(args[0])[0]
+        if nm == "tiny" and len(args) >= 1:
+            return _float_consts(args[0])[1]
+        if nm == "maxexponent" and len(args) >= 1:
+            return _float_consts(args[0])[3]
+        if nm == "minexponent" and len(args) >= 1:
+            return _float_consts(args[0])[4]
+        if nm == "precision" and len(args) >= 1:
+            return _float_consts(args[0])[5]
+        if nm == "radix" and len(args) >= 1:
+            return "FLT_RADIX"
+        if nm == "range" and len(args) >= 1:
+            ct0 = _ctype_for_arg(args[0])
+            if ct0 == "int":
+                return "9"
+            if ct0 in {"long long", "long long int"}:
+                return "18"
+            return "37" if ct0 == "float" else "307"
+        if nm == "bit_size" and len(args) >= 1:
+            carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"((int) (sizeof({carg}) * CHAR_BIT))"
+        if nm == "nearest" and len(args) >= 2:
+            x = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            sdir = _convert_expr(args[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            inf = "HUGE_VALF" if _ctype_for_arg(args[0]) == "float" else "HUGE_VAL"
+            return f"({_nextafter_name(args[0])}(({x}), (({sdir}) >= 0 ? ({inf}) : -({inf}))))"
+        if nm == "spacing" and len(args) >= 1:
+            x = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            _, tiny_c, _, _, _, _ = _float_consts(args[0])
+            inf = "HUGE_VALF" if _ctype_for_arg(args[0]) == "float" else "HUGE_VAL"
+            return f"((({x}) == 0) ? ({tiny_c}) : {_fabs_name(args[0])}({_nextafter_name(args[0])}(({x}), (({x}) >= 0 ? ({inf}) : -({inf}))) - ({x})))"
+        if nm == "exponent" and len(args) >= 1:
+            x = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"((({x}) == 0) ? 0 : ({_ilogb_name(args[0])}({x}) + 1))"
+        if nm == "fraction" and len(args) >= 1:
+            x = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"((({x}) == 0) ? ({x}) : ({_scalbn_name(args[0])}(({x}), -({_ilogb_name(args[0])}({x}) + 1))))"
+        if nm == "set_exponent" and len(args) >= 2:
+            x = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            i = _convert_expr(args[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            frac = f"((({x}) == 0) ? ({x}) : ({_scalbn_name(args[0])}(({x}), -({_ilogb_name(args[0])}({x}) + 1))))"
+            return f"((({x}) == 0) ? ({x}) : ({_scalbn_name(args[0])}(({frac}), ({i}))))"
+        if nm == "scale" and len(args) >= 2:
+            x = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            i = _convert_expr(args[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"({_scalbn_name(args[0])}(({x}), ({i})))"
         if nm == "real" and len(args) >= 1:
             carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             if _format_item_ctype(args[0], vars_map, real_type) == "complex":
@@ -3708,13 +3893,12 @@ def _convert_expr(
             carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             return f"({carg} != NULL)"
         if nm == "huge" and len(args) >= 1:
-            raw = args[0].strip().lower()
-            if re.fullmatch(r"[+\-]?\d+", raw):
+            ct0 = _ctype_for_arg(args[0])
+            if ct0 == "int":
                 return "INT_MAX"
-            vv = vars_map.get(raw)
-            if vv is not None and (vv.ctype or "").lower() == "int":
-                return "INT_MAX"
-            return "DBL_MAX" if real_type == "double" else "FLT_MAX"
+            if ct0 in {"long long", "long long int"}:
+                return "LLONG_MAX"
+            return "FLT_MAX" if ct0 == "float" else "DBL_MAX"
         if nm == "size" and len(args) >= 1:
             arg0 = args[0].strip()
             sec_shape = _section_shape_exprs(
@@ -4171,6 +4355,16 @@ def _parse_decls(
             "integer",
             code_no_opt,
         )
+        m_int_kind_attr = re.match(
+            r"^integer\s*\(\s*(?:kind\s*=\s*)?([a-z_]\w*|[0-9]+)\s*\)\s*(?:,\s*([^:]+))?\s*::\s*(.+)$",
+            code_no_opt,
+            re.IGNORECASE,
+        )
+        m_int_kind_no_colon = re.match(
+            r"^integer\s*\(\s*(?:kind\s*=\s*)?([a-z_]\w*|[0-9]+)\s*\)\s+(.+)$",
+            code_no_opt,
+            re.IGNORECASE,
+        )
         m_int = re.match(
             r"^integer(?:\s*,\s*intent\s*\(\s*(in|out|inout)\s*\))?(\s*,\s*parameter)?\s*::\s*(.+)$",
             code_int_norm,
@@ -4186,6 +4380,50 @@ def _parse_decls(
             code_int_norm,
             re.IGNORECASE,
         )
+        if m_int_kind_attr:
+            kind_tok = (m_int_kind_attr.group(1) or "").strip().lower()
+            attrs = (m_int_kind_attr.group(2) or "").lower()
+            ents = m_int_kind_attr.group(3)
+            m_intent = re.search(r"intent\s*\(\s*(in|out|inout)\s*\)", attrs, re.IGNORECASE)
+            intent = m_intent.group(1).lower() if m_intent else None
+            is_param = "parameter" in attrs
+            is_save = "save" in attrs
+            is_alloc = "allocatable" in attrs
+            m_dim_attr = re.search(r"dimension\s*\(\s*([^)]+)\s*\)", attrs, re.IGNORECASE)
+            dim_attr = m_dim_attr.group(1).strip() if m_dim_attr else None
+            int_ct = kind_ctype_map.get(kind_tok, "long long" if (kind_tok.isdigit() and int(kind_tok) >= 8) else "int") if kind_ctype_map else ("long long" if (kind_tok.isdigit() and int(kind_tok) >= 8) else "int")
+            for ent in [x.strip() for x in _split_args_top_level(ents) if x.strip()]:
+                if "=" in ent:
+                    nm, init = [x.strip() for x in ent.split("=", 1)]
+                else:
+                    nm, init = ent, None
+                ma = re.match(r"^([a-z_]\w*)\s*\(\s*(.+)\s*\)$", nm, re.IGNORECASE)
+                if ma:
+                    nma = ma.group(1)
+                    dim = ma.group(2)
+                    vars_map[nma.lower()] = Var(int_ct, is_array=True, dim=dim, is_allocatable=is_alloc, is_param=is_param, is_save=is_save, init=init, intent=intent, optional=is_optional, comment=inline_comment)
+                elif dim_attr:
+                    vars_map[nm.lower()] = Var(int_ct, is_array=True, dim=dim_attr, is_allocatable=is_alloc, is_param=is_param, is_save=is_save, init=init, intent=intent, optional=is_optional, comment=inline_comment)
+                else:
+                    vars_map[nm.lower()] = Var(int_ct, is_param=is_param, is_save=is_save, init=init, intent=intent, optional=is_optional, comment=inline_comment)
+            continue
+        if m_int_kind_no_colon and "::" not in code_no_opt:
+            kind_tok = (m_int_kind_no_colon.group(1) or "").strip().lower()
+            ents = m_int_kind_no_colon.group(2)
+            int_ct = kind_ctype_map.get(kind_tok, "long long" if (kind_tok.isdigit() and int(kind_tok) >= 8) else "int") if kind_ctype_map else ("long long" if (kind_tok.isdigit() and int(kind_tok) >= 8) else "int")
+            for ent in [x.strip() for x in _split_args_top_level(ents) if x.strip()]:
+                if "=" in ent:
+                    nm, init = [x.strip() for x in ent.split("=", 1)]
+                else:
+                    nm, init = ent, None
+                ma = re.match(r"^([a-z_]\w*)\s*\(\s*(.+)\s*\)$", nm, re.IGNORECASE)
+                if ma:
+                    nma = ma.group(1)
+                    dim = ma.group(2)
+                    vars_map[nma.lower()] = Var(int_ct, is_array=True, dim=dim, init=init, optional=is_optional, comment=inline_comment)
+                else:
+                    vars_map[nm.lower()] = Var(int_ct, init=init, optional=is_optional, comment=inline_comment)
+            continue
         if m_int:
             intent = m_int.group(1).lower() if m_int.group(1) else None
             is_param = bool(m_int.group(2))
