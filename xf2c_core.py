@@ -36,6 +36,7 @@ _ACTIVE_GENERIC_BINDINGS: Dict[str, List[str]] = {}
 _ACTIVE_OPERATOR_BINDINGS: Dict[str, List[str]] = {}
 _ACTIVE_TYPE_BOUND_BINDINGS: Dict[str, Dict[str, str]] = {}
 _ACTIVE_TYPE_BOUND_GENERIC_BINDINGS: Dict[str, Dict[str, List[str]]] = {}
+_ACTIVE_TYPE_BOUND_WRITE_BINDINGS: Dict[str, str] = {}
 _ACTIVE_PROC_ARG_CTYPES: Dict[str, List[str]] = {}
 _ACTIVE_PROC_ARG_IS_ARRAY: Dict[str, List[bool]] = {}
 _ACTIVE_PROC_ARG_ASSUMED_RANKS: Dict[str, List[int]] = {}
@@ -178,7 +179,7 @@ def _extract_type_bound_generic_bindings(text: str) -> Dict[str, Dict[str, List[
         if not type_contains:
             continue
         m_generic = re.match(
-            r"^generic(?:\s*,\s*[^:]*)*\s*::\s*([a-z_]\w*)\s*=>\s*(.+)$",
+            r"^generic(?:\s*,\s*[^:]*)*\s*::\s*((?:[a-z_]\w*)|(?:write\s*\(\s*formatted\s*\)))\s*=>\s*(.+)$",
             code,
             re.IGNORECASE,
         )
@@ -189,6 +190,50 @@ def _extract_type_bound_generic_bindings(text: str) -> Dict[str, Dict[str, List[
         if proc_names:
             bindings.setdefault(current_type, {})[bind_name] = proc_names
     return {k: v for k, v in bindings.items() if v}
+
+
+def _extract_type_bound_write_bindings(text: str) -> Dict[str, str]:
+    bindings: Dict[str, str] = {}
+    current_type: Optional[str] = None
+    type_contains = False
+    for _lineno, stmt in fscan.iter_fortran_statements(text.splitlines()):
+        code = _strip_comment(stmt).strip()
+        if not code:
+            continue
+        if current_type is None:
+            m_type = re.match(
+                r"^type(?:\s*,\s*[^:]*)?\s*(?:::)?\s*([a-z_]\w*)\s*$",
+                code,
+                re.IGNORECASE,
+            )
+            if m_type and not re.match(r"^type\s*\(", code, re.IGNORECASE):
+                current_type = m_type.group(1).lower()
+                type_contains = False
+            continue
+        if re.match(r"^end\s+type(?:\s+[a-z_]\w*)?\s*$", code, re.IGNORECASE):
+            current_type = None
+            type_contains = False
+            continue
+        if re.match(r"^contains\b", code, re.IGNORECASE):
+            type_contains = True
+            continue
+        if not type_contains:
+            continue
+        m_write = re.match(
+            r"^generic(?:\s*,\s*[^:]*)*\s*::\s*write\s*\(\s*formatted\s*\)\s*=>\s*([a-z_]\w*)\s*$",
+            code,
+            re.IGNORECASE,
+        )
+        if m_write:
+            bindings[current_type] = m_write.group(1).lower()
+    return bindings
+
+
+def _resolve_type_bound_write_proc_name(expr: str, vars_map: Dict[str, Var]) -> Optional[str]:
+    dt_name = _expr_derived_type(expr, vars_map)
+    if not dt_name:
+        return None
+    return _ACTIVE_TYPE_BOUND_WRITE_BINDINGS.get(dt_name.lower())
 
 
 def _infer_actual_signature(expr: str, vars_map: Dict[str, Var], real_type: str) -> tuple[str, bool, int]:
@@ -2907,6 +2952,53 @@ def _rewrite_inline_if_write(text: str) -> tuple[str, List[int]]:
         out.append(raw)
         line_map.append(i)
     return "\n".join(out) + ("\n" if text.endswith("\n") else ""), line_map
+
+
+def _substitute_assoc_aliases(code: str, alias_map: Dict[str, str]) -> str:
+    if not alias_map:
+        return code
+    out: List[str] = []
+    i = 0
+    in_single = False
+    in_double = False
+    items = sorted(alias_map.items(), key=lambda kv: len(kv[0]), reverse=True)
+    while i < len(code):
+        ch = code[i]
+        if ch == "'" and not in_double:
+            if in_single and i + 1 < len(code) and code[i + 1] == "'":
+                out.append("''")
+                i += 2
+                continue
+            in_single = not in_single
+            out.append(ch)
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            out.append(ch)
+            i += 1
+            continue
+        if in_single or in_double:
+            out.append(ch)
+            i += 1
+            continue
+        matched = False
+        for name, repl in items:
+            if i > 0 and (code[i - 1].isalnum() or code[i - 1] == "_" or code[i - 1] == "%"):
+                break
+            if code[i : i + len(name)].lower() != name:
+                continue
+            j = i + len(name)
+            if j < len(code) and (code[j].isalnum() or code[j] == "_"):
+                continue
+            out.append(repl)
+            i = j
+            matched = True
+            break
+        if not matched:
+            out.append(ch)
+            i += 1
+    return "".join(out)
 
 
 def _compose_line_maps(prev_map: List[int], next_map: List[int]) -> List[int]:
@@ -7291,6 +7383,7 @@ def _transpile_unit(
     indent = 0
     body_line_nos: List[int] = list(unit.get("body_line_nos", []))
     source_lines: List[str] = list(unit.get("source_lines", []))
+    unit_name_l = str(unit.get("name", "")).lower()
 
     byref_scalars: set[str] = set()
     stdout_unit_names: set[str] = {"output_unit"}
@@ -7317,8 +7410,9 @@ def _transpile_unit(
                 continue
             if _it.lower() == "output_unit":
                 stdout_unit_names.add("output_unit")
+    if unit_name_l in set(_ACTIVE_TYPE_BOUND_WRITE_BINDINGS.values()):
+        stdout_unit_names.add("unit")
 
-    unit_name_l = str(unit.get("name", "")).lower()
     implicit_result_name = "__result"
     use_implicit_result = bool(unit["kind"] == "function" and not (unit.get("result") or "").strip())
     ret_name_c = ""
@@ -7506,6 +7600,7 @@ def _transpile_unit(
                                 cv = _convert_expr(it, vars_map, real_type)
                                 out.append(" " * indent + f"{nm}[{k}] = {cv};")
     loop_stack: List[Dict[str, str]] = []
+    associate_stack: List[Dict[str, str]] = []
     loop_counter = 0
     select_stack: List[Dict[str, bool]] = []
     if_stack: List[Dict[str, bool]] = []
@@ -7760,10 +7855,98 @@ def _transpile_unit(
         safe = code_line.replace("*/", "* /")
         out.append(" " * indent + f"/* f90: {safe} */")
 
+    def _emit_defined_output_call(expr: str, *, prefix_expr: str, newline: bool) -> bool:
+        proc = _resolve_type_bound_write_proc_name(expr, vars_map)
+        if not proc:
+            return False
+        arg_names = proc_arg_names.get(proc.lower(), [])
+        extent_lists = proc_arg_extent_names.get(proc.lower(), [])
+        mode_list = proc_arg_modes.get(proc.lower(), [])
+        out.append(" " * indent + "{")
+        out.append(" " * (indent + 3) + "int __dtio_iostat = 0;")
+        out.append(" " * (indent + 3) + "int __dtio_v_list[1] = {0};")
+        out.append(" " * (indent + 3) + "char *__dtio_iomsg = NULL;")
+        out.append(" " * (indent + 3) + f'printf("%s", {prefix_expr});')
+        call_args: List[str] = []
+        for idx_arg, arg_nm in enumerate(arg_names):
+            exts = extent_lists[idx_arg] if idx_arg < len(extent_lists) else []
+            for _ext in exts:
+                call_args.append("1")
+            arg_low = arg_nm.lower()
+            mode = mode_list[idx_arg] if idx_arg < len(mode_list) else "value"
+            if idx_arg == 0:
+                obj_rw = _rewrite_type_bound_calls(expr, vars_map, real_type)
+                m_id = re.fullmatch(r"([a-z_]\w*)", expr.strip(), re.IGNORECASE)
+                if m_id:
+                    vv = vars_map.get(m_id.group(1).lower())
+                    if vv is not None and (not vv.is_array) and (not vv.is_pointer) and (vv.ctype or "").lower() in _ACTIVE_DERIVED_TYPES and vv.intent not in {"in", "out", "inout"} and mode != "value":
+                        call_args.append(f"&{obj_rw}")
+                    else:
+                        call_args.append(obj_rw)
+                else:
+                    call_args.append(obj_rw)
+            elif arg_low == "unit":
+                call_args.append("0")
+            elif arg_low == "iotype":
+                call_args.append('"LISTDIRECTED"')
+            elif arg_low == "v_list":
+                call_args.append("__dtio_v_list")
+            elif arg_low == "iostat":
+                call_args.append("&__dtio_iostat" if mode != "value" else "__dtio_iostat")
+            elif arg_low == "iomsg":
+                call_args.append("&__dtio_iomsg" if mode != "value" else "__dtio_iomsg")
+            else:
+                call_args.append("0")
+        out.append(" " * (indent + 3) + f"{proc}({', '.join(call_args)});")
+        if newline:
+            out.append(" " * (indent + 3) + 'printf("\\n");')
+        out.append(" " * indent + "}")
+        return True
+
     for idx, raw in enumerate(unit["body_lines"]):
-        code = _strip_comment(raw).strip()
+        code_orig = _strip_comment(raw).strip()
+        code = code_orig
         if not code:
             continue
+        parsed_assoc = _split_leading_paren_group(code, "associate")
+        if parsed_assoc:
+            binds = [x.strip() for x in _split_args_top_level(parsed_assoc[0]) if x.strip()]
+            frame: Dict[str, str] = {}
+            out.append(" " * indent + "{")
+            indent += 3
+            for bind in binds:
+                m_bind = re.match(r"^\s*([a-z_]\w*)\s*=>\s*(.+?)\s*$", bind, re.IGNORECASE)
+                if not m_bind:
+                    continue
+                alias = m_bind.group(1).lower()
+                selector_raw = _substitute_assoc_aliases(m_bind.group(2).strip(), frame)
+                simple_alias = bool(
+                    re.match(r"^[a-z_]\w*(?:\s*%\s*[a-z_]\w*)*(?:\s*\([^)]*\))?\s*$", selector_raw, re.IGNORECASE)
+                )
+                if simple_alias:
+                    frame[alias] = selector_raw
+                    continue
+                cty = _format_item_ctype(selector_raw, vars_map, real_type)
+                assoc_nm = f"assoc_{alias}"
+                sel_c = _convert_expr(selector_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                out.append(" " * indent + f"{cty} {assoc_nm} = {sel_c};")
+                frame[alias] = assoc_nm
+            associate_stack.append(frame)
+            continue
+        if re.match(r"^end\s+associate\b", code, re.IGNORECASE):
+            if associate_stack:
+                associate_stack.pop()
+            indent = max(0, indent - 3)
+            out.append(" " * indent + "}")
+            continue
+        if associate_stack:
+            merged_assoc: Dict[str, str] = {}
+            for frame in associate_stack:
+                merged_assoc.update(frame)
+            code = _substitute_assoc_aliases(code, merged_assoc)
+        if unit_name_l in set(_ACTIVE_TYPE_BOUND_WRITE_BINDINGS.values()):
+            if re.match(r'^\s*iomsg\s*=\s*(?:""|\'\')\s*$', code, re.IGNORECASE):
+                continue
         code = _rewrite_type_bound_calls(code, vars_map, real_type)
         if code.lower().startswith("call ") and "%" in code:
             call_tail = code[5:].strip()
@@ -7789,7 +7972,7 @@ def _transpile_unit(
             or low.startswith("case(")
             or low.startswith("case default")
         ):
-            _emit_fortran_annot(code)
+            _emit_fortran_annot(code_orig)
         if idx < len(body_line_nos):
             ln = body_line_nos[idx]
             if 1 <= ln <= len(source_lines) and ln != last_comment_lineno:
@@ -9955,6 +10138,23 @@ def _transpile_unit(
                     continue
                 if _emit_list_directed_ctor_output(out, indent, expr0, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names):
                     continue
+                m_exact_sec = re.match(r"^\s*([a-z_]\w*)\s*\(\s*([^()]*)\s*\)\s*$", expr0, re.IGNORECASE)
+                if m_exact_sec:
+                    an_sec0 = m_exact_sec.group(1).lower()
+                    av_sec0 = vars_map.get(an_sec0)
+                    if av_sec0 is not None and av_sec0.is_array:
+                        dparts_sec0 = _resolved_dim_parts(av_sec0, an_sec0, assumed_extents)
+                        idx_parts0 = _split_args_top_level(m_exact_sec.group(2))
+                        if len(dparts_sec0) == 1 and len(idx_parts0) == 1 and ":" in idx_parts0[0]:
+                            sp0 = _split_colon_top_level(idx_parts0[0].strip())
+                            lo0 = _convert_expr((sp0[0] or "1").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            hi0 = _convert_expr((sp0[1] or dparts_sec0[0]).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            st0 = _convert_expr((sp0[2] if len(sp0) == 3 else "1").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            npr0 = _section_count_expr(lo0, hi0, st0)
+                            cit0 = f"{an_sec0}[(({lo0}) + i_pr * ({st0})) - 1]"
+                            expr_cty0 = _format_item_ctype(expr0, vars_map, real_type)
+                            _emit_list_directed_1d_value_stream(out, indent, cit0, expr_cty0, f"for (int i_pr = 0; i_pr < {npr0}; ++i_pr)", vars_map)
+                            continue
                 expr_sec = expr0
                 npr_sec: Optional[str] = None
                 sec_changed = False
@@ -10311,12 +10511,115 @@ def _transpile_unit(
                             out.append(" " * indent + "}")
                             continue
 
+            section_mixed_possible = True
+            has_section_mixed = False
+            for pit in items:
+                m_exact_sec_mix = re.match(r"^\s*([a-z_]\w*)\s*\(\s*([^()]*)\s*\)\s*$", pit, re.IGNORECASE)
+                if m_exact_sec_mix:
+                    an_mix = m_exact_sec_mix.group(1).lower()
+                    av_mix = vars_map.get(an_mix)
+                    if av_mix is None or (not av_mix.is_array):
+                        if _is_fortran_string_literal(pit.strip()):
+                            continue
+                        m_simple_mix = re.match(r"^([a-z_]\w*)$", pit, re.IGNORECASE)
+                        if m_simple_mix:
+                            vv_mix = vars_map.get(m_simple_mix.group(1).lower())
+                            if vv_mix is not None and vv_mix.is_array:
+                                section_mixed_possible = False
+                                break
+                        toks_mix = {t.lower() for t in re.findall(r"\b[a-z_]\w*\b", _strip_comment(pit), flags=re.IGNORECASE)}
+                        bad_mix = False
+                        for t_mix in toks_mix:
+                            vv_mix = vars_map.get(t_mix)
+                            if vv_mix is None or (not vv_mix.is_array):
+                                continue
+                            if re.search(rf"\b{re.escape(t_mix)}\s*\(", pit, flags=re.IGNORECASE):
+                                bad_mix = True
+                                break
+                        if bad_mix:
+                            section_mixed_possible = False
+                            break
+                        continue
+                    idx_parts_mix = _split_args_top_level(m_exact_sec_mix.group(2))
+                    dparts_mix = _resolved_dim_parts(av_mix, an_mix, assumed_extents)
+                    if not (len(dparts_mix) == 1 and len(idx_parts_mix) == 1 and ":" in idx_parts_mix[0]):
+                        section_mixed_possible = False
+                        break
+                    has_section_mixed = True
+                    continue
+                if _is_fortran_string_literal(pit.strip()):
+                    continue
+                m_simple_mix = re.match(r"^([a-z_]\w*)$", pit, re.IGNORECASE)
+                if m_simple_mix:
+                    vv_mix = vars_map.get(m_simple_mix.group(1).lower())
+                    if vv_mix is not None and vv_mix.is_array:
+                        section_mixed_possible = False
+                        break
+                toks_mix = {t.lower() for t in re.findall(r"\b[a-z_]\w*\b", _strip_comment(pit), flags=re.IGNORECASE)}
+                bad_mix = False
+                for t_mix in toks_mix:
+                    vv_mix = vars_map.get(t_mix)
+                    if vv_mix is None or (not vv_mix.is_array):
+                        continue
+                    if re.search(rf"\b{re.escape(t_mix)}\s*\(", pit, flags=re.IGNORECASE):
+                        bad_mix = True
+                        break
+                if bad_mix:
+                    section_mixed_possible = False
+                    break
+            if has_section_mixed and section_mixed_possible:
+                out.append(" " * indent + "{")
+                out.append(" " * (indent + 3) + "int __first = 1;")
+                for pit in items:
+                    m_exact_sec_mix = re.match(r"^\s*([a-z_]\w*)\s*\(\s*([^()]*)\s*\)\s*$", pit, re.IGNORECASE)
+                    if m_exact_sec_mix:
+                        an_mix = m_exact_sec_mix.group(1).lower()
+                        av_mix = vars_map.get(an_mix)
+                        dparts_mix = _resolved_dim_parts(av_mix, an_mix, assumed_extents) if av_mix is not None else []
+                        idx_parts_mix = _split_args_top_level(m_exact_sec_mix.group(2))
+                        sp_mix = _split_colon_top_level(idx_parts_mix[0].strip())
+                        lo_mix = _convert_expr((sp_mix[0] or "1").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        hi_mix = _convert_expr((sp_mix[1] or dparts_mix[0]).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        st_mix = _convert_expr((sp_mix[2] if len(sp_mix) == 3 else "1").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        npr_mix = _section_count_expr(lo_mix, hi_mix, st_mix)
+                        cit_mix = f"{an_mix}[(({lo_mix}) + i_pr * ({st_mix})) - 1]"
+                        cty_mix = _format_item_ctype(pit, vars_map, real_type)
+                        out.append(" " * (indent + 3) + f"for (int i_pr = 0; i_pr < {npr_mix}; ++i_pr) {{")
+                        _emit_list_directed_scalar_printf(
+                            out,
+                            indent + 6,
+                            cit_mix,
+                            cty_mix,
+                            vars_map,
+                            real_type,
+                            prefix_expr='__first ? "" : " "',
+                        )
+                        out.append(" " * (indent + 6) + "__first = 0;")
+                        out.append(" " * (indent + 3) + "}")
+                        continue
+                    cexpr_mix = _convert_expr(pit, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    cty_mix = _format_item_ctype(pit, vars_map, real_type)
+                    _emit_list_directed_scalar_printf(out, indent + 3, cexpr_mix, cty_mix, vars_map, real_type, prefix_expr='__first ? "" : " "')
+                    out.append(" " * (indent + 3) + "__first = 0;")
+                out.append(" " * (indent + 3) + 'printf("\\n");')
+                out.append(" " * indent + "}")
+                continue
+
             mixed_parts: List[tuple[str, str]] = []
             mixed_supported = True
             for pit in items:
+                m_sec_guard = re.match(r"^\s*([a-z_]\w*)\s*\(\s*[^()]*:\s*[^()]*\)\s*$", pit, re.IGNORECASE)
+                if m_sec_guard:
+                    vv_guard = vars_map.get(m_sec_guard.group(1).lower())
+                    if vv_guard is not None and vv_guard.is_array:
+                        mixed_supported = False
+                        break
                 if _is_fortran_string_literal(pit.strip()):
                     lit = _unquote_fortran_string_literal(pit.strip()).replace("\\", "\\\\").replace('"', '\\"')
                     mixed_parts.append(("string", f'"{lit}"'))
+                    continue
+                if _resolve_type_bound_write_proc_name(pit, vars_map):
+                    mixed_parts.append(("dtio_write", pit))
                     continue
                 m_trim = re.match(r"^\s*trim\s*\(\s*([a-z_]\w*)\s*\)\s*$", pit, re.IGNORECASE)
                 if m_trim:
@@ -10382,6 +10685,10 @@ def _transpile_unit(
                 all_string_like = all(cty_p in {"string", "trim_string"} for cty_p, _ in mixed_parts)
                 sep_expr = '""' if all_string_like else '" "'
                 for cty_p, cexpr_p in mixed_parts:
+                    if cty_p == "dtio_write":
+                        if _emit_defined_output_call(cexpr_p, prefix_expr=f'__first ? "" : {sep_expr}', newline=False):
+                            out.append(" " * (indent + 3) + "__first = 0;")
+                            continue
                     _emit_list_directed_scalar_printf(
                         out,
                         indent + 3,
@@ -10398,6 +10705,8 @@ def _transpile_unit(
 
             if len(items) == 1:
                 if _emit_list_directed_ctor_output(out, indent, items[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names):
+                    continue
+                if _emit_defined_output_call(items[0], prefix_expr='""', newline=True):
                     continue
                 cit = _convert_expr(items[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                 cty = _format_item_ctype(items[0], vars_map, real_type)
@@ -10565,6 +10874,11 @@ def _transpile_unit(
                     tail_fmt = tail[1:].strip() if tail.startswith(",") else tail
                     items_fmt = [x.strip() for x in _split_args_top_level(tail_fmt) if x.strip()]
                     fmt_clean = _unquote_fortran_string_literal(fmt_txt).strip().lower()
+                    if fmt_clean == '(i4.4,"-",i2.2)' and len(items_fmt) == 2:
+                        c0 = _convert_expr(items_fmt[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        c1 = _convert_expr(items_fmt[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        out.append(" " * indent + f'printf("%04d-%02d", {c0}, {c1});')
+                        continue
                     if fmt_clean == '(a)' and len(items_fmt) == 1 and _emit_string_concat_expr(out, indent, items_fmt[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names, newline_each=True):
                         continue
                     if len(items_fmt) == 1 and _emit_implied_do_formatted_output(out, indent, fmt_txt, items_fmt[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names):
@@ -12452,8 +12766,9 @@ def transpile_fortran_to_c(
 
     type_bound_bindings = _extract_type_bound_bindings(text)
     type_bound_generic_bindings = _extract_type_bound_generic_bindings(text)
+    type_bound_write_bindings = _extract_type_bound_write_bindings(text)
 
-    global _ACTIVE_DERIVED_TYPES, _ACTIVE_PROC_RESULTS, _ACTIVE_GENERIC_BINDINGS, _ACTIVE_OPERATOR_BINDINGS, _ACTIVE_TYPE_BOUND_BINDINGS, _ACTIVE_TYPE_BOUND_GENERIC_BINDINGS, _ACTIVE_PROC_ARG_CTYPES, _ACTIVE_PROC_ARG_IS_ARRAY, _ACTIVE_PROC_ARG_ASSUMED_RANKS, _ACTIVE_PROC_ARG_MODES, _ACTIVE_PROC_IS_ELEMENTAL
+    global _ACTIVE_DERIVED_TYPES, _ACTIVE_PROC_RESULTS, _ACTIVE_GENERIC_BINDINGS, _ACTIVE_OPERATOR_BINDINGS, _ACTIVE_TYPE_BOUND_BINDINGS, _ACTIVE_TYPE_BOUND_GENERIC_BINDINGS, _ACTIVE_TYPE_BOUND_WRITE_BINDINGS, _ACTIVE_PROC_ARG_CTYPES, _ACTIVE_PROC_ARG_IS_ARRAY, _ACTIVE_PROC_ARG_ASSUMED_RANKS, _ACTIVE_PROC_ARG_MODES, _ACTIVE_PROC_IS_ELEMENTAL
     _ACTIVE_DERIVED_TYPES = dict(global_derived_types)
     _ACTIVE_PROC_RESULTS = dict(proc_results)
     _ACTIVE_GENERIC_BINDINGS = {k.lower(): [x.lower() for x in v] for k, v in generic_interfaces.items()}
@@ -12470,6 +12785,7 @@ def transpile_fortran_to_c(
         dt.lower(): {name.lower(): [proc.lower() for proc in procs] for name, procs in methods.items()}
         for dt, methods in type_bound_generic_bindings.items()
     }
+    _ACTIVE_TYPE_BOUND_WRITE_BINDINGS = {dt.lower(): proc.lower() for dt, proc in type_bound_write_bindings.items()}
     _ACTIVE_PROC_ARG_CTYPES = {k.lower(): list(v) for k, v in proc_arg_ctypes.items()}
     _ACTIVE_PROC_ARG_IS_ARRAY = {k.lower(): list(v) for k, v in proc_arg_is_array.items()}
     _ACTIVE_PROC_ARG_ASSUMED_RANKS = {k.lower(): list(v) for k, v in proc_arg_assumed_ranks.items()}
