@@ -34,6 +34,7 @@ _ACTIVE_DERIVED_TYPES: Dict[str, List[tuple[str, str]]] = {}
 _ACTIVE_PROC_RESULTS: Dict[str, Var] = {}
 _ACTIVE_GENERIC_BINDINGS: Dict[str, List[str]] = {}
 _ACTIVE_OPERATOR_BINDINGS: Dict[str, List[str]] = {}
+_ACTIVE_TYPE_BOUND_BINDINGS: Dict[str, Dict[str, str]] = {}
 _ACTIVE_PROC_ARG_CTYPES: Dict[str, List[str]] = {}
 _ACTIVE_PROC_ARG_IS_ARRAY: Dict[str, List[bool]] = {}
 _ACTIVE_PROC_ARG_ASSUMED_RANKS: Dict[str, List[int]] = {}
@@ -85,8 +86,58 @@ def _proc_result_var(name: str) -> Optional[Var]:
     return _ACTIVE_PROC_RESULTS.get(name.lower())
 
 
+def _extract_type_bound_bindings(text: str) -> Dict[str, Dict[str, str]]:
+    bindings: Dict[str, Dict[str, str]] = {}
+    current_type: Optional[str] = None
+    type_contains = False
+    for raw in text.splitlines():
+        code = _strip_comment(raw).strip()
+        if not code:
+            continue
+        if current_type is None:
+            m_type = re.match(
+                r"^type(?:\s*,\s*[^:]*)?\s*(?:::)?\s*([a-z_]\w*)\s*$",
+                code,
+                re.IGNORECASE,
+            )
+            if m_type and not re.match(r"^type\s*\(", code, re.IGNORECASE):
+                current_type = m_type.group(1).lower()
+                bindings.setdefault(current_type, {})
+                type_contains = False
+            continue
+        if re.match(r"^end\s+type(?:\s+[a-z_]\w*)?\s*$", code, re.IGNORECASE):
+            current_type = None
+            type_contains = False
+            continue
+        if re.match(r"^contains\b", code, re.IGNORECASE):
+            type_contains = True
+            continue
+        if not type_contains:
+            continue
+        m_proc = re.match(
+            r"^procedure(?:\s*\([^)]*\))?(?:\s*,\s*[^:]*)*\s*::\s*(.+)$",
+            code,
+            re.IGNORECASE,
+        )
+        if not m_proc:
+            continue
+        for item in _split_args_top_level(m_proc.group(1)):
+            it = item.strip()
+            if not it:
+                continue
+            m_rename = re.match(r"^([a-z_]\w*)\s*=>\s*([a-z_]\w*)$", it, re.IGNORECASE)
+            if m_rename:
+                bind_name = m_rename.group(1).lower()
+                proc_name = m_rename.group(2).lower()
+            else:
+                bind_name = it.lower()
+                proc_name = bind_name
+            bindings[current_type][bind_name] = proc_name
+    return {k: v for k, v in bindings.items() if v}
+
+
 def _infer_actual_signature(expr: str, vars_map: Dict[str, Var], real_type: str) -> tuple[str, bool, int]:
-    s = expr.strip()
+    s = _rewrite_type_bound_calls(expr.strip(), vars_map, real_type)
     ctor_items = _array_constructor_items(s)
     if ctor_items is not None:
         return (_array_constructor_ctype(ctor_items, vars_map, real_type), True, 1)
@@ -1052,7 +1103,7 @@ def _normalize_actual_args(
     return [x for x in ordered if x is not None] + extras
 
 def _format_item_ctype(expr: str, vars_map: Dict[str, Var], real_type: str) -> str:
-    s = expr.strip()
+    s = _rewrite_type_bound_calls(expr.strip(), vars_map, real_type)
     if _is_fortran_string_literal(s):
         return 'string'
     if re.fullmatch(r"(?i)\.(?:true|false)\.", s):
@@ -1371,6 +1422,115 @@ def _derived_field_rank(spec: str) -> int:
 
 def _is_allocatable_derived_field(spec: str) -> bool:
     return ' allocatable[' in spec
+
+
+def _expr_derived_type(expr: str, vars_map: Dict[str, Var]) -> Optional[str]:
+    s = expr.strip()
+    m_name = re.fullmatch(r"([a-z_]\w*)", s, re.IGNORECASE)
+    if m_name:
+        vv = vars_map.get(m_name.group(1).lower())
+        if vv is not None:
+            cty = (vv.ctype or "").lower()
+            if cty in _ACTIVE_TYPE_BOUND_BINDINGS:
+                return cty
+        return None
+    if "%" not in s:
+        return None
+    parts = [x.strip().lower() for x in s.split("%") if x.strip()]
+    if len(parts) < 2:
+        return None
+    spec = _derived_field_spec(parts[0], parts[1:], vars_map)
+    if spec is None:
+        return None
+    base = _derived_field_base_ctype(spec).lower()
+    return base if base in _ACTIVE_TYPE_BOUND_BINDINGS else None
+
+
+def _resolve_type_bound_proc_name(obj_expr: str, method_name: str, vars_map: Dict[str, Var]) -> Optional[str]:
+    dt_name = _expr_derived_type(obj_expr, vars_map)
+    if not dt_name:
+        return None
+    return _ACTIVE_TYPE_BOUND_BINDINGS.get(dt_name, {}).get(method_name.lower())
+
+
+def _rewrite_type_bound_calls(expr: str, vars_map: Dict[str, Var], real_type: str) -> str:
+    out: List[str] = []
+    i = 0
+    in_single = False
+    in_double = False
+    while i < len(expr):
+        ch = expr[i]
+        if ch == "'" and not in_double:
+            if in_single and i + 1 < len(expr) and expr[i + 1] == "'":
+                out.append("''")
+                i += 2
+                continue
+            in_single = not in_single
+            out.append(ch)
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            out.append(ch)
+            i += 1
+            continue
+        if in_single or in_double:
+            out.append(ch)
+            i += 1
+            continue
+        if ch.isalpha() or ch == "_":
+            j = i + 1
+            while j < len(expr) and (expr[j].isalnum() or expr[j] == "_"):
+                j += 1
+            probe = j
+            last_chain_end = j
+            rewritten = False
+            while True:
+                while probe < len(expr) and expr[probe].isspace():
+                    probe += 1
+                if probe >= len(expr) or expr[probe] != "%":
+                    break
+                ident_start = probe + 1
+                while ident_start < len(expr) and expr[ident_start].isspace():
+                    ident_start += 1
+                if ident_start >= len(expr) or not (expr[ident_start].isalpha() or expr[ident_start] == "_"):
+                    break
+                ident_end = ident_start + 1
+                while ident_end < len(expr) and (expr[ident_end].isalnum() or expr[ident_end] == "_"):
+                    ident_end += 1
+                probe_after_ident = ident_end
+                while probe_after_ident < len(expr) and expr[probe_after_ident].isspace():
+                    probe_after_ident += 1
+                if probe_after_ident < len(expr) and expr[probe_after_ident] == "(":
+                    close_pos = _scan_balanced_parens(expr, probe_after_ident)
+                    if close_pos is not None:
+                        obj_expr = expr[i:probe].strip()
+                        method_name = expr[ident_start:ident_end]
+                        proc_name = _resolve_type_bound_proc_name(obj_expr, method_name, vars_map)
+                        inner = expr[probe_after_ident + 1 : close_pos]
+                        inner_rw = _rewrite_type_bound_calls(inner, vars_map, real_type)
+                        if proc_name:
+                            obj_rw = _rewrite_type_bound_calls(obj_expr, vars_map, real_type)
+                            call_args = f"{obj_rw}, {inner_rw}" if inner_rw.strip() else obj_rw
+                            out.append(f"{proc_name}({call_args})")
+                            i = close_pos + 1
+                            rewritten = True
+                            break
+                        obj_rw = _rewrite_type_bound_calls(obj_expr, vars_map, real_type)
+                        out.append(f"{obj_rw}%{method_name}({inner_rw})")
+                        i = close_pos + 1
+                        rewritten = True
+                        break
+                last_chain_end = ident_end
+                probe = ident_end
+            if rewritten:
+                continue
+            out.append(expr[i:last_chain_end])
+            i = last_chain_end
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def _emit_allocatable_component_array_ctor(
@@ -3517,6 +3677,7 @@ def _convert_expr(
     # Convert Fortran single-quoted strings to C double-quoted strings,
     # but leave apostrophes inside double-quoted literals untouched.
     out = _replace_single_quoted_literals_outside_double(out)
+    out = _rewrite_type_bound_calls(out, vars_map, real_type)
     if _is_fortran_string_literal(out) and ("//" not in out):
         return out
     complex_lit = _parse_complex_literal(out)
@@ -4278,10 +4439,17 @@ def _convert_expr(
             return f"{name}[({i_expr}) - ({lb1})]"
         out = pat.sub(_arr_idx, out)
     for nm, vv in sorted(vars_map.items(), key=lambda kv: len(kv[0]), reverse=True):
-        if vv.is_pointer and not vv.is_array:
+        if (vv.ctype or "").lower() in _ACTIVE_DERIVED_TYPES and vv.is_pointer and not vv.is_array:
+            out = re.sub(rf"\b{re.escape(nm)}\s*\.", f"{nm}->", out)
+    for nm, vv in sorted(vars_map.items(), key=lambda kv: len(kv[0]), reverse=True):
+        if vv.is_pointer and not vv.is_array and (vv.ctype or "").lower() not in _ACTIVE_DERIVED_TYPES:
             out = re.sub(rf"\b{re.escape(nm)}\b", f"(*{nm})", out)
     if byref_scalars:
         for nm in sorted(byref_scalars, key=len, reverse=True):
+            vv = vars_map.get(nm.lower())
+            if vv is not None and (vv.ctype or "").lower() in _ACTIVE_DERIVED_TYPES:
+                out = re.sub(rf"\b{re.escape(nm)}\s*\.", f"{nm}->", out)
+                continue
             out = re.sub(rf"\b{re.escape(nm)}\b", f"*{nm}", out)
     # Keep present(...) lowering stable even when optional scalars are byref-dereferenced.
     out = re.sub(r"\*\s*([a-z_]\w*)\s*!=\s*NULL", r"\1 != NULL", out, flags=re.IGNORECASE)
@@ -4315,12 +4483,12 @@ def _parse_decls(
         is_optional = bool(re.search(r"(?i),\s*optional\b", code))
         code_no_opt = re.sub(r"(?i),\s*optional\b", "", code)
         m_type_decl = re.match(
-            r"^type\s*\(\s*([a-z_]\w*)\s*\)\s*(?:,\s*([^:]+))?\s*::\s*(.+)$",
+            r"^(?:type|class)\s*\(\s*([a-z_]\w*)\s*\)\s*(?:,\s*([^:]+))?\s*::\s*(.+)$",
             code_no_opt,
             re.IGNORECASE,
         )
         m_type_no_colon = re.match(
-            r"^type\s*\(\s*([a-z_]\w*)\s*\)\s+(.+)$",
+            r"^(?:type|class)\s*\(\s*([a-z_]\w*)\s*\)\s+(.+)$",
             code_no_opt,
             re.IGNORECASE,
         )
@@ -4333,9 +4501,13 @@ def _parse_decls(
                 dt_name = m_type_no_colon.group(1).lower()
                 attrs = ""
                 ents = m_type_no_colon.group(2)
+            m_intent = re.search(r"intent\s*\(\s*(in|out|inout)\s*\)", attrs, re.IGNORECASE)
+            intent = m_intent.group(1).lower() if m_intent else None
             is_save = "save" in attrs
             is_param = "parameter" in attrs
             is_alloc = "allocatable" in attrs
+            is_ptr = "pointer" in attrs
+            is_target = "target" in attrs
             m_dim_attr = re.search(r"dimension\s*\(\s*([^)]+)\s*\)", attrs, re.IGNORECASE)
             dim_attr = m_dim_attr.group(1).strip() if m_dim_attr else None
             for ent in [x.strip() for x in _split_args_top_level(ents) if x.strip()]:
@@ -4347,11 +4519,11 @@ def _parse_decls(
                 if ma:
                     nma = ma.group(1)
                     dim = ma.group(2).strip()
-                    vars_map[nma.lower()] = Var(dt_name, is_array=True, dim=dim, is_allocatable=is_alloc, init=init, is_save=is_save, is_param=is_param, optional=is_optional, comment=inline_comment)
+                    vars_map[nma.lower()] = Var(dt_name, is_array=True, dim=dim, is_allocatable=is_alloc, is_pointer=is_ptr, is_target=is_target, init=init, is_save=is_save, is_param=is_param, intent=intent, optional=is_optional, comment=inline_comment)
                 elif dim_attr is not None:
-                    vars_map[lhs.lower()] = Var(dt_name, is_array=True, dim=dim_attr, is_allocatable=is_alloc, init=init, is_save=is_save, is_param=is_param, optional=is_optional, comment=inline_comment)
+                    vars_map[lhs.lower()] = Var(dt_name, is_array=True, dim=dim_attr, is_allocatable=is_alloc, is_pointer=is_ptr, is_target=is_target, init=init, is_save=is_save, is_param=is_param, intent=intent, optional=is_optional, comment=inline_comment)
                 else:
-                    vars_map[lhs.lower()] = Var(dt_name, init=init, is_save=is_save, is_param=is_param, optional=is_optional, comment=inline_comment)
+                    vars_map[lhs.lower()] = Var(dt_name, init=init, is_save=is_save, is_param=is_param, is_pointer=is_ptr, is_target=is_target, intent=intent, optional=is_optional, comment=inline_comment)
             continue
         code_int_norm = re.sub(
             r"(?i)^integer\s*\(\s*kind\s*=\s*[^)]+\s*\)",
@@ -6912,6 +7084,7 @@ def _transpile_unit(
         code = _strip_comment(raw).strip()
         if not code:
             continue
+        code = _rewrite_type_bound_calls(code, vars_map, real_type)
         low = code.lower()
 
         if low in {"implicit none", "contains"} or low.startswith("use "):
@@ -11421,7 +11594,9 @@ def transpile_fortran_to_c(
             if rv is not None and rv.is_array:
                 array_result_funcs.add(str(u.get("name", "")).lower())
 
-    global _ACTIVE_DERIVED_TYPES, _ACTIVE_PROC_RESULTS, _ACTIVE_GENERIC_BINDINGS, _ACTIVE_OPERATOR_BINDINGS, _ACTIVE_PROC_ARG_CTYPES, _ACTIVE_PROC_ARG_IS_ARRAY, _ACTIVE_PROC_ARG_ASSUMED_RANKS, _ACTIVE_PROC_IS_ELEMENTAL
+    type_bound_bindings = _extract_type_bound_bindings(text)
+
+    global _ACTIVE_DERIVED_TYPES, _ACTIVE_PROC_RESULTS, _ACTIVE_GENERIC_BINDINGS, _ACTIVE_OPERATOR_BINDINGS, _ACTIVE_TYPE_BOUND_BINDINGS, _ACTIVE_PROC_ARG_CTYPES, _ACTIVE_PROC_ARG_IS_ARRAY, _ACTIVE_PROC_ARG_ASSUMED_RANKS, _ACTIVE_PROC_IS_ELEMENTAL
     _ACTIVE_DERIVED_TYPES = dict(global_derived_types)
     _ACTIVE_PROC_RESULTS = dict(proc_results)
     _ACTIVE_GENERIC_BINDINGS = {k.lower(): [x.lower() for x in v] for k, v in generic_interfaces.items()}
@@ -11429,6 +11604,10 @@ def transpile_fortran_to_c(
         k[len("operator("):-1].strip().lower(): [x.lower() for x in v]
         for k, v in generic_interfaces.items()
         if k.lower().startswith("operator(") and k.endswith(")")
+    }
+    _ACTIVE_TYPE_BOUND_BINDINGS = {
+        dt.lower(): {name.lower(): proc.lower() for name, proc in methods.items()}
+        for dt, methods in type_bound_bindings.items()
     }
     _ACTIVE_PROC_ARG_CTYPES = {k.lower(): list(v) for k, v in proc_arg_ctypes.items()}
     _ACTIVE_PROC_ARG_IS_ARRAY = {k.lower(): list(v) for k, v in proc_arg_is_array.items()}
