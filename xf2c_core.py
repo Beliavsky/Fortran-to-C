@@ -7614,6 +7614,26 @@ def _transpile_unit(
                     else:
                         out.append(" " * indent + f"if (read_a({unit_c}, {tgt}, {len_c}) != 0) {fail_stmt}")
                     continue
+            if unit_txt is not None and fmt_txt is not None and _is_fortran_string_literal(fmt_txt) and len(items) == 2:
+                fmt_clean = _unquote_fortran_string_literal(fmt_txt).strip().lower()
+                iv = vars_map.get(items[0].lower())
+                rv = vars_map.get(items[1].lower())
+                if (
+                    fmt_clean == '(i3,1x,f6.1)'
+                    and iv is not None
+                    and rv is not None
+                    and (iv.ctype or "").lower() == "int"
+                    and (not iv.is_array)
+                    and (not rv.is_array)
+                ):
+                    unit_c = _convert_expr(unit_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    rty = (rv.ctype or real_type).lower()
+                    helper = "read_int_double_record" if rty == "double" else "read_int_float_record"
+                    if iostat_txt:
+                        out.append(" " * indent + f"{iostat_txt} = {helper}({unit_c}, &{items[0].lower()}, &{items[1].lower()});")
+                    else:
+                        out.append(" " * indent + f"if ({helper}({unit_c}, &{items[0].lower()}, &{items[1].lower()}) != 0) {fail_stmt}")
+                    continue
             if unit_txt is not None and fmt_txt is not None and fmt_txt.strip() == '*' and len(items) == 2:
                 src_c = _convert_expr(unit_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                 first_raw = items[0].strip()
@@ -7803,6 +7823,19 @@ def _transpile_unit(
             )
             fail_stmt = "return 1;" if unit["kind"] == "program" else "return;"
             out.append(" " * indent + f"if (rewind_unit({unit_expr}) != 0) {fail_stmt}")
+            continue
+        m_backspace = re.match(r"^backspace\s*\(\s*(.+)\s*\)\s*$", code, re.IGNORECASE)
+        if m_backspace:
+            unit_expr = _convert_expr(
+                m_backspace.group(1).strip(),
+                vars_map,
+                real_type,
+                byref_scalars,
+                assumed_extents,
+                proc_arg_extent_names,
+            )
+            fail_stmt = "return 1;" if unit["kind"] == "program" else "return;"
+            out.append(" " * indent + f"if (backspace_unit({unit_expr}) != 0) {fail_stmt}")
             continue
 
         m_select = re.match(r"^select\s+case\s*\((.+)\)\s*$", code, re.IGNORECASE)
@@ -10054,6 +10087,12 @@ def _transpile_unit(
                     if fmt_clean == '("(a",i0,",2x,f14.8,2x,f14.8)")':
                         dynamic_write_formats[unit_var] = ("a_f14_8_f14_8", items_file[0])
                         continue
+                if fmt_clean == '(i3,1x,f6.1)' and unit_txt is not None and len(items_file) == 2:
+                    unit_c = _convert_expr(unit_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    i_c = _convert_expr(items_file[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    r_c = _convert_expr(items_file[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    out.append(" " * indent + f"if (write_int_float_record({unit_c}, 3, 6, 1, {i_c}, {r_c}) != 0) {fail_stmt}")
+                    continue
                 if fmt_clean == '(i0,*(1x,a))' and unit_txt is not None and len(items_file) >= 1:
                     unit_c = _convert_expr(unit_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                     first_c = _convert_expr(items_file[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
