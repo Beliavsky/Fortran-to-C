@@ -6,991 +6,991 @@ plugins: anyio-4.8.0
 collected 329 items
 
 tests\test_mt19937_runif.py 
-[    6.45s] f2c/tests/test_mt19937_runif.py::test_mt19937_runif_wrapper_reseeds_reproducibly (+0.69s)
+[    5.48s] f2c/tests/test_mt19937_runif.py::test_mt19937_runif_wrapper_reseeds_reproducibly (+1.17s)
 .
 tests\test_xc_post.py 
-[    6.46s] f2c/tests/test_xc_post.py::test_simplify_expr_text_folds_integer_index_arithmetic (+0.00s)
+[    5.48s] f2c/tests/test_xc_post.py::test_simplify_expr_text_folds_integer_index_arithmetic (+0.00s)
 .
 tests\test_xc_post.py 
-[    6.48s] f2c/tests/test_xc_post.py::test_postprocess_c_text_simplifies_generated_array_fill (+0.02s)
+[    5.49s] f2c/tests/test_xc_post.py::test_postprocess_c_text_simplifies_generated_array_fill (+0.00s)
 .
 tests\test_xc_post.py 
-[    6.66s] f2c/tests/test_xc_post.py::test_xc_post_cli_rewrites_in_place (+0.18s)
+[    5.62s] f2c/tests/test_xc_post.py::test_xc_post_cli_rewrites_in_place (+0.13s)
 .
 tests\test_xc_post.py 
-[    6.66s] f2c/tests/test_xc_post.py::test_postprocess_c_text_preserves_predecrement_indexing (+0.00s)
+[    5.62s] f2c/tests/test_xc_post.py::test_postprocess_c_text_preserves_predecrement_indexing (+0.00s)
 .
 tests\test_xc_post.py 
-[    6.67s] f2c/tests/test_xc_post.py::test_postprocess_c_text_preserves_c_style_casts (+0.00s)
+[    5.62s] f2c/tests/test_xc_post.py::test_postprocess_c_text_preserves_c_style_casts (+0.00s)
 .
 tests\test_xc_post.py 
-[    6.68s] f2c/tests/test_xc_post.py::test_postprocess_c_text_renames_common_helper_identifiers (+0.01s)
+[    5.62s] f2c/tests/test_xc_post.py::test_postprocess_c_text_renames_common_helper_identifiers (+0.00s)
 .
 tests\test_xc_post.py 
-[    6.68s] f2c/tests/test_xc_post.py::test_postprocess_c_text_uses_i_prefix_for_integer_helper_collisions (+0.00s)
+[    5.62s] f2c/tests/test_xc_post.py::test_postprocess_c_text_uses_i_prefix_for_integer_helper_collisions (+0.00s)
 .
 tests\test_xc_post.py 
-[    6.69s] f2c/tests/test_xc_post.py::test_postprocess_c_text_renames_generated_extent_and_temp_identifiers (+0.01s)
+[    5.62s] f2c/tests/test_xc_post.py::test_postprocess_c_text_renames_generated_extent_and_temp_identifiers (+0.00s)
 .
 tests\test_xc_post.py 
-[    6.70s] f2c/tests/test_xc_post.py::test_postprocess_c_text_strips_atomic_scalar_parens_but_keeps_casts (+0.00s)
+[    5.62s] f2c/tests/test_xc_post.py::test_postprocess_c_text_strips_atomic_scalar_parens_but_keeps_casts (+0.00s)
 .
 tests\test_xc_post.py 
-[    6.71s] f2c/tests/test_xc_post.py::test_postprocess_c_text_rewrites_simple_one_based_loops_to_zero_based (+0.01s)
+[    5.63s] f2c/tests/test_xc_post.py::test_postprocess_c_text_rewrites_simple_one_based_loops_to_zero_based (+0.00s)
 .
 tests\test_xc_post.py 
-[    6.71s] f2c/tests/test_xc_post.py::test_postprocess_c_text_rewrites_simple_one_based_while_loops_to_zero_based (+0.00s)
+[    5.63s] f2c/tests/test_xc_post.py::test_postprocess_c_text_rewrites_simple_one_based_while_loops_to_zero_based (+0.00s)
 .
 tests\test_xc_post.py 
-[    6.72s] f2c/tests/test_xc_post.py::test_postprocess_c_text_removes_always_true_single_line_if (+0.00s)
+[    5.63s] f2c/tests/test_xc_post.py::test_postprocess_c_text_removes_always_true_single_line_if (+0.00s)
 .
 tests\test_xc_post.py 
-[    6.72s] f2c/tests/test_xc_post.py::test_postprocess_c_text_preserves_block_if_else_when_condition_is_literal (+0.00s)
+[    5.63s] f2c/tests/test_xc_post.py::test_postprocess_c_text_preserves_block_if_else_when_condition_is_literal (+0.00s)
 .
 tests\test_xc_post.py 
-[    6.72s] f2c/tests/test_xc_post.py::test_postprocess_c_text_simplifies_literal_controlled_while_condition (+0.00s)
+[    5.63s] f2c/tests/test_xc_post.py::test_postprocess_c_text_simplifies_literal_controlled_while_condition (+0.00s)
 .
 tests\test_xc_post.py 
-[    6.73s] f2c/tests/test_xc_post.py::test_postprocess_c_text_preserves_function_call_arguments_in_conditions (+0.00s)
+[    5.63s] f2c/tests/test_xc_post.py::test_postprocess_c_text_preserves_function_call_arguments_in_conditions (+0.00s)
 .
 tests\test_xc_post.py 
-[    6.73s] f2c/tests/test_xc_post.py::test_postprocess_c_text_folds_integer_arithmetic_inside_conditions (+0.00s)
+[    5.64s] f2c/tests/test_xc_post.py::test_postprocess_c_text_folds_integer_arithmetic_inside_conditions (+0.00s)
 .
 tests\test_xc_post.py 
-[    6.73s] f2c/tests/test_xc_post.py::test_postprocess_c_text_removes_consecutive_minus_signs (+0.00s)
+[    5.64s] f2c/tests/test_xc_post.py::test_postprocess_c_text_removes_consecutive_minus_signs (+0.00s)
 .
 tests\test_xc_post.py 
-[    6.74s] f2c/tests/test_xc_post.py::test_postprocess_c_text_simplifies_parenthesized_integer_arithmetic (+0.00s)
+[    5.64s] f2c/tests/test_xc_post.py::test_postprocess_c_text_simplifies_parenthesized_integer_arithmetic (+0.00s)
 .
 tests\test_xc_post.py 
-[    6.74s] f2c/tests/test_xc_post.py::test_postprocess_c_text_simplifies_literal_controlled_for_condition (+0.00s)
+[    5.64s] f2c/tests/test_xc_post.py::test_postprocess_c_text_simplifies_literal_controlled_for_condition (+0.00s)
 .
 tests\test_xc_post.py 
-[    6.74s] f2c/tests/test_xc_post.py::test_postprocess_c_text_simplifies_wrapped_literal_ternary_expression (+0.00s)
+[    5.64s] f2c/tests/test_xc_post.py::test_postprocess_c_text_simplifies_wrapped_literal_ternary_expression (+0.00s)
 .
 tests\test_xc_post.py 
-[    6.75s] f2c/tests/test_xc_post.py::test_postprocess_c_text_removes_unused_const_int_declaration (+0.00s)
+[    5.64s] f2c/tests/test_xc_post.py::test_postprocess_c_text_removes_unused_const_int_declaration (+0.00s)
 .
 tests\test_xc_post.py 
-[    6.75s] f2c/tests/test_xc_post.py::test_postprocess_c_text_removes_inline_csv_runtime_helpers (+0.00s)
+[    5.64s] f2c/tests/test_xc_post.py::test_postprocess_c_text_removes_inline_csv_runtime_helpers (+0.00s)
 .
 tests\test_xc_post.py 
-[    6.76s] f2c/tests/test_xc_post.py::test_postprocess_c_text_merges_simple_declaration_blocks (+0.01s)
+[    5.65s] f2c/tests/test_xc_post.py::test_postprocess_c_text_merges_simple_declaration_blocks (+0.00s)
 .
 tests\test_xc_post.py 
-[    6.77s] f2c/tests/test_xc_post.py::test_postprocess_c_text_removes_only_unreferenced_loop_labels (+0.01s)
+[    5.65s] f2c/tests/test_xc_post.py::test_postprocess_c_text_removes_only_unreferenced_loop_labels (+0.00s)
 .
 tests\test_xc_post.py 
-[    6.78s] f2c/tests/test_xc_post.py::test_postprocess_c_text_introduces_local_enums_for_reused_buffer_lengths (+0.01s)
+[    5.65s] f2c/tests/test_xc_post.py::test_postprocess_c_text_introduces_local_enums_for_reused_buffer_lengths (+0.00s)
 .
 tests\test_xc_post.py 
-[    6.79s] f2c/tests/test_xc_post.py::test_postprocess_c_text_merges_immediate_simple_initializer (+0.00s)
+[    5.66s] f2c/tests/test_xc_post.py::test_postprocess_c_text_merges_immediate_simple_initializer (+0.00s)
 .
 tests\test_xc_post.py 
-[    6.79s] f2c/tests/test_xc_post.py::test_postprocess_c_text_does_not_merge_initializer_across_comment (+0.00s)
+[    5.66s] f2c/tests/test_xc_post.py::test_postprocess_c_text_does_not_merge_initializer_across_comment (+0.00s)
 .
 tests\test_xf2c_batch.py 
-[    7.02s] f2c/tests/test_xf2c_batch.py::test_xf2c_batch_uses_manifest_and_limit (+0.21s)
+[    5.86s] f2c/tests/test_xf2c_batch.py::test_xf2c_batch_uses_manifest_and_limit (+0.20s)
 .
 tests\test_xf2c_batch.py 
-[    7.23s] f2c/tests/test_xf2c_batch.py::test_xf2c_batch_positional_files_override_manifest (+0.21s)
+[    6.04s] f2c/tests/test_xf2c_batch.py::test_xf2c_batch_positional_files_override_manifest (+0.17s)
 .
 tests\test_xf2c_batch.py 
-[    7.56s] f2c/tests/test_xf2c_batch.py::test_xf2c_batch_expands_windows_style_glob_patterns (+0.32s)
+[    6.27s] f2c/tests/test_xf2c_batch.py::test_xf2c_batch_expands_windows_style_glob_patterns (+0.24s)
 .
 tests\test_xf2c_batch.py 
-[    7.76s] f2c/tests/test_xf2c_batch.py::test_xf2c_batch_quiet_runs_hides_successful_program_stdout (+0.20s)
+[    6.45s] f2c/tests/test_xf2c_batch.py::test_xf2c_batch_quiet_runs_hides_successful_program_stdout (+0.17s)
 .
 tests\test_xf2c_batch.py 
-[    7.96s] f2c/tests/test_xf2c_batch.py::test_xf2c_batch_quiet_runs_preserves_failure_output (+0.20s)
+[    6.62s] f2c/tests/test_xf2c_batch.py::test_xf2c_batch_quiet_runs_preserves_failure_output (+0.17s)
 .
 tests\test_xf2c_cli.py 
-[    7.97s] f2c/tests/test_xf2c_cli.py::test_xf2c_bat_manifest_files_exist (+0.01s)
+[    6.63s] f2c/tests/test_xf2c_cli.py::test_xf2c_bat_manifest_files_exist (+0.00s)
 .
 tests\test_xf2c_cli.py 
-[    8.64s] mean_sd.f90 (+0.66s)
+[    7.56s] mean_sd.f90 (+0.93s)
 .
 tests\test_xf2c_cli.py 
-[    9.54s] mt19937-64.f90 (+0.90s)
+[    8.41s] mt19937-64.f90 (+0.85s)
 .
 tests\test_xf2c_cli.py 
-[   10.45s] mt19937_runif.f90 (+0.91s)
+[    9.17s] mt19937_runif.f90 (+0.76s)
 .
 tests\test_xf2c_cli.py 
-[   12.84s] read_alloc_char.f90 (+2.39s)
+[   11.36s] read_alloc_char.f90 (+2.19s)
 .
 tests\test_xf2c_cli.py 
-[   15.17s] xadjustl.f90 (+2.33s)
+[   13.36s] xadjustl.f90 (+2.00s)
 .
 tests\test_xf2c_cli.py 
-[   17.34s] xadvance.f90 (+2.17s)
+[   15.31s] xadvance.f90 (+1.95s)
 .
 tests\test_xf2c_cli.py 
-[   19.59s] xall.f90 (+2.24s)
+[   17.23s] xall.f90 (+1.91s)
 .
 tests\test_xf2c_cli.py 
-[   21.77s] xconstructor.f90 (+2.18s)
+[   19.18s] xconstructor.f90 (+1.95s)
 .
 tests\test_xf2c_cli.py 
-[   23.93s] xalloc.f90 (+2.16s)
+[   21.16s] xalloc.f90 (+1.98s)
 .
 tests\test_xf2c_cli.py 
-[   26.25s] xalloc_2d.f90 (+2.32s)
+[   23.14s] xalloc_2d.f90 (+1.98s)
 .
 tests\test_xf2c_cli.py 
-[   28.32s] xalloc_func.f90 (+2.07s)
+[   25.11s] xalloc_func.f90 (+1.97s)
 .
 tests\test_xf2c_cli.py 
-[   30.40s] xalloc_string.f90 (+2.08s)
+[   27.07s] xalloc_string.f90 (+1.96s)
 .
 tests\test_xf2c_cli.py 
-[   32.80s] xarray_1d.f90 (+2.39s)
+[   29.32s] xarray_1d.f90 (+2.25s)
 .
 tests\test_xf2c_cli.py 
-[   34.87s] xarray_arg.f90 (+2.07s)
+[   31.32s] xarray_arg.f90 (+1.99s)
 .
 tests\test_xf2c_cli.py 
-[   36.96s] xarray_bounds.f90 (+2.09s)
+[   33.31s] xarray_bounds.f90 (+1.99s)
 .
 tests\test_xf2c_cli.py 
-[   39.04s] xarray_dt.f90 (+2.08s)
+[   35.20s] xarray_dt.f90 (+1.89s)
 .
 tests\test_xf2c_cli.py 
-[   41.09s] xarray_element.f90 (+2.05s)
+[   37.19s] xarray_element.f90 (+1.99s)
 .
 tests\test_xf2c_cli.py 
-[   43.02s] xarray_repeat_edit.f90 (+1.93s)
+[   39.17s] xarray_repeat_edit.f90 (+1.97s)
 .
 tests\test_xf2c_cli.py 
-[   45.21s] xarray_section.f90 (+2.19s)
+[   41.09s] xarray_section.f90 (+1.93s)
 .
 tests\test_xf2c_cli.py 
-[   47.32s] xassoc.f90 (+2.11s)
+[   43.00s] xassoc.f90 (+1.90s)
 .
 tests\test_xf2c_cli.py 
-[   49.37s] xbackspace.f90 (+2.05s)
+[   44.97s] xbackspace.f90 (+1.97s)
 .
 tests\test_xf2c_cli.py 
-[   52.17s] xblas_part.f90 (+2.80s)
+[   47.56s] xblas_part.f90 (+2.59s)
 .
 tests\test_xf2c_cli.py 
-[   54.90s] xblas_part_with_test_verbose_switch.f90 (+2.73s)
+[   50.19s] xblas_part_with_test_verbose_switch.f90 (+2.63s)
 .
 tests\test_xf2c_cli.py 
-[   57.04s] xblock.f90 (+2.13s)
+[   52.13s] xblock.f90 (+1.93s)
 .
 tests\test_xf2c_cli.py 
-[   59.17s] xblock_named.f90 (+2.13s)
+[   54.09s] xblock_named.f90 (+1.96s)
 .
 tests\test_xf2c_cli.py 
-[   61.27s] xbroadcast.f90 (+2.10s)
+[   56.07s] xbroadcast.f90 (+1.98s)
 .
 tests\test_xf2c_cli.py 
-[   63.22s] xcharlen_arith.f90 (+1.95s)
+[   57.98s] xcharlen_arith.f90 (+1.91s)
 .
 tests\test_xf2c_cli.py 
-[   65.24s] xcharlen_expr.f90 (+2.01s)
+[   59.86s] xcharlen_expr.f90 (+1.87s)
 .
 tests\test_xf2c_cli.py 
-[   67.23s] xcommon.f90 (+1.98s)
+[   61.84s] xcommon.f90 (+1.98s)
 .
 tests\test_xf2c_cli.py 
-[   69.21s] xcommon_nocommon.f90 (+1.98s)
+[   63.70s] xcommon_nocommon.f90 (+1.86s)
 .
 tests\test_xf2c_cli.py 
-[   71.24s] xcommon_nocommon_1.f90 (+2.03s)
+[   65.70s] xcommon_nocommon_1.f90 (+2.00s)
 .
 tests\test_xf2c_cli.py 
-[   73.20s] xcommon_nocommon_2.f90 (+1.95s)
+[   67.69s] xcommon_nocommon_2.f90 (+1.99s)
 .
 tests\test_xf2c_cli.py 
-[   75.23s] xcommon_nocommon_3.f90 (+2.03s)
+[   69.73s] xcommon_nocommon_3.f90 (+2.04s)
 .
 tests\test_xf2c_cli.py 
-[   77.20s] xcommon_nocommon_4.f90 (+1.96s)
+[   71.65s] xcommon_nocommon_4.f90 (+1.91s)
 .
 tests\test_xf2c_cli.py 
-[   79.28s] xcomplex.f90 (+2.08s)
+[   73.64s] xcomplex.f90 (+1.99s)
 .
 tests\test_xf2c_cli.py 
-[   81.80s] xcompute_returns.f90 (+2.51s)
+[   76.18s] xcompute_returns.f90 (+2.53s)
 .
 tests\test_xf2c_cli.py 
-[   83.72s] xconcat.f90 (+1.92s)
+[   78.13s] xconcat.f90 (+1.95s)
 .
 tests\test_xf2c_cli.py 
-[   85.73s] xcycle.f90 (+2.00s)
+[   80.11s] xcycle.f90 (+1.98s)
 .
 tests\test_xf2c_cli.py 
-[   87.72s] xdataframe.f90 (+1.99s)
+[   81.98s] xdataframe.f90 (+1.87s)
 .
 tests\test_xf2c_cli.py 
-[   89.65s] xdata_array.f90 (+1.93s)
+[   83.93s] xdata_array.f90 (+1.95s)
 .
 tests\test_xf2c_cli.py 
-[   92.04s] xdata_matrix.f90 (+2.39s)
+[   85.91s] xdata_matrix.f90 (+1.97s)
 .
 tests\test_xf2c_cli.py 
-[   94.11s] xdata_repeat.f90 (+2.07s)
+[   87.85s] xdata_repeat.f90 (+1.95s)
 .
 tests\test_xf2c_cli.py 
-[   96.19s] xdata_save.f90 (+2.09s)
+[   89.93s] xdata_save.f90 (+2.07s)
 .
 tests\test_xf2c_cli.py 
-[   98.16s] xdata_scalar.f90 (+1.97s)
+[   91.83s] xdata_scalar.f90 (+1.90s)
 .
 tests\test_xf2c_cli.py 
-[  100.35s] xdate.f90 (+2.19s)
+[   93.86s] xdate.f90 (+2.04s)
 .
 tests\test_xf2c_cli.py 
-[  102.63s] xdate_class.f90 (+2.28s)
+[   95.95s] xdate_class.f90 (+2.08s)
 .
 tests\test_xf2c_cli.py 
-[  104.78s] xdeclaration_order.f90 (+2.14s)
+[   97.96s] xdeclaration_order.f90 (+2.01s)
 .
 tests\test_xf2c_cli.py 
-[  106.93s] xdf_alloc.f90 (+2.15s)
+[  100.00s] xdf_alloc.f90 (+2.04s)
 .
 tests\test_xf2c_cli.py 
-[  108.97s] xdp.f90 (+2.04s)
+[  101.94s] xdp.f90 (+1.94s)
 .
 tests\test_xf2c_cli.py 
-[  111.13s] xdt.f90 (+2.15s)
+[  103.97s] xdt.f90 (+2.02s)
 .
 tests\test_xf2c_cli.py 
-[  113.20s] xdt_alloc.f90 (+2.07s)
+[  105.89s] xdt_alloc.f90 (+1.92s)
 .
 tests\test_xf2c_cli.py 
-[  115.34s] xdt_array.f90 (+2.14s)
+[  107.95s] xdt_array.f90 (+2.06s)
 .
 tests\test_xf2c_cli.py 
-[  117.37s] xempty.f90 (+2.02s)
+[  109.90s] xempty.f90 (+1.95s)
 .
 tests\test_xf2c_cli.py 
-[  119.40s] xexit.f90 (+2.03s)
+[  111.78s] xexit.f90 (+1.88s)
 .
 tests\test_xf2c_cli.py 
-[  121.35s] xfoo.f90 (+1.95s)
+[  113.65s] xfoo.f90 (+1.87s)
 .
 tests\test_xf2c_cli.py 
-[  123.47s] xforall.f90 (+2.12s)
+[  115.57s] xforall.f90 (+1.92s)
 .
 tests\test_xf2c_cli.py 
-[  125.57s] xforall_more.f90 (+2.10s)
+[  117.60s] xforall_more.f90 (+2.03s)
 .
 tests\test_xf2c_cli.py 
-[  127.76s] xfunc.f90 (+2.19s)
+[  119.60s] xfunc.f90 (+2.00s)
 .
 tests\test_xf2c_cli.py 
-[  129.96s] xgoto.f90 (+2.20s)
+[  121.69s] xgoto.f90 (+2.08s)
 .
 tests\test_xf2c_cli.py 
-[  131.95s] xhello.f90 (+1.99s)
+[  123.56s] xhello.f90 (+1.87s)
 .
 tests\test_xf2c_cli.py 
-[  134.09s] xif.f90 (+2.13s)
+[  125.58s] xif.f90 (+2.02s)
 .
 tests\test_xf2c_cli.py 
-[  136.12s] xendif.f90 (+2.03s)
+[  127.52s] xendif.f90 (+1.94s)
 .
 tests\test_xf2c_cli.py 
-[  138.13s] xi.f90 (+2.01s)
+[  129.49s] xi.f90 (+1.97s)
 .
 tests\test_xf2c_cli.py 
-[  140.14s] ximplicit.f90 (+2.00s)
+[  131.38s] ximplicit.f90 (+1.89s)
 .
 tests\test_xf2c_cli.py 
-[  142.34s] ximpure_elemental.f90 (+2.07s)
+[  133.41s] ximpure_elemental.f90 (+1.98s)
 x
 tests\test_xf2c_cli.py 
-[  144.45s] xinquire.f90 (+2.11s)
+[  135.34s] xinquire.f90 (+1.93s)
 .
 tests\test_xf2c_cli.py 
-[  146.45s] xinteger_division.f90 (+2.00s)
+[  137.29s] xinteger_division.f90 (+1.95s)
 .
 tests\test_xf2c_cli.py 
-[  148.56s] xinterface.f90 (+2.11s)
+[  139.27s] xinterface.f90 (+1.98s)
 .
 tests\test_xf2c_cli.py 
-[  150.65s] xinternal_sub.f90 (+2.08s)
+[  141.14s] xinternal_sub.f90 (+1.87s)
 .
 tests\test_xf2c_cli.py 
-[  152.73s] xiostat.f90 (+2.08s)
+[  143.11s] xiostat.f90 (+1.97s)
 .
 tests\test_xf2c_cli.py 
-[  154.84s] xjf.f90 (+2.10s)
+[  145.02s] xjf.f90 (+1.91s)
 .
 tests\test_xf2c_cli.py 
-[  157.54s] xloc.f90 (+2.70s)
+[  147.58s] xloc.f90 (+2.56s)
 .
 tests\test_xf2c_cli.py 
-[  159.61s] xlogical.f90 (+2.07s)
+[  149.59s] xlogical.f90 (+2.01s)
 .
 tests\test_xf2c_cli.py 
-[  161.73s] xloop_index.f90 (+2.12s)
+[  151.51s] xloop_index.f90 (+1.91s)
 .
 tests\test_xf2c_cli.py 
-[  163.70s] xmaxloc.f90 (+1.97s)
+[  153.37s] xmaxloc.f90 (+1.87s)
 .
 tests\test_xf2c_cli.py 
-[  171.06s] xmax_prime.f90 (+7.35s)
+[  160.67s] xmax_prime.f90 (+7.29s)
 .
 tests\test_xf2c_cli.py 
-[  173.25s] xmean_sd.f90 (+2.12s)
+[  162.73s] xmean_sd.f90 (+2.04s)
 x
 tests\test_xf2c_cli.py 
-[  175.29s] xmerge.f90 (+2.04s)
+[  164.69s] xmerge.f90 (+1.96s)
 .
 tests\test_xf2c_cli.py 
-[  177.39s] xmodule_param.f90 (+2.09s)
+[  166.66s] xmodule_param.f90 (+1.96s)
 .
 tests\test_xf2c_cli.py 
-[  179.47s] xmodulo.f90 (+2.08s)
+[  168.62s] xmodulo.f90 (+1.96s)
 .
 tests\test_xf2c_cli.py 
-[  181.58s] xmove_alloc.f90 (+2.11s)
+[  170.54s] xmove_alloc.f90 (+1.92s)
 .
 tests\test_xf2c_cli.py 
-[  183.82s] xmt.f90 (+2.23s)
+[  172.72s] xmt.f90 (+2.18s)
 .
 tests\test_xf2c_cli.py 
-[  186.16s] xmt_runif.f90 (+2.34s)
+[  174.93s] xmt_runif.f90 (+2.21s)
 .
 tests\test_xf2c_cli.py 
-[  188.20s] xnint.f90 (+2.04s)
+[  176.81s] xnint.f90 (+1.87s)
 .
 tests\test_xf2c_cli.py 
-[  190.15s] xnodec.f90 (+1.94s)
+[  178.76s] xnodec.f90 (+1.95s)
 .
 tests\test_xf2c_cli.py 
-[  192.47s] xnumeric.f90 (+2.24s)
+[  180.93s] xnumeric.f90 (+2.14s)
 x
 tests\test_xf2c_cli.py 
-[  194.59s] xoperator.f90 (+2.12s)
+[  182.89s] xoperator.f90 (+1.96s)
 .
 tests\test_xf2c_cli.py 
-[  196.82s] xpdt.f90 (+2.23s)
+[  184.91s] xpdt.f90 (+2.01s)
 .
 tests\test_xf2c_cli.py 
-[  199.10s] xpdt_matrix.f90 (+2.27s)
+[  187.05s] xpdt_matrix.f90 (+2.14s)
 .
 tests\test_xf2c_cli.py 
-[  199.52s] xpdt_matrix_kind.f90 (+0.37s)
+[  187.46s] xpdt_matrix_kind.f90 (+0.37s)
 x
 tests\test_xf2c_cli.py 
-[  201.69s] xpdt_string.f90 (+2.17s)
+[  189.53s] xpdt_string.f90 (+2.07s)
 .
 tests\test_xf2c_cli.py 
-[  203.55s] xpointer.f90 (+1.79s)
+[  191.27s] xpointer.f90 (+1.71s)
 F
 tests\test_xf2c_cli.py 
-[  205.68s] xprimes_upto_p.f90 (+2.13s)
+[  193.31s] xprimes_upto_p.f90 (+2.05s)
 .
 tests\test_xf2c_cli.py 
-[  207.74s] xprint.f90 (+2.06s)
+[  195.33s] xprint.f90 (+2.01s)
 .
 tests\test_xf2c_cli.py 
-[  209.71s] xprint_star.f90 (+1.97s)
+[  197.26s] xprint_star.f90 (+1.93s)
 .
 tests\test_xf2c_cli.py 
-[  211.75s] xprivate.f90 (+2.03s)
+[  199.15s] xprivate.f90 (+1.88s)
 .
 tests\test_xf2c_cli.py 
-[  213.73s] xproduct_dim.f90 (+1.98s)
+[  201.09s] xproduct_dim.f90 (+1.94s)
 .
 tests\test_xf2c_cli.py 
-[  216.13s] xrandom.f90 (+2.34s)
+[  203.39s] xrandom.f90 (+2.27s)
 x
 tests\test_xf2c_cli.py 
-[  218.23s] xratio.f90 (+2.04s)
+[  205.36s] xratio.f90 (+1.95s)
 x
 tests\test_xf2c_cli.py 
-[  221.48s] xrational_approx.f90 (+3.16s)
+[  208.24s] xrational_approx.f90 (+2.84s)
 x
 tests\test_xf2c_cli.py 
-[  225.11s] xrational_approx_rng.f90 (+3.62s)
+[  211.47s] xrational_approx_rng.f90 (+3.23s)
 .
 tests\test_xf2c_cli.py 
-[  227.91s] xrational_approx_rng_jac.f90 (+2.81s)
+[  214.10s] xrational_approx_rng_jac.f90 (+2.62s)
 .
 tests\test_xf2c_cli.py 
-[  230.73s] xrational_approx_rng_poly.f90 (+2.81s)
+[  216.85s] xrational_approx_rng_poly.f90 (+2.75s)
 .
 tests\test_xf2c_cli.py 
-[  232.78s] xread.f90 (+2.05s)
+[  218.85s] xread.f90 (+2.00s)
 .
 tests\test_xf2c_cli.py 
-[  235.27s] xread_prices.f90 (+2.49s)
+[  221.22s] xread_prices.f90 (+2.38s)
 .
 tests\test_xf2c_cli.py 
-[  237.28s] xread_star.f90 (+2.00s)
+[  223.19s] xread_star.f90 (+1.97s)
 .
 tests\test_xf2c_cli.py 
-[  239.51s] xread_words.f90 (+2.23s)
+[  225.16s] xread_words.f90 (+1.96s)
 .
 tests\test_xf2c_cli.py 
-[  241.67s] xreshape.f90 (+2.16s)
+[  227.09s] xreshape.f90 (+1.94s)
 .
 tests\test_xf2c_cli.py 
-[  243.83s] xreshape_order.f90 (+2.16s)
+[  229.18s] xreshape_order.f90 (+2.09s)
 .
 tests\test_xf2c_cli.py 
-[  246.51s] xreturns.f90 (+2.68s)
+[  231.88s] xreturns.f90 (+2.70s)
 .
 tests\test_xf2c_cli.py 
-[  249.11s] xreturns_means.f90 (+2.60s)
+[  234.76s] xreturns_means.f90 (+2.88s)
 .
 tests\test_xf2c_cli.py 
-[  251.93s] xreturns_stats.f90 (+2.82s)
+[  237.36s] xreturns_stats.f90 (+2.59s)
 .
 tests\test_xf2c_cli.py 
-[  254.61s] xreturns_updated.f90 (+2.68s)
+[  239.84s] xreturns_updated.f90 (+2.48s)
 .
 tests\test_xf2c_cli.py 
-[  257.39s] xrunif.f90 (+2.77s)
+[  247.51s] xrunif.f90 (+7.67s)
 .
 tests\test_xf2c_cli.py 
-[  259.48s] xsave.f90 (+2.09s)
+[  249.51s] xsave.f90 (+1.99s)
 .
 tests\test_xf2c_cli.py 
-[  261.78s] xsection.f90 (+2.30s)
+[  251.76s] xsection.f90 (+2.26s)
 .
 tests\test_xf2c_cli.py 
-[  263.90s] xselect_case.f90 (+2.11s)
+[  253.70s] xselect_case.f90 (+1.93s)
 .
 tests\test_xf2c_cli.py 
-[  266.01s] xselect_range.f90 (+2.03s)
+[  255.56s] xselect_range.f90 (+1.84s)
 x
 tests\test_xf2c_cli.py 
-[  268.05s] xsize.f90 (+2.03s)
+[  257.45s] xsize.f90 (+1.89s)
 .
 tests\test_xf2c_cli.py 
-[  270.05s] xspread.f90 (+2.00s)
+[  259.28s] xspread.f90 (+1.82s)
 .
 tests\test_xf2c_cli.py 
-[  272.31s] xstats.f90 (+2.20s)
+[  261.40s] xstats.f90 (+2.09s)
 x
 tests\test_xf2c_cli.py 
-[  274.44s] xstream.f90 (+2.13s)
+[  263.42s] xstream.f90 (+2.03s)
 .
 tests\test_xf2c_cli.py 
-[  276.61s] xstring.f90 (+2.16s)
+[  265.50s] xstring.f90 (+2.08s)
 .
 tests\test_xf2c_cli.py 
-[  278.61s] xstring_concat.f90 (+2.00s)
+[  267.42s] xstring_concat.f90 (+1.91s)
 .
 tests\test_xf2c_cli.py 
-[  280.68s] xsum.f90 (+2.07s)
+[  269.32s] xsum.f90 (+1.90s)
 .
 tests\test_xf2c_cli.py 
-[  282.72s] xsum_dim.f90 (+2.04s)
+[  271.38s] xsum_dim.f90 (+2.06s)
 .
 tests\test_xf2c_cli.py 
-[  284.74s] xtext.f90 (+2.01s)
+[  273.32s] xtext.f90 (+1.94s)
 .
 tests\test_xf2c_cli.py 
-[  286.85s] xtype_bound.f90 (+2.11s)
+[  275.22s] xtype_bound.f90 (+1.90s)
 .
 tests\test_xf2c_cli.py 
-[  291.18s] xuncmin.f90 (+4.27s)
+[  279.28s] xuncmin.f90 (+4.03s)
 F
 tests\test_xf2c_cli.py 
-[  295.66s] xuncmin_fix.f90 (+4.37s)
+[  283.34s] xuncmin_fix.f90 (+4.03s)
 F
 tests\test_xf2c_cli.py 
-[  386.76s] xutil_all.f90 (+91.03s)
+[  329.78s] xutil_all.f90 (+46.41s)
 F
 tests\test_xf2c_cli.py 
-[  388.73s] xvec_sub.f90 (+1.96s)
+[  331.65s] xvec_sub.f90 (+1.88s)
 .
 tests\test_xf2c_cli.py 
-[  390.78s] xwhere.f90 (+2.05s)
+[  333.51s] xwhere.f90 (+1.85s)
 .
 tests\test_xf2c_cli.py 
-[  392.78s] xwrite.f90 (+2.00s)
+[  335.33s] xwrite.f90 (+1.82s)
 .
 tests\test_xf2c_cli.py 
-[  394.69s] xwrite_rename.f90 (+1.91s)
+[  337.17s] xwrite_rename.f90 (+1.83s)
 .
 tests\test_xf2c_cli.py 
-[  396.73s] xxchar.f90 (+2.04s)
+[  338.94s] xxchar.f90 (+1.77s)
 .
 tests\test_xf2c_cli.py 
-[  398.79s] xxprimes.f90 (+2.05s)
+[  340.82s] xxprimes.f90 (+1.88s)
 .
 tests\test_xf2c_cli.py 
-[  400.73s] xxprint.f90 (+1.94s)
+[  342.67s] xxprint.f90 (+1.85s)
 .
 tests\test_xf2c_cli.py 
-[  402.90s] xxwrite.f90 (+2.17s)
+[  344.43s] xxwrite.f90 (+1.76s)
 .
 tests\test_xf2c_cli.py 
-[  404.93s] xzero_size.f90 (+2.03s)
+[  346.45s] xzero_size.f90 (+2.02s)
 .
 tests\test_xf2c_cli.py 
-[  406.93s] f2c/tests/test_xf2c_cli.py::test_xf2c_character_self_assignment_preserves_value (+1.99s)
+[  348.34s] f2c/tests/test_xf2c_cli.py::test_xf2c_character_self_assignment_preserves_value (+1.89s)
 .
 tests\test_xf2c_cli.py 
-[  409.01s] f2c/tests/test_xf2c_cli.py::test_xf2c_converts_fixed_form_f_to_unique_f90_before_transpile (+2.08s)
+[  350.28s] f2c/tests/test_xf2c_cli.py::test_xf2c_converts_fixed_form_f_to_unique_f90_before_transpile (+1.93s)
 .
 tests\test_xf2c_cli.py 
-[  411.02s] f2c/tests/test_xf2c_cli.py::test_xf2c_free_form_flag_allows_free_form_code_in_dot_f (+2.01s)
+[  352.17s] f2c/tests/test_xf2c_cli.py::test_xf2c_free_form_flag_allows_free_form_code_in_dot_f (+1.89s)
 .
 tests\test_xf2c_cli.py 
-[  413.02s] f2c/tests/test_xf2c_cli.py::test_xf2c_fixed_form_flag_allows_fixed_form_code_in_dot_f90 (+2.00s)
+[  354.11s] f2c/tests/test_xf2c_cli.py::test_xf2c_fixed_form_flag_allows_fixed_form_code_in_dot_f90 (+1.94s)
 .
 tests\test_xf2c_cli.py 
-[  415.16s] f2c/tests/test_xf2c_cli.py::test_xf2c_rewrites_common_to_nocommon_before_transpile (+2.14s)
+[  356.03s] f2c/tests/test_xf2c_cli.py::test_xf2c_rewrites_common_to_nocommon_before_transpile (+1.92s)
 .
 tests\test_xf2c_cli.py 
-[  417.16s] f2c/tests/test_xf2c_cli.py::test_xf2c_run_diff_reports_match (+2.00s)
+[  357.86s] f2c/tests/test_xf2c_cli.py::test_xf2c_run_diff_reports_match (+1.83s)
 .
 tests\test_xf2c_cli.py 
-[  419.09s] f2c/tests/test_xf2c_cli.py::test_xf2c_repeat_long_string_is_not_truncated (+1.93s)
+[  359.85s] f2c/tests/test_xf2c_cli.py::test_xf2c_repeat_long_string_is_not_truncated (+1.99s)
 .
 tests\test_xf2c_cli.py 
-[  421.24s] f2c/tests/test_xf2c_cli.py::test_xf2c_elemental_rounding_intrinsics_on_arrays_match_fortran (+2.15s)
+[  361.75s] f2c/tests/test_xf2c_cli.py::test_xf2c_elemental_rounding_intrinsics_on_arrays_match_fortran (+1.90s)
 .
 tests\test_xf2c_cli.py 
-[  423.16s] f2c/tests/test_xf2c_cli.py::test_xf2c_bare_print_star_matches_blank_line_output (+1.91s)
+[  363.51s] f2c/tests/test_xf2c_cli.py::test_xf2c_bare_print_star_matches_blank_line_output (+1.76s)
 .
 tests\test_xf2c_cli.py 
-[  424.53s] f2c/tests/test_xf2c_cli.py::test_xf2c_error_stop_literal_compiles (+1.37s)
+[  364.73s] f2c/tests/test_xf2c_cli.py::test_xf2c_error_stop_literal_compiles (+1.22s)
 .
 tests\test_xf2c_cli.py 
-[  426.73s] f2c/tests/test_xf2c_cli.py::test_xf2c_numeric_inquiry_intrinsics_match (+2.19s)
+[  366.80s] f2c/tests/test_xf2c_cli.py::test_xf2c_numeric_inquiry_intrinsics_match (+2.06s)
 .
 tests\test_xf2c_cli.py 
-[  428.81s] f2c/tests/test_xf2c_cli.py::test_xf2c_stream_unformatted_io_with_rewind_and_pos_matches (+2.08s)
+[  368.77s] f2c/tests/test_xf2c_cli.py::test_xf2c_stream_unformatted_io_with_rewind_and_pos_matches (+1.97s)
 .
 tests\test_xf2c_cli.py 
-[  430.96s] f2c/tests/test_xf2c_cli.py::test_xf2c_backspace_matches (+2.14s)
+[  370.64s] f2c/tests/test_xf2c_cli.py::test_xf2c_backspace_matches (+1.87s)
 .
 tests\test_xf2c_cli.py 
-[  433.71s] f2c/tests/test_xf2c_cli.py::test_xf2c_allocatable_assignment_from_rank2_section_expression_matches (+2.75s)
+[  373.21s] f2c/tests/test_xf2c_cli.py::test_xf2c_allocatable_assignment_from_rank2_section_expression_matches (+2.57s)
 .
 tests\test_xf2c_cli.py 
-[  435.54s] f2c/tests/test_xf2c_cli.py::test_xf2c_annotate_does_not_reemit_shared_csv_runtime_helpers (+1.82s)
+[  374.90s] f2c/tests/test_xf2c_cli.py::test_xf2c_annotate_does_not_reemit_shared_csv_runtime_helpers (+1.69s)
 .
 tests\test_xf2c_cli.py 
-[  437.63s] f2c/tests/test_xf2c_cli.py::test_xf2c_forall_assignment_matches (+2.10s)
+[  376.78s] f2c/tests/test_xf2c_cli.py::test_xf2c_forall_assignment_matches (+1.88s)
 .
 tests\test_xf2c_cli.py 
-[  439.78s] f2c/tests/test_xf2c_cli.py::test_xf2c_forall_more_matches (+2.15s)
+[  378.75s] f2c/tests/test_xf2c_cli.py::test_xf2c_forall_more_matches (+1.97s)
 .
 tests\test_xf2c_cli.py 
-[  441.83s] f2c/tests/test_xf2c_cli.py::test_xf2c_inline_if_write_matches (+2.05s)
+[  380.86s] f2c/tests/test_xf2c_cli.py::test_xf2c_inline_if_write_matches (+2.11s)
 .
 tests\test_xf2c_cli.py 
-[  442.57s] f2c/tests/test_xf2c_cli.py::test_local_module_definitions_do_not_pull_duplicate_provider_programs (+0.73s)
+[  381.21s] f2c/tests/test_xf2c_cli.py::test_local_module_definitions_do_not_pull_duplicate_provider_programs (+0.35s)
 .
 tests\test_xf2c_cli.py 
-[  444.59s] f2c/tests/test_xf2c_cli.py::test_xf2c_bat_limit_restricts_command_line_override_list (+2.02s)
+[  383.10s] f2c/tests/test_xf2c_cli.py::test_xf2c_bat_limit_restricts_command_line_override_list (+1.89s)
 .
 tests\test_xf2c_cli.py 
-[  451.54s] f2c/tests/test_xf2c_cli.py::test_xf2c_bat_no_args_uses_filelist (+6.95s)
-.
-tests\test_xf2c_cli.py 
-[  452.92s] f2c/tests/test_xf2c_cli.py::test_xf2c_inline_if_error_stop_literal_compiles (+1.38s)
-.
-tests\test_xf2c_cli.py 
-[  454.31s] f2c/tests/test_xf2c_cli.py::test_xf2c_inline_if_formatted_print_compiles (+1.39s)
-.
-tests\test_xf2c_cli.py 
-[  455.71s] f2c/tests/test_xf2c_cli.py::test_xf2c_error_stop_string_expression_compiles (+1.40s)
-.
-tests\test_xf2c_cli.py 
-[  457.18s] f2c/tests/test_xf2c_cli.py::test_xf2c_multiple_allocate_objects_compile (+1.46s)
-.
-tests\test_xf2c_cli.py 
-[  459.32s] f2c/tests/test_xf2c_cli.py::test_xf2c_allocatable_character_array_split_and_section_copy_match (+2.14s)
-.
-tests\test_xf2c_cli.py 
-[  461.37s] f2c/tests/test_xf2c_cli.py::test_xf2c_rank2_ratio_sections_and_row_expr_match (+2.05s)
-.
-tests\test_xf2c_cli.py 
-[  463.49s] f2c/tests/test_xf2c_cli.py::test_xf2c_internal_list_directed_read_from_character_expr_match (+2.12s)
-.
-tests\test_xf2c_cli.py 
-[  465.67s] f2c/tests/test_xf2c_cli.py::test_xf2c_allocatable_rank2_section_expr_minmax_match (+2.18s)
-.
-tests\test_xf2c_cli.py 
-[  467.84s] f2c/tests/test_xf2c_cli.py::test_xf2c_print_sum_dim_expr_over_allocatable_rank2_match (+2.16s)
-.
-tests\test_xf2c_cli.py 
-[  469.94s] f2c/tests/test_xf2c_cli.py::test_xf2c_assign_sum_dim_expr_to_rank1_allocatable_match (+2.10s)
-.
-tests\test_xf2c_cli.py 
-[  471.94s] f2c/tests/test_xf2c_cli.py::test_xf2c_spread_rank1_into_rank2_and_size_loop_match (+2.01s)
-.
-tests\test_xf2c_cli.py 
-[  473.97s] f2c/tests/test_xf2c_cli.py::test_xf2c_assign_sqrt_sum_centered_spread_dim_expr_match (+2.03s)
-.
-tests\test_xf2c_cli.py 
-[  476.09s] f2c/tests/test_xf2c_cli.py::test_xf2c_scalar_sum_of_1d_centered_expression_match (+2.11s)
-.
-tests\test_xf2c_cli.py 
-[  478.17s] f2c/tests/test_xf2c_cli.py::test_xf2c_column_slice_actual_arg_to_assumed_shape_match (+2.08s)
-.
-tests\test_xf2c_cli.py 
-[  480.23s] f2c/tests/test_xf2c_cli.py::test_xf2c_formatted_header_implied_do_and_row_slice_match (+2.06s)
-.
-tests\test_xf2c_cli.py 
-[  482.31s] f2c/tests/test_xf2c_cli.py::test_xf2c_print_format_var_and_optional_keyword_match (+2.07s)
-.
-tests\test_xf2c_cli.py 
-[  484.30s] f2c/tests/test_xf2c_cli.py::test_xf2c_dynamic_internal_fmt_then_stdout_write_match (+1.99s)
-.
-tests\test_xf2c_cli.py 
-[  485.69s] f2c/tests/test_xf2c_cli.py::test_xf2c_get_command_argument_literal_index_omits_redundant_nonnegative_check (+1.39s)
-.
-tests\test_xf2c_cli.py 
-[  487.10s] f2c/tests/test_xf2c_cli.py::test_xf2c_local_arrays_resolve_assumed_shape_extents_and_allocatables (+1.42s)
-.
-tests\test_xf2c_cli.py 
-[  487.43s] f2c/tests/test_xf2c_cli.py::test_xf2c_default_output_is_postprocessed (+0.33s)
-.
-tests\test_xf2c_cli.py 
-[  487.88s] f2c/tests/test_xf2c_cli.py::test_xf2c_postprocessed_output_uses_readable_generated_names (+0.45s)
-.
-tests\test_xf2c_cli.py 
-[  488.36s] f2c/tests/test_xf2c_cli.py::test_xf2c_postprocessed_output_rewrites_simple_while_loops_zero_based (+0.48s)
-.
-tests\test_xf2c_cli.py 
-[  488.84s] f2c/tests/test_xf2c_cli.py::test_xf2c_postprocessed_output_drops_unused_dp_constant (+0.48s)
-.
-tests\test_xf2c_cli.py 
-[  489.32s] f2c/tests/test_xf2c_cli.py::test_xf2c_postprocessed_output_uses_shared_csv_runtime_helpers (+0.47s)
-.
-tests\test_xf2c_cli.py 
-[  489.64s] f2c/tests/test_xf2c_cli.py::test_xf2c_raw_preserves_unsimplified_generated_c (+0.32s)
-.
-tests\test_xf2c_cli.py 
-[  489.95s] f2c/tests/test_xf2c_cli.py::test_xf2c_uses_shared_runtime_for_common_helpers (+0.30s)
-.
-tests\test_xf2c_cli.py 
-[  490.28s] f2c/tests/test_xf2c_cli.py::test_xf2c_uses_shared_runtime_for_common_1d_intrinsics (+0.33s)
-.
-tests\test_xf2c_cli.py 
-[  490.62s] f2c/tests/test_xf2c_cli.py::test_xf2c_uses_shared_runtime_for_1d_random_fill (+0.34s)
-.
-tests\test_xf2c_cli.py 
-[  490.92s] f2c/tests/test_xf2c_cli.py::test_xf2c_library_header_keeps_inline_procedure_comment (+0.29s)
-.
-tests\test_xf2c_cli.py 
-[  492.88s] f2c/tests/test_xf2c_cli.py::test_xf2c_character_select_case_matches_fortran (+1.96s)
-.
-tests\test_xf2c_cli.py 
-[  494.89s] f2c/tests/test_xf2c_cli.py::test_xf2c_named_generic_interface_with_module_procedures_matches_fortran (+2.01s)
-.
-tests\test_xf2c_cli.py 
-[  495.22s] f2c/tests/test_xf2c_cli.py::test_xf2c_select_case_range_and_scalar_random_number_lower (+0.33s)
-.
-tests\test_xf2c_cli.py 
-[  497.92s] f2c/tests/test_xf2c_cli.py::test_xf2c_xrunif_run_both_with_local_mt_support (+2.70s)
-.
-tests\test_xf2c_cli.py 
-[  498.42s] f2c/tests/test_xf2c_cli.py::test_xf2c_mt19937_runif_module_compiles_with_shared_runtime (+0.50s)
-.
-tests\test_xf2c_cli.py 
-[  500.57s] f2c/tests/test_xf2c_cli.py::test_xf2c_xmt_runif_run_both_with_local_mt_support (+2.15s)
-.
-tests\test_xf2c_cli.py 
-[  502.62s] f2c/tests/test_xf2c_cli.py::test_xf2c_associate_expression_and_section_aliases_match (+2.04s)
-.
-tests\test_xf2c_cli.py 
-[  504.69s] f2c/tests/test_xf2c_cli.py::test_xf2c_type_bound_write_formatted_matches (+2.07s)
-.
-tests\test_xf2c_cli.py 
-[  507.38s] f2c/tests/test_xf2c_cli.py::test_xf2c_pretty_normalizes_run_both_output_display (+2.69s)
-.
-tests\test_xf2c_cli.py 
-[  509.27s] f2c/tests/test_xf2c_cli.py::test_xf2c_pointer_aliasing_and_pointer_array_sections_match (+1.82s)
+[  383.22s] f2c/tests/test_xf2c_cli.py::test_xf2c_bat_no_args_uses_filelist (+0.09s)
 F
 tests\test_xf2c_cli.py 
-[  511.34s] f2c/tests/test_xf2c_cli.py::test_xf2c_scalar_complex_intrinsics_match (+2.07s)
+[  384.51s] f2c/tests/test_xf2c_cli.py::test_xf2c_inline_if_error_stop_literal_compiles (+1.29s)
 .
 tests\test_xf2c_cli.py 
-[  513.43s] f2c/tests/test_xf2c_cli.py::test_xf2c_logical_arrays_masks_and_eqv_match (+2.09s)
+[  385.85s] f2c/tests/test_xf2c_cli.py::test_xf2c_inline_if_formatted_print_compiles (+1.34s)
 .
 tests\test_xf2c_cli.py 
-[  515.49s] f2c/tests/test_xf2c_cli.py::test_xf2c_all_in_array_constructor_implied_do_matches (+2.05s)
+[  387.12s] f2c/tests/test_xf2c_cli.py::test_xf2c_error_stop_string_expression_compiles (+1.27s)
 .
 tests\test_xf2c_cli.py 
-[  517.49s] f2c/tests/test_xf2c_cli.py::test_xf2c_scalar_implied_do_array_constructor_matches (+2.01s)
+[  388.38s] f2c/tests/test_xf2c_cli.py::test_xf2c_multiple_allocate_objects_compile (+1.26s)
 .
 tests\test_xf2c_cli.py 
-[  519.49s] f2c/tests/test_xf2c_cli.py::test_xf2c_mod_and_modulo_integer_sign_rules_match (+2.00s)
+[  390.33s] f2c/tests/test_xf2c_cli.py::test_xf2c_allocatable_character_array_split_and_section_copy_match (+1.94s)
 .
 tests\test_xf2c_cli.py 
-[  521.51s] f2c/tests/test_xf2c_cli.py::test_xf2c_char_intrinsic_matches_fortran (+2.01s)
+[  392.29s] f2c/tests/test_xf2c_cli.py::test_xf2c_rank2_ratio_sections_and_row_expr_match (+1.96s)
 .
 tests\test_xf2c_cli.py 
-[  523.53s] f2c/tests/test_xf2c_cli.py::test_xf2c_lbound_ubound_and_nonunit_lower_bounds_match (+2.02s)
+[  394.28s] f2c/tests/test_xf2c_cli.py::test_xf2c_internal_list_directed_read_from_character_expr_match (+1.99s)
 .
 tests\test_xf2c_cli.py 
-[  525.47s] f2c/tests/test_xf2c_cli.py::test_xf2c_size_of_array_sections_matches (+1.94s)
+[  396.24s] f2c/tests/test_xf2c_cli.py::test_xf2c_allocatable_rank2_section_expr_minmax_match (+1.96s)
 .
 tests\test_xf2c_cli.py 
-[  527.84s] f2c/tests/test_xf2c_cli.py::test_xf2c_runif_section_assignment_and_minval_sections_match (+2.36s)
+[  398.11s] f2c/tests/test_xf2c_cli.py::test_xf2c_print_sum_dim_expr_over_allocatable_rank2_match (+1.87s)
 .
 tests\test_xf2c_cli.py 
-[  530.10s] f2c/tests/test_xf2c_cli.py::test_xf2c_reshape_fixed_arrays_and_section_views_match (+2.26s)
+[  400.02s] f2c/tests/test_xf2c_cli.py::test_xf2c_assign_sum_dim_expr_to_rank1_allocatable_match (+1.91s)
 .
 tests\test_xf2c_cli.py 
-[  532.23s] f2c/tests/test_xf2c_cli.py::test_xf2c_reshape_order_argument_matches (+2.13s)
+[  401.81s] f2c/tests/test_xf2c_cli.py::test_xf2c_spread_rank1_into_rank2_and_size_loop_match (+1.78s)
 .
 tests\test_xf2c_cli.py 
-[  534.72s] f2c/tests/test_xf2c_cli.py::test_xf2c_array_constructor_mixes_scalars_and_array_valued_items_match (+2.49s)
+[  403.64s] f2c/tests/test_xf2c_cli.py::test_xf2c_assign_sqrt_sum_centered_spread_dim_expr_match (+1.83s)
 .
 tests\test_xf2c_cli.py 
-[  536.73s] f2c/tests/test_xf2c_cli.py::test_xf2c_allocatable_function_result_with_pack_matches (+2.01s)
+[  405.56s] f2c/tests/test_xf2c_cli.py::test_xf2c_scalar_sum_of_1d_centered_expression_match (+1.92s)
 .
 tests\test_xf2c_cli.py 
-[  538.77s] f2c/tests/test_xf2c_cli.py::test_xf2c_allocatable_scalar_string_matches (+2.03s)
+[  407.47s] f2c/tests/test_xf2c_cli.py::test_xf2c_column_slice_actual_arg_to_assumed_shape_match (+1.91s)
 .
 tests\test_xf2c_cli.py 
-[  540.76s] f2c/tests/test_xf2c_cli.py::test_xf2c_character_len_expression_matches (+1.99s)
+[  409.38s] f2c/tests/test_xf2c_cli.py::test_xf2c_formatted_header_implied_do_and_row_slice_match (+1.91s)
 .
 tests\test_xf2c_cli.py 
-[  542.77s] f2c/tests/test_xf2c_cli.py::test_xf2c_optional_string_expression_argument_matches (+2.00s)
+[  411.24s] f2c/tests/test_xf2c_cli.py::test_xf2c_print_format_var_and_optional_keyword_match (+1.86s)
 .
 tests\test_xf2c_cli.py 
-[  544.77s] f2c/tests/test_xf2c_cli.py::test_xf2c_allocatable_derived_components_match (+2.00s)
+[  413.14s] f2c/tests/test_xf2c_cli.py::test_xf2c_dynamic_internal_fmt_then_stdout_write_match (+1.90s)
 .
 tests\test_xf2c_cli.py 
-[  546.86s] f2c/tests/test_xf2c_cli.py::test_xf2c_move_alloc_and_allocatable_dummy_extent_match (+2.08s)
+[  414.46s] f2c/tests/test_xf2c_cli.py::test_xf2c_get_command_argument_literal_index_omits_redundant_nonnegative_check (+1.32s)
 .
 tests\test_xf2c_cli.py 
-[  548.88s] f2c/tests/test_xf2c_cli.py::test_xf2c_impure_elemental_subroutine_with_array_actual_matches (+2.02s)
+[  415.73s] f2c/tests/test_xf2c_cli.py::test_xf2c_local_arrays_resolve_assumed_shape_extents_and_allocatables (+1.27s)
 .
 tests\test_xf2c_cli.py 
-[  551.52s] f2c/tests/test_xf2c_cli.py::test_xf2c_loc_intrinsics_match (+2.64s)
+[  416.04s] f2c/tests/test_xf2c_cli.py::test_xf2c_default_output_is_postprocessed (+0.30s)
 .
 tests\test_xf2c_cli.py 
-[  553.49s] f2c/tests/test_xf2c_cli.py::test_xmaxloc_matches (+1.97s)
+[  416.48s] f2c/tests/test_xf2c_cli.py::test_xf2c_postprocessed_output_uses_readable_generated_names (+0.44s)
 .
 tests\test_xf2c_cli.py 
-[  555.72s] f2c/tests/test_xf2c_cli.py::test_xf2c_operator_overloading_for_derived_type_matches (+2.23s)
+[  416.95s] f2c/tests/test_xf2c_cli.py::test_xf2c_postprocessed_output_rewrites_simple_while_loops_zero_based (+0.47s)
 .
 tests\test_xf2c_cli.py 
-[  557.66s] f2c/tests/test_xf2c_cli.py::test_xf2c_type_bound_procedures_match (+1.94s)
+[  417.40s] f2c/tests/test_xf2c_cli.py::test_xf2c_postprocessed_output_drops_unused_dp_constant (+0.44s)
 .
 tests\test_xf2c_cli.py 
-[  559.78s] f2c/tests/test_xf2c_cli.py::test_xf2c_simple_pdt_subset_matches (+2.11s)
+[  417.86s] f2c/tests/test_xf2c_cli.py::test_xf2c_postprocessed_output_uses_shared_csv_runtime_helpers (+0.46s)
 .
 tests\test_xf2c_cli.py 
-[  561.41s] f2c/tests/test_xf2c_cli.py::test_xf2c_pdt_string_subset_runs_transformed_c (+1.63s)
+[  418.16s] f2c/tests/test_xf2c_cli.py::test_xf2c_raw_preserves_unsimplified_generated_c (+0.30s)
 .
 tests\test_xf2c_cli.py 
-[  563.05s] f2c/tests/test_xf2c_cli.py::test_xf2c_pdt_matrix_subset_runs_transformed_c (+1.63s)
+[  418.46s] f2c/tests/test_xf2c_cli.py::test_xf2c_uses_shared_runtime_for_common_helpers (+0.30s)
 .
 tests\test_xf2c_cli.py 
-[  565.33s] f2c/tests/test_xf2c_cli.py::test_xf2c_mt19937_type_bound_generic_and_bit_intrinsics_match (+2.28s)
+[  418.76s] f2c/tests/test_xf2c_cli.py::test_xf2c_uses_shared_runtime_for_common_1d_intrinsics (+0.30s)
 .
 tests\test_xf2c_cli.py 
-[  567.33s] f2c/tests/test_xf2c_cli.py::test_xf2c_extended_scalar_math_intrinsics_match (+2.00s)
+[  419.08s] f2c/tests/test_xf2c_cli.py::test_xf2c_uses_shared_runtime_for_1d_random_fill (+0.31s)
 .
 tests\test_xf2c_cli.py 
-[  568.76s] f2c/tests/test_xf2c_cli.py::test_xf2c_single_file_embeds_runtime_helpers (+1.43s)
+[  419.37s] f2c/tests/test_xf2c_cli.py::test_xf2c_library_header_keeps_inline_procedure_comment (+0.29s)
 .
 tests\test_xf2c_cli.py 
-[  568.76s] f2c/tests/test_xf2c_cli.py::test_xf2c_clang_option_selects_clang_build_command (+0.00s)
+[  421.25s] f2c/tests/test_xf2c_cli.py::test_xf2c_character_select_case_matches_fortran (+1.88s)
 .
 tests\test_xf2c_cli.py 
-[  568.77s] f2c/tests/test_xf2c_cli.py::test_xf2c_msvc_option_selects_cl_build_command (+0.00s)
+[  423.14s] f2c/tests/test_xf2c_cli.py::test_xf2c_named_generic_interface_with_module_procedures_matches_fortran (+1.89s)
 .
 tests\test_xf2c_cli.py 
-[  568.77s] f2c/tests/test_xf2c_cli.py::test_xf2c_selected_c_compiler_prefers_requested_flag (+0.00s)
+[  423.44s] f2c/tests/test_xf2c_cli.py::test_xf2c_select_case_range_and_scalar_random_number_lower (+0.30s)
 .
 tests\test_xf2c_cli.py 
-[  570.08s] f2c/tests/test_xf2c_cli.py::test_xf2c_driver_direct_invocation_expands_parent_glob (+1.31s)
+[  425.96s] f2c/tests/test_xf2c_cli.py::test_xf2c_xrunif_run_both_with_local_mt_support (+2.52s)
 .
 tests\test_xf2c_cli.py 
-[  572.91s] f2c/tests/test_xf2c_cli.py::test_generated_c_banner_default_and_opt_out (+2.82s)
+[  426.41s] f2c/tests/test_xf2c_cli.py::test_xf2c_mt19937_runif_module_compiles_with_shared_runtime (+0.44s)
 .
 tests\test_xf2c_cli.py 
-[  574.93s] f2c/tests/test_xf2c_cli.py::test_xoperator_defined_operator_matches (+2.02s)
+[  428.40s] f2c/tests/test_xf2c_cli.py::test_xf2c_xmt_runif_run_both_with_local_mt_support (+2.00s)
 .
 tests\test_xf2c_cli.py 
-[  577.02s] f2c/tests/test_xf2c_cli.py::test_xprimes_upto_p_inline_deallocate_and_do_while_match (+2.08s)
+[  430.26s] f2c/tests/test_xf2c_cli.py::test_xf2c_associate_expression_and_section_aliases_match (+1.86s)
 .
 tests\test_xf2c_cli.py 
-[  577.33s] f2c/tests/test_xf2c_cli.py::test_max_errors_limits_compiler_output (+0.31s)
+[  432.29s] f2c/tests/test_xf2c_cli.py::test_xf2c_type_bound_write_formatted_matches (+2.03s)
 .
 tests\test_xf2c_cli.py 
-[  577.68s] f2c/tests/test_xf2c_cli.py::test_max_errors_zero_shows_full_compiler_output (+0.35s)
+[  434.83s] f2c/tests/test_xf2c_cli.py::test_xf2c_pretty_normalizes_run_both_output_display (+2.54s)
 .
 tests\test_xf2c_cli.py 
-[  579.91s] f2c/tests/test_xf2c_cli.py::test_xrational_approx_transformed_c_runs (+2.23s)
-.
-tests\test_xf2c_cli.py 
-[  582.73s] f2c/tests/test_xf2c_cli.py::test_xrational_approx_rng_poly_matches (+2.81s)
-.
-tests\test_xf2c_cli.py 
-[  585.39s] f2c/tests/test_xf2c_cli.py::test_xrational_approx_rng_jac_matches (+2.66s)
-.
-tests\test_xf2c_cli.py 
-[  588.76s] f2c/tests/test_xf2c_cli.py::test_xrational_approx_rng_matches (+3.37s)
-.
-tests\test_xf2c_cli.py 
-[  590.78s] f2c/tests/test_xf2c_cli.py::test_xgoto_matches (+2.02s)
-.
-tests\test_xf2c_cli.py 
-[  600.40s] f2c/tests/test_xf2c_cli.py::test_xdata_examples_match (+9.62s)
-.
-tests\test_xf2c_cli.py 
-[  602.43s] f2c/tests/test_xf2c_cli.py::test_xinquire_matches (+2.02s)
-.
-tests\test_xf2c_cli.py 
-[  603.82s] f2c/tests/test_xf2c_cli.py::test_xgetcwd_runs_with_transformed_c (+1.40s)
-.
-tests\test_xf2c_cli.py 
-[  604.00s] f2c/tests/test_xf2c_cli.py::test_xgetcwd_rejected_in_f2023_mode (+0.17s)
-.
-tests\test_xf2c_cli.py 
-[  605.40s] f2c/tests/test_xf2c_cli.py::test_xcompiler_info_runs_with_transformed_c (+1.40s)
-.
-tests\test_xf2c_cli.py 
-[  606.81s] f2c/tests/test_xf2c_cli.py::test_xcompiler_info_clang_reports_via_clang_when_available (+1.40s)
-.
-tests\test_xf2c_cli.py 
-[  608.26s] f2c/tests/test_xf2c_cli.py::test_xdate_and_time_runs_with_transformed_c (+1.45s)
-.
-tests\test_xf2c_cli.py 
-[  609.86s] f2c/tests/test_xf2c_cli.py::test_xsystem_clock_runs_with_transformed_c (+1.61s)
-.
-tests\test_xf2c_cli.py 
-[  611.40s] f2c/tests/test_xf2c_cli.py::test_xsystem_clock_int64_runs_with_transformed_c (+1.53s)
-.
-tests\test_xf2c_cli.py 
-[  612.93s] f2c/tests/test_xf2c_cli.py::test_xcpu_time_runs_with_transformed_c (+1.52s)
-.
-tests\test_xf2c_cli.py 
-[  614.20s] f2c/tests/test_xf2c_cli.py::test_xpause_compiles_with_transformed_c (+1.27s)
-.
-tests\test_xf2c_cli.py 
-[  614.48s] f2c/tests/test_xf2c_cli.py::test_xpause_rejected_in_f2023_mode (+0.28s)
-.
-tests\test_xf2c_cli.py 
-[  615.84s] f2c/tests/test_xf2c_cli.py::test_pause_statement_compiles_by_default (+1.36s)
-.
-tests\test_xf2c_cli.py 
-[  617.81s] f2c/tests/test_xf2c_cli.py::test_xcommand_name_run_diff_matches_after_exe_name_normalization (+1.97s)
-.
-tests\test_xf2c_cli.py 
-[  619.74s] f2c/tests/test_xf2c_cli.py::test_xcommand_line_run_diff_matches_with_length_and_status (+1.94s)
-.
-tests\test_xf2c_cli.py 
-[  621.72s] f2c/tests/test_xf2c_cli.py::test_ximplicit_typing_run_diff_matches (+1.98s)
-.
-tests\test_xf2c_cli.py 
-[  623.61s] f2c/tests/test_xf2c_cli.py::test_uppercase_i_variable_prints_correctly (+1.89s)
-.
-tests\test_xf2c_cli.py 
-[  625.48s] f2c/tests/test_xf2c_cli.py::test_xdeclaration_order_run_diff_matches (+1.86s)
-.
-tests\test_xf2c_cli.py 
-[  627.39s] f2c/tests/test_xf2c_cli.py::test_xchar_plus_int_run_diff_matches (+1.91s)
-.
-tests\test_xf2c_cli.py 
-[  629.39s] f2c/tests/test_xf2c_cli.py::test_xrepeat_char_vec_simple_run_diff_matches (+2.00s)
-.
-tests\test_xf2c_cli.py 
-[  631.39s] f2c/tests/test_xf2c_cli.py::test_xrepeat_char_vec_run_diff_matches (+1.99s)
-.
-tests\test_xf2c_cli.py 
-[  633.36s] f2c/tests/test_xf2c_cli.py::test_xutil_all_min_run_diff_matches (+1.97s)
-.
-tests\test_xf2c_cli.py 
-[  635.37s] f2c/tests/test_xf2c_cli.py::test_xperiod_sums_run_diff_matches (+2.01s)
-.
-tests\test_xf2c_cli.py 
-[  637.32s] f2c/tests/test_xf2c_cli.py::test_xstar_run_diff_matches (+1.95s)
-.
-tests\test_xf2c_cli.py 
-[  639.17s] f2c/tests/test_xf2c_cli.py::test_xbind_run_diff_matches (+1.85s)
-.
-tests\test_xf2c_cli.py 
-[  641.17s] f2c/tests/test_xf2c_cli.py::test_xendif_run_diff_matches (+2.00s)
-.
-tests\test_xf2c_cli.py 
-[  641.36s] f2c/tests/test_xf2c_cli.py::test_xstar_rejected_in_f2023_mode (+0.18s)
-.
-tests\test_xf2c_cli.py 
-[  642.64s] f2c/tests/test_xf2c_cli.py::test_xf2c_get_command_argument_with_length_and_status_uses_full_helper (+1.28s)
-.
-tests\test_xf2c_cli.py 
-[  644.62s] f2c/tests/test_xf2c_cli.py::test_xif_matches (+1.97s)
-.
-tests\test_xf2c_cli.py 
-[  646.54s] f2c/tests/test_xf2c_cli.py::test_xread_star_matches (+1.91s)
-.
-tests\test_xf2c_cli.py 
-[  648.49s] f2c/tests/test_xf2c_cli.py::test_xarray_arg_matches (+1.95s)
-.
-tests\test_xf2c_cli.py 
-[  651.00s] f2c/tests/test_xf2c_cli.py::test_xblas_part_matches (+2.51s)
-.
-tests\test_xf2c_cli.py 
-[  652.99s] f2c/tests/test_xf2c_cli.py::test_goto_and_go_to_are_both_accepted (+1.98s)
-.
-tests\test_xf2c_cli.py 
-[  653.36s] f2c/tests/test_xf2c_cli.py::test_interface_block_inside_procedure_does_not_break_unit_or_implicit_none (+0.37s)
-.
-tests\test_xf2c_cli.py 
-[  653.72s] f2c/tests/test_xf2c_cli.py::test_single_assumed_shape_extent_does_not_collide_with_existing_n_arg (+0.35s)
-.
-tests\test_xf2c_cli.py 
-[  657.33s] f2c/tests/test_xf2c_cli.py::test_xuncmin_compiles (+3.53s)
+[  436.47s] f2c/tests/test_xf2c_cli.py::test_xf2c_pointer_aliasing_and_pointer_array_sections_match (+1.60s)
 F
 tests\test_xf2c_cli.py 
-[  659.25s] f2c/tests/test_xf2c_cli.py::test_formatted_prefix_plus_1d_array_matches (+1.92s)
+[  438.35s] f2c/tests/test_xf2c_cli.py::test_xf2c_scalar_complex_intrinsics_match (+1.88s)
 .
 tests\test_xf2c_cli.py 
-[  663.39s] f2c/tests/test_xf2c_cli.py::test_xuncmin_fix_matches (+4.06s)
+[  440.24s] f2c/tests/test_xf2c_cli.py::test_xf2c_logical_arrays_masks_and_eqv_match (+1.89s)
+.
+tests\test_xf2c_cli.py 
+[  442.04s] f2c/tests/test_xf2c_cli.py::test_xf2c_all_in_array_constructor_implied_do_matches (+1.80s)
+.
+tests\test_xf2c_cli.py 
+[  443.98s] f2c/tests/test_xf2c_cli.py::test_xf2c_scalar_implied_do_array_constructor_matches (+1.93s)
+.
+tests\test_xf2c_cli.py 
+[  445.88s] f2c/tests/test_xf2c_cli.py::test_xf2c_mod_and_modulo_integer_sign_rules_match (+1.91s)
+.
+tests\test_xf2c_cli.py 
+[  447.74s] f2c/tests/test_xf2c_cli.py::test_xf2c_char_intrinsic_matches_fortran (+1.85s)
+.
+tests\test_xf2c_cli.py 
+[  449.62s] f2c/tests/test_xf2c_cli.py::test_xf2c_lbound_ubound_and_nonunit_lower_bounds_match (+1.88s)
+.
+tests\test_xf2c_cli.py 
+[  451.62s] f2c/tests/test_xf2c_cli.py::test_xf2c_size_of_array_sections_matches (+2.00s)
+.
+tests\test_xf2c_cli.py 
+[  453.88s] f2c/tests/test_xf2c_cli.py::test_xf2c_runif_section_assignment_and_minval_sections_match (+2.27s)
+.
+tests\test_xf2c_cli.py 
+[  455.77s] f2c/tests/test_xf2c_cli.py::test_xf2c_reshape_fixed_arrays_and_section_views_match (+1.89s)
+.
+tests\test_xf2c_cli.py 
+[  457.76s] f2c/tests/test_xf2c_cli.py::test_xf2c_reshape_order_argument_matches (+1.98s)
+.
+tests\test_xf2c_cli.py 
+[  460.00s] f2c/tests/test_xf2c_cli.py::test_xf2c_array_constructor_mixes_scalars_and_array_valued_items_match (+2.24s)
+.
+tests\test_xf2c_cli.py 
+[  461.93s] f2c/tests/test_xf2c_cli.py::test_xf2c_allocatable_function_result_with_pack_matches (+1.93s)
+.
+tests\test_xf2c_cli.py 
+[  463.93s] f2c/tests/test_xf2c_cli.py::test_xf2c_allocatable_scalar_string_matches (+2.00s)
+.
+tests\test_xf2c_cli.py 
+[  465.90s] f2c/tests/test_xf2c_cli.py::test_xf2c_character_len_expression_matches (+1.96s)
+.
+tests\test_xf2c_cli.py 
+[  467.74s] f2c/tests/test_xf2c_cli.py::test_xf2c_optional_string_expression_argument_matches (+1.83s)
+.
+tests\test_xf2c_cli.py 
+[  469.63s] f2c/tests/test_xf2c_cli.py::test_xf2c_allocatable_derived_components_match (+1.89s)
+.
+tests\test_xf2c_cli.py 
+[  471.67s] f2c/tests/test_xf2c_cli.py::test_xf2c_move_alloc_and_allocatable_dummy_extent_match (+2.04s)
+.
+tests\test_xf2c_cli.py 
+[  473.63s] f2c/tests/test_xf2c_cli.py::test_xf2c_impure_elemental_subroutine_with_array_actual_matches (+1.96s)
+.
+tests\test_xf2c_cli.py 
+[  476.00s] f2c/tests/test_xf2c_cli.py::test_xf2c_loc_intrinsics_match (+2.37s)
+.
+tests\test_xf2c_cli.py 
+[  477.94s] f2c/tests/test_xf2c_cli.py::test_xmaxloc_matches (+1.94s)
+.
+tests\test_xf2c_cli.py 
+[  479.99s] f2c/tests/test_xf2c_cli.py::test_xf2c_operator_overloading_for_derived_type_matches (+2.05s)
+.
+tests\test_xf2c_cli.py 
+[  481.96s] f2c/tests/test_xf2c_cli.py::test_xf2c_type_bound_procedures_match (+1.97s)
+.
+tests\test_xf2c_cli.py 
+[  483.98s] f2c/tests/test_xf2c_cli.py::test_xf2c_simple_pdt_subset_matches (+2.02s)
+.
+tests\test_xf2c_cli.py 
+[  485.46s] f2c/tests/test_xf2c_cli.py::test_xf2c_pdt_string_subset_runs_transformed_c (+1.48s)
+.
+tests\test_xf2c_cli.py 
+[  486.98s] f2c/tests/test_xf2c_cli.py::test_xf2c_pdt_matrix_subset_runs_transformed_c (+1.52s)
+.
+tests\test_xf2c_cli.py 
+[  489.08s] f2c/tests/test_xf2c_cli.py::test_xf2c_mt19937_type_bound_generic_and_bit_intrinsics_match (+2.10s)
+.
+tests\test_xf2c_cli.py 
+[  491.05s] f2c/tests/test_xf2c_cli.py::test_xf2c_extended_scalar_math_intrinsics_match (+1.97s)
+.
+tests\test_xf2c_cli.py 
+[  492.41s] f2c/tests/test_xf2c_cli.py::test_xf2c_single_file_embeds_runtime_helpers (+1.37s)
+.
+tests\test_xf2c_cli.py 
+[  492.42s] f2c/tests/test_xf2c_cli.py::test_xf2c_clang_option_selects_clang_build_command (+0.00s)
+.
+tests\test_xf2c_cli.py 
+[  492.42s] f2c/tests/test_xf2c_cli.py::test_xf2c_msvc_option_selects_cl_build_command (+0.00s)
+.
+tests\test_xf2c_cli.py 
+[  492.42s] f2c/tests/test_xf2c_cli.py::test_xf2c_selected_c_compiler_prefers_requested_flag (+0.00s)
+.
+tests\test_xf2c_cli.py 
+[  493.60s] f2c/tests/test_xf2c_cli.py::test_xf2c_driver_direct_invocation_expands_parent_glob (+1.18s)
+.
+tests\test_xf2c_cli.py 
+[  496.20s] f2c/tests/test_xf2c_cli.py::test_generated_c_banner_default_and_opt_out (+2.60s)
+.
+tests\test_xf2c_cli.py 
+[  498.08s] f2c/tests/test_xf2c_cli.py::test_xoperator_defined_operator_matches (+1.87s)
+.
+tests\test_xf2c_cli.py 
+[  500.07s] f2c/tests/test_xf2c_cli.py::test_xprimes_upto_p_inline_deallocate_and_do_while_match (+1.99s)
+.
+tests\test_xf2c_cli.py 
+[  500.40s] f2c/tests/test_xf2c_cli.py::test_max_errors_limits_compiler_output (+0.33s)
+.
+tests\test_xf2c_cli.py 
+[  500.70s] f2c/tests/test_xf2c_cli.py::test_max_errors_zero_shows_full_compiler_output (+0.30s)
+.
+tests\test_xf2c_cli.py 
+[  502.78s] f2c/tests/test_xf2c_cli.py::test_xrational_approx_transformed_c_runs (+2.08s)
+.
+tests\test_xf2c_cli.py 
+[  505.37s] f2c/tests/test_xf2c_cli.py::test_xrational_approx_rng_poly_matches (+2.59s)
+.
+tests\test_xf2c_cli.py 
+[  507.83s] f2c/tests/test_xf2c_cli.py::test_xrational_approx_rng_jac_matches (+2.46s)
+.
+tests\test_xf2c_cli.py 
+[  510.97s] f2c/tests/test_xf2c_cli.py::test_xrational_approx_rng_matches (+3.13s)
+.
+tests\test_xf2c_cli.py 
+[  512.83s] f2c/tests/test_xf2c_cli.py::test_xgoto_matches (+1.86s)
+.
+tests\test_xf2c_cli.py 
+[  521.58s] f2c/tests/test_xf2c_cli.py::test_xdata_examples_match (+8.75s)
+.
+tests\test_xf2c_cli.py 
+[  523.39s] f2c/tests/test_xf2c_cli.py::test_xinquire_matches (+1.81s)
+.
+tests\test_xf2c_cli.py 
+[  524.72s] f2c/tests/test_xf2c_cli.py::test_xgetcwd_runs_with_transformed_c (+1.33s)
+.
+tests\test_xf2c_cli.py 
+[  524.89s] f2c/tests/test_xf2c_cli.py::test_xgetcwd_rejected_in_f2023_mode (+0.17s)
+.
+tests\test_xf2c_cli.py 
+[  526.22s] f2c/tests/test_xf2c_cli.py::test_xcompiler_info_runs_with_transformed_c (+1.33s)
+.
+tests\test_xf2c_cli.py 
+[  527.56s] f2c/tests/test_xf2c_cli.py::test_xcompiler_info_clang_reports_via_clang_when_available (+1.33s)
+.
+tests\test_xf2c_cli.py 
+[  528.85s] f2c/tests/test_xf2c_cli.py::test_xdate_and_time_runs_with_transformed_c (+1.29s)
+.
+tests\test_xf2c_cli.py 
+[  530.36s] f2c/tests/test_xf2c_cli.py::test_xsystem_clock_runs_with_transformed_c (+1.51s)
+.
+tests\test_xf2c_cli.py 
+[  531.80s] f2c/tests/test_xf2c_cli.py::test_xsystem_clock_int64_runs_with_transformed_c (+1.44s)
+.
+tests\test_xf2c_cli.py 
+[  533.27s] f2c/tests/test_xf2c_cli.py::test_xcpu_time_runs_with_transformed_c (+1.47s)
+.
+tests\test_xf2c_cli.py 
+[  534.45s] f2c/tests/test_xf2c_cli.py::test_xpause_compiles_with_transformed_c (+1.17s)
+.
+tests\test_xf2c_cli.py 
+[  534.69s] f2c/tests/test_xf2c_cli.py::test_xpause_rejected_in_f2023_mode (+0.24s)
+.
+tests\test_xf2c_cli.py 
+[  535.88s] f2c/tests/test_xf2c_cli.py::test_pause_statement_compiles_by_default (+1.19s)
+.
+tests\test_xf2c_cli.py 
+[  537.66s] f2c/tests/test_xf2c_cli.py::test_xcommand_name_run_diff_matches_after_exe_name_normalization (+1.78s)
+.
+tests\test_xf2c_cli.py 
+[  539.42s] f2c/tests/test_xf2c_cli.py::test_xcommand_line_run_diff_matches_with_length_and_status (+1.76s)
+.
+tests\test_xf2c_cli.py 
+[  541.23s] f2c/tests/test_xf2c_cli.py::test_ximplicit_typing_run_diff_matches (+1.81s)
+.
+tests\test_xf2c_cli.py 
+[  543.01s] f2c/tests/test_xf2c_cli.py::test_uppercase_i_variable_prints_correctly (+1.77s)
+.
+tests\test_xf2c_cli.py 
+[  544.82s] f2c/tests/test_xf2c_cli.py::test_xdeclaration_order_run_diff_matches (+1.81s)
+.
+tests\test_xf2c_cli.py 
+[  546.62s] f2c/tests/test_xf2c_cli.py::test_xchar_plus_int_run_diff_matches (+1.80s)
+.
+tests\test_xf2c_cli.py 
+[  548.48s] f2c/tests/test_xf2c_cli.py::test_xrepeat_char_vec_simple_run_diff_matches (+1.87s)
+.
+tests\test_xf2c_cli.py 
+[  550.31s] f2c/tests/test_xf2c_cli.py::test_xrepeat_char_vec_run_diff_matches (+1.83s)
+.
+tests\test_xf2c_cli.py 
+[  552.19s] f2c/tests/test_xf2c_cli.py::test_xutil_all_min_run_diff_matches (+1.88s)
+.
+tests\test_xf2c_cli.py 
+[  554.04s] f2c/tests/test_xf2c_cli.py::test_xperiod_sums_run_diff_matches (+1.84s)
+.
+tests\test_xf2c_cli.py 
+[  555.84s] f2c/tests/test_xf2c_cli.py::test_xstar_run_diff_matches (+1.80s)
+.
+tests\test_xf2c_cli.py 
+[  557.57s] f2c/tests/test_xf2c_cli.py::test_xbind_run_diff_matches (+1.73s)
+.
+tests\test_xf2c_cli.py 
+[  559.31s] f2c/tests/test_xf2c_cli.py::test_xendif_run_diff_matches (+1.74s)
+.
+tests\test_xf2c_cli.py 
+[  559.47s] f2c/tests/test_xf2c_cli.py::test_xstar_rejected_in_f2023_mode (+0.16s)
+.
+tests\test_xf2c_cli.py 
+[  560.72s] f2c/tests/test_xf2c_cli.py::test_xf2c_get_command_argument_with_length_and_status_uses_full_helper (+1.25s)
+.
+tests\test_xf2c_cli.py 
+[  562.47s] f2c/tests/test_xf2c_cli.py::test_xif_matches (+1.75s)
+.
+tests\test_xf2c_cli.py 
+[  564.37s] f2c/tests/test_xf2c_cli.py::test_xread_star_matches (+1.89s)
+.
+tests\test_xf2c_cli.py 
+[  566.20s] f2c/tests/test_xf2c_cli.py::test_xarray_arg_matches (+1.83s)
+.
+tests\test_xf2c_cli.py 
+[  568.72s] f2c/tests/test_xf2c_cli.py::test_xblas_part_matches (+2.52s)
+.
+tests\test_xf2c_cli.py 
+[  570.52s] f2c/tests/test_xf2c_cli.py::test_goto_and_go_to_are_both_accepted (+1.80s)
+.
+tests\test_xf2c_cli.py 
+[  570.87s] f2c/tests/test_xf2c_cli.py::test_interface_block_inside_procedure_does_not_break_unit_or_implicit_none (+0.35s)
+.
+tests\test_xf2c_cli.py 
+[  571.24s] f2c/tests/test_xf2c_cli.py::test_single_assumed_shape_extent_does_not_collide_with_existing_n_arg (+0.36s)
+.
+tests\test_xf2c_cli.py 
+[  574.46s] f2c/tests/test_xf2c_cli.py::test_xuncmin_compiles (+3.19s)
 F
 tests\test_xf2c_cli.py 
-[  665.46s] f2c/tests/test_xf2c_cli.py::test_read_alloc_char_compiles_and_runs (+2.06s)
+[  576.31s] f2c/tests/test_xf2c_cli.py::test_formatted_prefix_plus_1d_array_matches (+1.85s)
 .
 tests\test_xf2c_cli.py 
-[  667.32s] f2c/tests/test_xf2c_cli.py::test_dimension_colon_attr_declaration_parses_and_runs (+1.86s)
+[  580.12s] f2c/tests/test_xf2c_cli.py::test_xuncmin_fix_matches (+3.78s)
+F
+tests\test_xf2c_cli.py 
+[  581.96s] f2c/tests/test_xf2c_cli.py::test_read_alloc_char_compiles_and_runs (+1.84s)
 .
 tests\test_xf2c_cli.py 
-[  667.74s] f2c/tests/test_xf2c_cli.py::test_optional_logical_actual_passes_nullable_pointer_to_optional_callee (+0.42s)
+[  583.73s] f2c/tests/test_xf2c_cli.py::test_dimension_colon_attr_declaration_parses_and_runs (+1.77s)
 .
 tests\test_xf2c_cli.py 
-[  669.12s] f2c/tests/test_xf2c_cli.py::test_optional_placeholder_is_fully_unmasked_in_nested_optional_call_case (+1.38s)
+[  584.10s] f2c/tests/test_xf2c_cli.py::test_optional_logical_actual_passes_nullable_pointer_to_optional_callee (+0.36s)
 .
 tests\test_xf2c_cli.py 
-[  671.10s] f2c/tests/test_xf2c_cli.py::test_xcheck_equal_strings_matches_pretty_run_diff (+1.97s)
+[  585.43s] f2c/tests/test_xf2c_cli.py::test_optional_placeholder_is_fully_unmasked_in_nested_optional_call_case (+1.33s)
 .
 tests\test_xf2c_cli.py 
-[  672.95s] f2c/tests/test_xf2c_cli.py::test_xopt_char_matches_pretty_run_diff (+1.85s)
+[  587.38s] f2c/tests/test_xf2c_cli.py::test_xcheck_equal_strings_matches_pretty_run_diff (+1.95s)
 .
 tests\test_xf2c_cli.py 
-[  674.43s] f2c/tests/test_xf2c_cli.py::test_inline_if_continued_formatted_write_matches (+1.47s)
+[  589.19s] f2c/tests/test_xf2c_cli.py::test_xopt_char_matches_pretty_run_diff (+1.81s)
 .
 tests\test_xf2c_cli.py 
-[  675.88s] f2c/tests/test_xf2c_cli.py::test_external_unit_read_count_and_words_matches (+1.45s)
+[  590.50s] f2c/tests/test_xf2c_cli.py::test_inline_if_continued_formatted_write_matches (+1.31s)
 .
 tests\test_xf2c_cli.py 
-[  677.87s] f2c/tests/test_xf2c_cli.py::test_defined_operator_notin_matches (+1.99s)
+[  591.80s] f2c/tests/test_xf2c_cli.py::test_external_unit_read_count_and_words_matches (+1.30s)
 .
 tests\test_xf2c_cli.py 
-[  679.78s] f2c/tests/test_xf2c_cli.py::test_scalar_sum_of_generic_array_result_with_optional_arg_matches (+1.91s)
+[  593.71s] f2c/tests/test_xf2c_cli.py::test_defined_operator_notin_matches (+1.91s)
+.
+tests\test_xf2c_cli.py 
+[  595.50s] f2c/tests/test_xf2c_cli.py::test_scalar_sum_of_generic_array_result_with_optional_arg_matches (+1.79s)
 .
 tests\test_xf2c_example_md.py 
-[  680.04s] f2c/tests/test_xf2c_example_md.py::test_xf2c_example_md_writes_markdown (+0.25s)
+[  595.74s] f2c/tests/test_xf2c_example_md.py::test_xf2c_example_md_writes_markdown (+0.24s)
 .
 tests\test_xf2c_program_batch.py 
-[  682.03s] f2c/tests/test_xf2c_program_batch.py::test_program_batch_reads_manifest_and_targets_last_source (+1.99s)
+[  597.56s] f2c/tests/test_xf2c_program_batch.py::test_program_batch_reads_manifest_and_targets_last_source (+1.81s)
 .
 tests\test_xf2c_program_batch.py 
-[  683.90s] f2c/tests/test_xf2c_program_batch.py::test_program_batch_combines_manifest_sources_for_xf2c (+1.87s)
+[  599.32s] f2c/tests/test_xf2c_program_batch.py::test_program_batch_combines_manifest_sources_for_xf2c (+1.76s)
 .
 tests\test_xf2c_program_batch.py 
-[  684.71s] f2c/tests/test_xf2c_program_batch.py::test_program_batch_shows_failure_output_by_default_and_can_hide_it (+0.80s)
+[  600.05s] f2c/tests/test_xf2c_program_batch.py::test_program_batch_shows_failure_output_by_default_and_can_hide_it (+0.73s)
 .                                                                        [100%]
 ================================== FAILURES ===================================
 _____________ test_xf2c_run_both_from_bat_manifest[xpointer.f90] ______________
@@ -1182,9 +1182,9 @@ E              2     3     6
 E          ',boy,,girl'
 E                    2
 E                    4
-E                          xvec:  0.3868  0.3768  0.9950  0.8281
-E                    xvec_check:  0.3868  0.3768  0.9950  0.8281
-E                          xmat:  0.3868  0.3768  0.9950  0.8281
+E                          xvec:  0.2591  0.1216  0.7835  0.5042
+E                    xvec_check:  0.2591  0.1216  0.7835  0.5042
+E                          xmat:  0.2591  0.1216  0.7835  0.5042
 E            1.0000000000000000        0.0000000000000000     
 E                    1           0
 E          'dog' ' cat' ' boy' 'girl'
@@ -1200,12 +1200,12 @@ E                 -999
 E          seq(3)=           1           2           3  seq(1)=           1  seq(0)= seq(-2)=
 E         
 E         xsq=
-E             0.2523    0.8718    0.9143    0.2980
-E             0.1893    0.9806    0.5342    0.0136
-E             0.8006    0.0804    0.2349    0.0515
-E             0.6515    0.6088    0.5058    0.3469
-E               above_diag(xsq):  0.8718  0.9143  0.2980  0.5342  0.0136  0.0515
-E          '2026-04-02 16:23:18'
+E             0.3848    0.2794    0.5619    0.9418
+E             0.6894    0.2440    0.0992    0.9865
+E             0.0685    0.2808    0.2986    0.0422
+E             0.7595    0.4755    0.4159    0.5123
+E               above_diag(xsq):  0.2794  0.5619  0.9418  0.0992  0.9865  0.0422
+E          '2026-04-02 17:00:54'
 E          exe_name() = C:\python\fortran\f2c\C:\python\fortran\f2c\xutil_all.orig.exe                                      
 E          T F T F F F
 E            1   5
@@ -1319,10 +1319,10 @@ E               3      T      F   30.0 -999.0
 E               4      T      F   40.0 -999.0
 E          ac
 E                    4
-E             0.6428     0.9920     0.3156
-E             0.6579     0.7915     0.6096
-E             0.7375     0.4726     0.8970     5.0000     6.0000
-E             0.1700     0.1481     0.3080     5.0000     6.0000
+E             0.0595     0.4895     0.8838
+E             0.7713     0.4584     0.4374
+E             0.4961     0.7611     0.1754     5.0000     6.0000
+E             0.8477     0.4568     0.7667     5.0000     6.0000
 E                    1           1           1           2           6          24
 E                    1           4           6           4           1           0
 E          #missing           5           2
@@ -1383,6 +1383,31 @@ E       assert 1 == 0
 E        +  where 1 = CompletedProcess(args=['c:\\Programs\\Python313\\python.exe', 'C:\\python\\fortran\\f2c\\tests\\xf2c_test_entry.py', '...cl, [])\n                   ^^^^^^^^^^^^^^^^^^^^^^^^^\nAttributeError: \'NoneType\' object has no attribute \'get\'\n').returncode
 
 tests\test_xf2c_cli.py:152: AssertionError
+_____________________ test_xf2c_bat_no_args_uses_filelist _____________________
+
+    def test_xf2c_bat_no_args_uses_filelist() -> None:
+        needed = ["xf2c.bat", "fortran_scan.py", "xc_post.py", "fortran_runtime.c", "fortran_runtime.h", "xhello.f90"]
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td)
+            for name in needed:
+                shutil.copy2(REPO_ROOT / name, work / name)
+            for path in REPO_ROOT.glob("xf2c*.py"):
+                shutil.copy2(path, work / path.name)
+            (work / "fortran_files.txt").write_text("xhello.f90\n", encoding="utf-8")
+            proc = subprocess.run(
+                ["cmd", "/c", "xf2c.bat"],
+                cwd=work,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+>       assert proc.returncode == 0, proc.stdout + proc.stderr
+E       AssertionError: The syntax of the command is incorrect.
+E         
+E       assert 255 == 0
+E        +  where 255 = CompletedProcess(args=['cmd', '/c', 'xf2c.bat'], returncode=255, stdout='', stderr='The syntax of the command is incorrect.\n').returncode
+
+tests\test_xf2c_cli.py:576: AssertionError
 _________ test_xf2c_pointer_aliasing_and_pointer_array_sections_match _________
 
     def test_xf2c_pointer_aliasing_and_pointer_array_sections_match() -> None:
@@ -1517,341 +1542,342 @@ E        +  where 1 = CompletedProcess(args=['c:\\Programs\\Python313\\python.ex
 
 tests\test_xf2c_cli.py:3408: AssertionError
 ========================= Per-Code Times (Descending) =========================
-   91.03s  xutil_all.f90
-    9.62s  f2c/tests/test_xf2c_cli.py::test_xdata_examples_match
-    7.35s  xmax_prime.f90
-    6.95s  f2c/tests/test_xf2c_cli.py::test_xf2c_bat_no_args_uses_filelist
-    4.37s  xuncmin_fix.f90
-    4.27s  xuncmin.f90
-    4.06s  f2c/tests/test_xf2c_cli.py::test_xuncmin_fix_matches
-    3.62s  xrational_approx_rng.f90
-    3.53s  f2c/tests/test_xf2c_cli.py::test_xuncmin_compiles
-    3.37s  f2c/tests/test_xf2c_cli.py::test_xrational_approx_rng_matches
-    3.16s  xrational_approx.f90
-    2.82s  f2c/tests/test_xf2c_cli.py::test_generated_c_banner_default_and_opt_out
-    2.82s  xreturns_stats.f90
-    2.81s  f2c/tests/test_xf2c_cli.py::test_xrational_approx_rng_poly_matches
-    2.81s  xrational_approx_rng_poly.f90
-    2.81s  xrational_approx_rng_jac.f90
-    2.80s  xblas_part.f90
-    2.77s  xrunif.f90
-    2.75s  f2c/tests/test_xf2c_cli.py::test_xf2c_allocatable_assignment_from_rank2_section_expression_matches
-    2.73s  xblas_part_with_test_verbose_switch.f90
-    2.70s  xloc.f90
-    2.70s  f2c/tests/test_xf2c_cli.py::test_xf2c_xrunif_run_both_with_local_mt_support
-    2.69s  f2c/tests/test_xf2c_cli.py::test_xf2c_pretty_normalizes_run_both_output_display
-    2.68s  xreturns_updated.f90
-    2.68s  xreturns.f90
-    2.66s  f2c/tests/test_xf2c_cli.py::test_xrational_approx_rng_jac_matches
-    2.64s  f2c/tests/test_xf2c_cli.py::test_xf2c_loc_intrinsics_match
-    2.60s  xreturns_means.f90
-    2.51s  xcompute_returns.f90
-    2.51s  f2c/tests/test_xf2c_cli.py::test_xblas_part_matches
-    2.49s  xread_prices.f90
-    2.49s  f2c/tests/test_xf2c_cli.py::test_xf2c_array_constructor_mixes_scalars_and_array_valued_items_match
-    2.39s  xarray_1d.f90
-    2.39s  xdata_matrix.f90
-    2.39s  read_alloc_char.f90
-    2.36s  f2c/tests/test_xf2c_cli.py::test_xf2c_runif_section_assignment_and_minval_sections_match
-    2.34s  xmt_runif.f90
-    2.34s  xrandom.f90
-    2.33s  xadjustl.f90
-    2.32s  xalloc_2d.f90
-    2.30s  xsection.f90
-    2.28s  xdate_class.f90
-    2.28s  f2c/tests/test_xf2c_cli.py::test_xf2c_mt19937_type_bound_generic_and_bit_intrinsics_match
-    2.27s  xpdt_matrix.f90
-    2.26s  f2c/tests/test_xf2c_cli.py::test_xf2c_reshape_fixed_arrays_and_section_views_match
-    2.24s  xall.f90
-    2.24s  xnumeric.f90
-    2.23s  xmt.f90
-    2.23s  f2c/tests/test_xf2c_cli.py::test_xrational_approx_transformed_c_runs
-    2.23s  f2c/tests/test_xf2c_cli.py::test_xf2c_operator_overloading_for_derived_type_matches
-    2.23s  xpdt.f90
-    2.23s  xread_words.f90
-    2.20s  xgoto.f90
-    2.20s  xstats.f90
-    2.19s  xfunc.f90
-    2.19s  f2c/tests/test_xf2c_cli.py::test_xf2c_numeric_inquiry_intrinsics_match
-    2.19s  xarray_section.f90
-    2.19s  xdate.f90
-    2.18s  xconstructor.f90
-    2.18s  f2c/tests/test_xf2c_cli.py::test_xf2c_allocatable_rank2_section_expr_minmax_match
-    2.17s  xadvance.f90
-    2.17s  xxwrite.f90
-    2.17s  xpdt_string.f90
-    2.16s  xreshape.f90
-    2.16s  f2c/tests/test_xf2c_cli.py::test_xf2c_print_sum_dim_expr_over_allocatable_rank2_match
-    2.16s  xstring.f90
-    2.16s  xreshape_order.f90
-    2.16s  xalloc.f90
-    2.15s  xdf_alloc.f90
-    2.15s  xdt.f90
-    2.15s  f2c/tests/test_xf2c_cli.py::test_xf2c_xmt_runif_run_both_with_local_mt_support
-    2.15s  f2c/tests/test_xf2c_cli.py::test_xf2c_forall_more_matches
-    2.15s  f2c/tests/test_xf2c_cli.py::test_xf2c_elemental_rounding_intrinsics_on_arrays_match_fortran
-    2.14s  f2c/tests/test_xf2c_cli.py::test_xf2c_backspace_matches
-    2.14s  xdt_array.f90
-    2.14s  xdeclaration_order.f90
-    2.14s  f2c/tests/test_xf2c_cli.py::test_xf2c_allocatable_character_array_split_and_section_copy_match
-    2.14s  f2c/tests/test_xf2c_cli.py::test_xf2c_rewrites_common_to_nocommon_before_transpile
-    2.13s  xif.f90
-    2.13s  xblock_named.f90
-    2.13s  f2c/tests/test_xf2c_cli.py::test_xf2c_reshape_order_argument_matches
-    2.13s  xprimes_upto_p.f90
-    2.13s  xblock.f90
-    2.13s  xstream.f90
-    2.12s  xoperator.f90
-    2.12s  xloop_index.f90
-    2.12s  xforall.f90
-    2.12s  xmean_sd.f90
-    2.12s  f2c/tests/test_xf2c_cli.py::test_xf2c_internal_list_directed_read_from_character_expr_match
-    2.11s  xselect_case.f90
-    2.11s  f2c/tests/test_xf2c_cli.py::test_xf2c_simple_pdt_subset_matches
-    2.11s  f2c/tests/test_xf2c_cli.py::test_xf2c_scalar_sum_of_1d_centered_expression_match
-    2.11s  xinterface.f90
-    2.11s  xmove_alloc.f90
-    2.11s  xtype_bound.f90
-    2.11s  xinquire.f90
-    2.11s  xassoc.f90
-    2.10s  xjf.f90
-    2.10s  xforall_more.f90
-    2.10s  xbroadcast.f90
-    2.10s  f2c/tests/test_xf2c_cli.py::test_xf2c_forall_assignment_matches
-    2.10s  f2c/tests/test_xf2c_cli.py::test_xf2c_assign_sum_dim_expr_to_rank1_allocatable_match
-    2.09s  xsave.f90
-    2.09s  xmodule_param.f90
-    2.09s  f2c/tests/test_xf2c_cli.py::test_xf2c_logical_arrays_masks_and_eqv_match
-    2.09s  xarray_bounds.f90
-    2.09s  xdata_save.f90
-    2.08s  xinternal_sub.f90
-    2.08s  f2c/tests/test_xf2c_cli.py::test_xf2c_stream_unformatted_io_with_rewind_and_pos_matches
-    2.08s  f2c/tests/test_xf2c_cli.py::test_xf2c_column_slice_actual_arg_to_assumed_shape_match
-    2.08s  f2c/tests/test_xf2c_cli.py::test_xprimes_upto_p_inline_deallocate_and_do_while_match
-    2.08s  f2c/tests/test_xf2c_cli.py::test_xf2c_move_alloc_and_allocatable_dummy_extent_match
-    2.08s  xcomplex.f90
-    2.08s  xiostat.f90
-    2.08s  xmodulo.f90
-    2.08s  f2c/tests/test_xf2c_cli.py::test_xf2c_converts_fixed_form_f_to_unique_f90_before_transpile
-    2.08s  xarray_dt.f90
-    2.08s  xalloc_string.f90
-    2.07s  f2c/tests/test_xf2c_cli.py::test_xf2c_type_bound_write_formatted_matches
-    2.07s  xsum.f90
-    2.07s  f2c/tests/test_xf2c_cli.py::test_xf2c_scalar_complex_intrinsics_match
-    2.07s  xarray_arg.f90
-    2.07s  f2c/tests/test_xf2c_cli.py::test_xf2c_print_format_var_and_optional_keyword_match
-    2.07s  xdt_alloc.f90
-    2.07s  xdata_repeat.f90
-    2.07s  xalloc_func.f90
-    2.07s  ximpure_elemental.f90
-    2.07s  xlogical.f90
-    2.06s  f2c/tests/test_xf2c_cli.py::test_read_alloc_char_compiles_and_runs
-    2.06s  f2c/tests/test_xf2c_cli.py::test_xf2c_formatted_header_implied_do_and_row_slice_match
-    2.06s  xprint.f90
-    2.05s  xarray_element.f90
-    2.05s  f2c/tests/test_xf2c_cli.py::test_xf2c_all_in_array_constructor_implied_do_matches
-    2.05s  xwhere.f90
-    2.05s  xxprimes.f90
-    2.05s  f2c/tests/test_xf2c_cli.py::test_xf2c_rank2_ratio_sections_and_row_expr_match
-    2.05s  xread.f90
-    2.05s  f2c/tests/test_xf2c_cli.py::test_xf2c_inline_if_write_matches
-    2.05s  xbackspace.f90
-    2.04s  xmerge.f90
-    2.04s  f2c/tests/test_xf2c_cli.py::test_xf2c_associate_expression_and_section_aliases_match
-    2.04s  xnint.f90
-    2.04s  xsum_dim.f90
-    2.04s  xratio.f90
-    2.04s  xxchar.f90
-    2.04s  xdp.f90
-    2.03s  xprivate.f90
-    2.03s  xendif.f90
-    2.03s  f2c/tests/test_xf2c_cli.py::test_xf2c_allocatable_scalar_string_matches
-    2.03s  xselect_range.f90
-    2.03s  xcommon_nocommon_3.f90
-    2.03s  xsize.f90
-    2.03s  xcommon_nocommon_1.f90
-    2.03s  xexit.f90
-    2.03s  xzero_size.f90
-    2.03s  f2c/tests/test_xf2c_cli.py::test_xf2c_assign_sqrt_sum_centered_spread_dim_expr_match
-    2.02s  f2c/tests/test_xf2c_cli.py::test_xinquire_matches
-    2.02s  f2c/tests/test_xf2c_cli.py::test_xoperator_defined_operator_matches
-    2.02s  f2c/tests/test_xf2c_cli.py::test_xf2c_impure_elemental_subroutine_with_array_actual_matches
-    2.02s  f2c/tests/test_xf2c_cli.py::test_xf2c_bat_limit_restricts_command_line_override_list
-    2.02s  xempty.f90
-    2.02s  f2c/tests/test_xf2c_cli.py::test_xf2c_lbound_ubound_and_nonunit_lower_bounds_match
-    2.02s  f2c/tests/test_xf2c_cli.py::test_xgoto_matches
-    2.01s  xcharlen_expr.f90
-    2.01s  f2c/tests/test_xf2c_cli.py::test_xperiod_sums_run_diff_matches
-    2.01s  f2c/tests/test_xf2c_cli.py::test_xf2c_named_generic_interface_with_module_procedures_matches_fortran
-    2.01s  xtext.f90
-    2.01s  f2c/tests/test_xf2c_cli.py::test_xf2c_char_intrinsic_matches_fortran
-    2.01s  f2c/tests/test_xf2c_cli.py::test_xf2c_allocatable_function_result_with_pack_matches
-    2.01s  f2c/tests/test_xf2c_cli.py::test_xf2c_free_form_flag_allows_free_form_code_in_dot_f
-    2.01s  f2c/tests/test_xf2c_cli.py::test_xf2c_spread_rank1_into_rank2_and_size_loop_match
-    2.01s  xi.f90
-    2.01s  f2c/tests/test_xf2c_cli.py::test_xf2c_scalar_implied_do_array_constructor_matches
-    2.00s  f2c/tests/test_xf2c_cli.py::test_xf2c_allocatable_derived_components_match
-    2.00s  xread_star.f90
-    2.00s  ximplicit.f90
-    2.00s  xstring_concat.f90
-    2.00s  xcycle.f90
-    2.00s  f2c/tests/test_xf2c_cli.py::test_xendif_run_diff_matches
-    2.00s  f2c/tests/test_xf2c_cli.py::test_xf2c_optional_string_expression_argument_matches
-    2.00s  f2c/tests/test_xf2c_cli.py::test_xrepeat_char_vec_simple_run_diff_matches
-    2.00s  xspread.f90
-    2.00s  f2c/tests/test_xf2c_cli.py::test_xf2c_mod_and_modulo_integer_sign_rules_match
-    2.00s  f2c/tests/test_xf2c_cli.py::test_xf2c_fixed_form_flag_allows_fixed_form_code_in_dot_f90
-    2.00s  xinteger_division.f90
-    2.00s  f2c/tests/test_xf2c_cli.py::test_xf2c_run_diff_reports_match
-    2.00s  f2c/tests/test_xf2c_cli.py::test_xf2c_extended_scalar_math_intrinsics_match
-    2.00s  xwrite.f90
-    1.99s  f2c/tests/test_xf2c_cli.py::test_xf2c_character_self_assignment_preserves_value
-    1.99s  f2c/tests/test_xf2c_cli.py::test_xf2c_dynamic_internal_fmt_then_stdout_write_match
-    1.99s  f2c/tests/test_xf2c_cli.py::test_xrepeat_char_vec_run_diff_matches
-    1.99s  xdataframe.f90
-    1.99s  f2c/tests/test_xf2c_cli.py::test_defined_operator_notin_matches
-    1.99s  f2c/tests/test_xf2c_cli.py::test_xf2c_character_len_expression_matches
-    1.99s  xhello.f90
-    1.99s  f2c/tests/test_xf2c_program_batch.py::test_program_batch_reads_manifest_and_targets_last_source
-    1.98s  f2c/tests/test_xf2c_cli.py::test_goto_and_go_to_are_both_accepted
+   46.41s  xutil_all.f90
+    8.75s  f2c/tests/test_xf2c_cli.py::test_xdata_examples_match
+    7.67s  xrunif.f90
+    7.29s  xmax_prime.f90
+    4.03s  xuncmin.f90
+    4.03s  xuncmin_fix.f90
+    3.78s  f2c/tests/test_xf2c_cli.py::test_xuncmin_fix_matches
+    3.23s  xrational_approx_rng.f90
+    3.19s  f2c/tests/test_xf2c_cli.py::test_xuncmin_compiles
+    3.13s  f2c/tests/test_xf2c_cli.py::test_xrational_approx_rng_matches
+    2.88s  xreturns_means.f90
+    2.84s  xrational_approx.f90
+    2.75s  xrational_approx_rng_poly.f90
+    2.70s  xreturns.f90
+    2.63s  xblas_part_with_test_verbose_switch.f90
+    2.62s  xrational_approx_rng_jac.f90
+    2.60s  f2c/tests/test_xf2c_cli.py::test_generated_c_banner_default_and_opt_out
+    2.59s  f2c/tests/test_xf2c_cli.py::test_xrational_approx_rng_poly_matches
+    2.59s  xreturns_stats.f90
+    2.59s  xblas_part.f90
+    2.57s  f2c/tests/test_xf2c_cli.py::test_xf2c_allocatable_assignment_from_rank2_section_expression_matches
+    2.56s  xloc.f90
+    2.54s  f2c/tests/test_xf2c_cli.py::test_xf2c_pretty_normalizes_run_both_output_display
+    2.53s  xcompute_returns.f90
+    2.52s  f2c/tests/test_xf2c_cli.py::test_xblas_part_matches
+    2.52s  f2c/tests/test_xf2c_cli.py::test_xf2c_xrunif_run_both_with_local_mt_support
+    2.48s  xreturns_updated.f90
+    2.46s  f2c/tests/test_xf2c_cli.py::test_xrational_approx_rng_jac_matches
+    2.38s  xread_prices.f90
+    2.37s  f2c/tests/test_xf2c_cli.py::test_xf2c_loc_intrinsics_match
+    2.27s  xrandom.f90
+    2.27s  f2c/tests/test_xf2c_cli.py::test_xf2c_runif_section_assignment_and_minval_sections_match
+    2.26s  xsection.f90
+    2.25s  xarray_1d.f90
+    2.24s  f2c/tests/test_xf2c_cli.py::test_xf2c_array_constructor_mixes_scalars_and_array_valued_items_match
+    2.21s  xmt_runif.f90
+    2.19s  read_alloc_char.f90
+    2.18s  xmt.f90
+    2.14s  xpdt_matrix.f90
+    2.14s  xnumeric.f90
+    2.11s  f2c/tests/test_xf2c_cli.py::test_xf2c_inline_if_write_matches
+    2.10s  f2c/tests/test_xf2c_cli.py::test_xf2c_mt19937_type_bound_generic_and_bit_intrinsics_match
+    2.09s  xreshape_order.f90
+    2.09s  xstats.f90
+    2.08s  xgoto.f90
+    2.08s  xdate_class.f90
+    2.08s  xstring.f90
+    2.08s  f2c/tests/test_xf2c_cli.py::test_xrational_approx_transformed_c_runs
+    2.07s  xdata_save.f90
+    2.07s  xpdt_string.f90
+    2.06s  f2c/tests/test_xf2c_cli.py::test_xf2c_numeric_inquiry_intrinsics_match
+    2.06s  xsum_dim.f90
+    2.06s  xdt_array.f90
+    2.05s  f2c/tests/test_xf2c_cli.py::test_xf2c_operator_overloading_for_derived_type_matches
+    2.05s  xprimes_upto_p.f90
+    2.04s  xdf_alloc.f90
+    2.04s  xcommon_nocommon_3.f90
+    2.04s  xmean_sd.f90
+    2.04s  xdate.f90
+    2.04s  f2c/tests/test_xf2c_cli.py::test_xf2c_move_alloc_and_allocatable_dummy_extent_match
+    2.03s  xforall_more.f90
+    2.03s  xstream.f90
+    2.03s  f2c/tests/test_xf2c_cli.py::test_xf2c_type_bound_write_formatted_matches
+    2.02s  xzero_size.f90
+    2.02s  xdt.f90
+    2.02s  f2c/tests/test_xf2c_cli.py::test_xf2c_simple_pdt_subset_matches
+    2.02s  xif.f90
+    2.01s  xpdt.f90
+    2.01s  xdeclaration_order.f90
+    2.01s  xprint.f90
+    2.01s  xlogical.f90
+    2.00s  f2c/tests/test_xf2c_cli.py::test_xf2c_allocatable_scalar_string_matches
+    2.00s  xcommon_nocommon_1.f90
+    2.00s  f2c/tests/test_xf2c_cli.py::test_xf2c_size_of_array_sections_matches
+    2.00s  xfunc.f90
+    2.00s  f2c/tests/test_xf2c_cli.py::test_xf2c_xmt_runif_run_both_with_local_mt_support
+    2.00s  xread.f90
+    2.00s  xadjustl.f90
+    1.99s  xarray_bounds.f90
+    1.99s  f2c/tests/test_xf2c_cli.py::test_xprimes_upto_p_inline_deallocate_and_do_while_match
+    1.99s  xarray_arg.f90
+    1.99s  f2c/tests/test_xf2c_cli.py::test_xf2c_internal_list_directed_read_from_character_expr_match
+    1.99s  xsave.f90
+    1.99s  xcomplex.f90
+    1.99s  xcommon_nocommon_2.f90
+    1.99s  f2c/tests/test_xf2c_cli.py::test_xf2c_repeat_long_string_is_not_truncated
+    1.99s  xarray_element.f90
+    1.98s  f2c/tests/test_xf2c_cli.py::test_xf2c_reshape_order_argument_matches
     1.98s  xcommon.f90
-    1.98s  xcommon_nocommon.f90
-    1.98s  f2c/tests/test_xf2c_cli.py::test_ximplicit_typing_run_diff_matches
-    1.98s  xproduct_dim.f90
-    1.97s  f2c/tests/test_xf2c_cli.py::test_xif_matches
-    1.97s  f2c/tests/test_xf2c_cli.py::test_xcheck_equal_strings_matches_pretty_run_diff
-    1.97s  f2c/tests/test_xf2c_cli.py::test_xutil_all_min_run_diff_matches
-    1.97s  xprint_star.f90
-    1.97s  xmaxloc.f90
-    1.97s  xdata_scalar.f90
-    1.97s  f2c/tests/test_xf2c_cli.py::test_xmaxloc_matches
-    1.97s  f2c/tests/test_xf2c_cli.py::test_xcommand_name_run_diff_matches_after_exe_name_normalization
-    1.96s  xcommon_nocommon_4.f90
-    1.96s  xvec_sub.f90
-    1.96s  f2c/tests/test_xf2c_cli.py::test_xf2c_character_select_case_matches_fortran
-    1.95s  f2c/tests/test_xf2c_cli.py::test_xarray_arg_matches
-    1.95s  xcommon_nocommon_2.f90
-    1.95s  xcharlen_arith.f90
-    1.95s  xfoo.f90
-    1.95s  f2c/tests/test_xf2c_cli.py::test_xstar_run_diff_matches
-    1.94s  xnodec.f90
-    1.94s  f2c/tests/test_xf2c_cli.py::test_xf2c_size_of_array_sections_matches
-    1.94s  xxprint.f90
-    1.94s  f2c/tests/test_xf2c_cli.py::test_xf2c_type_bound_procedures_match
-    1.94s  f2c/tests/test_xf2c_cli.py::test_xcommand_line_run_diff_matches_with_length_and_status
-    1.93s  f2c/tests/test_xf2c_cli.py::test_xf2c_repeat_long_string_is_not_truncated
-    1.93s  xdata_array.f90
-    1.93s  xarray_repeat_edit.f90
-    1.92s  xconcat.f90
-    1.92s  f2c/tests/test_xf2c_cli.py::test_formatted_prefix_plus_1d_array_matches
-    1.91s  f2c/tests/test_xf2c_cli.py::test_xread_star_matches
-    1.91s  xwrite_rename.f90
-    1.91s  f2c/tests/test_xf2c_cli.py::test_xf2c_bare_print_star_matches_blank_line_output
-    1.91s  f2c/tests/test_xf2c_cli.py::test_scalar_sum_of_generic_array_result_with_optional_arg_matches
-    1.91s  f2c/tests/test_xf2c_cli.py::test_xchar_plus_int_run_diff_matches
-    1.89s  f2c/tests/test_xf2c_cli.py::test_uppercase_i_variable_prints_correctly
-    1.87s  f2c/tests/test_xf2c_program_batch.py::test_program_batch_combines_manifest_sources_for_xf2c
-    1.86s  f2c/tests/test_xf2c_cli.py::test_xdeclaration_order_run_diff_matches
-    1.86s  f2c/tests/test_xf2c_cli.py::test_dimension_colon_attr_declaration_parses_and_runs
-    1.85s  f2c/tests/test_xf2c_cli.py::test_xopt_char_matches_pretty_run_diff
-    1.85s  f2c/tests/test_xf2c_cli.py::test_xbind_run_diff_matches
-    1.82s  f2c/tests/test_xf2c_cli.py::test_xf2c_pointer_aliasing_and_pointer_array_sections_match
-    1.82s  f2c/tests/test_xf2c_cli.py::test_xf2c_annotate_does_not_reemit_shared_csv_runtime_helpers
-    1.79s  xpointer.f90
-    1.63s  f2c/tests/test_xf2c_cli.py::test_xf2c_pdt_string_subset_runs_transformed_c
-    1.63s  f2c/tests/test_xf2c_cli.py::test_xf2c_pdt_matrix_subset_runs_transformed_c
-    1.61s  f2c/tests/test_xf2c_cli.py::test_xsystem_clock_runs_with_transformed_c
-    1.53s  f2c/tests/test_xf2c_cli.py::test_xsystem_clock_int64_runs_with_transformed_c
-    1.52s  f2c/tests/test_xf2c_cli.py::test_xcpu_time_runs_with_transformed_c
-    1.47s  f2c/tests/test_xf2c_cli.py::test_inline_if_continued_formatted_write_matches
-    1.46s  f2c/tests/test_xf2c_cli.py::test_xf2c_multiple_allocate_objects_compile
-    1.45s  f2c/tests/test_xf2c_cli.py::test_external_unit_read_count_and_words_matches
-    1.45s  f2c/tests/test_xf2c_cli.py::test_xdate_and_time_runs_with_transformed_c
-    1.43s  f2c/tests/test_xf2c_cli.py::test_xf2c_single_file_embeds_runtime_helpers
-    1.42s  f2c/tests/test_xf2c_cli.py::test_xf2c_local_arrays_resolve_assumed_shape_extents_and_allocatables
-    1.40s  f2c/tests/test_xf2c_cli.py::test_xcompiler_info_runs_with_transformed_c
-    1.40s  f2c/tests/test_xf2c_cli.py::test_xcompiler_info_clang_reports_via_clang_when_available
-    1.40s  f2c/tests/test_xf2c_cli.py::test_xf2c_error_stop_string_expression_compiles
-    1.40s  f2c/tests/test_xf2c_cli.py::test_xgetcwd_runs_with_transformed_c
-    1.39s  f2c/tests/test_xf2c_cli.py::test_xf2c_inline_if_formatted_print_compiles
-    1.39s  f2c/tests/test_xf2c_cli.py::test_xf2c_get_command_argument_literal_index_omits_redundant_nonnegative_check
-    1.38s  f2c/tests/test_xf2c_cli.py::test_optional_placeholder_is_fully_unmasked_in_nested_optional_call_case
-    1.38s  f2c/tests/test_xf2c_cli.py::test_xf2c_inline_if_error_stop_literal_compiles
-    1.37s  f2c/tests/test_xf2c_cli.py::test_xf2c_error_stop_literal_compiles
-    1.36s  f2c/tests/test_xf2c_cli.py::test_pause_statement_compiles_by_default
-    1.31s  f2c/tests/test_xf2c_cli.py::test_xf2c_driver_direct_invocation_expands_parent_glob
-    1.28s  f2c/tests/test_xf2c_cli.py::test_xf2c_get_command_argument_with_length_and_status_uses_full_helper
-    1.27s  f2c/tests/test_xf2c_cli.py::test_xpause_compiles_with_transformed_c
-    0.91s  mt19937_runif.f90
-    0.90s  mt19937-64.f90
-    0.80s  f2c/tests/test_xf2c_program_batch.py::test_program_batch_shows_failure_output_by_default_and_can_hide_it
-    0.73s  f2c/tests/test_xf2c_cli.py::test_local_module_definitions_do_not_pull_duplicate_provider_programs
-    0.69s  f2c/tests/test_mt19937_runif.py::test_mt19937_runif_wrapper_reseeds_reproducibly
-    0.66s  mean_sd.f90
-    0.50s  f2c/tests/test_xf2c_cli.py::test_xf2c_mt19937_runif_module_compiles_with_shared_runtime
-    0.48s  f2c/tests/test_xf2c_cli.py::test_xf2c_postprocessed_output_drops_unused_dp_constant
-    0.48s  f2c/tests/test_xf2c_cli.py::test_xf2c_postprocessed_output_rewrites_simple_while_loops_zero_based
-    0.47s  f2c/tests/test_xf2c_cli.py::test_xf2c_postprocessed_output_uses_shared_csv_runtime_helpers
-    0.45s  f2c/tests/test_xf2c_cli.py::test_xf2c_postprocessed_output_uses_readable_generated_names
-    0.42s  f2c/tests/test_xf2c_cli.py::test_optional_logical_actual_passes_nullable_pointer_to_optional_callee
+    1.98s  xbroadcast.f90
+    1.98s  xalloc.f90
+    1.98s  xalloc_2d.f90
+    1.98s  xinterface.f90
+    1.98s  xcycle.f90
+    1.98s  ximpure_elemental.f90
+    1.97s  xarray_repeat_edit.f90
+    1.97s  xdata_matrix.f90
+    1.97s  f2c/tests/test_xf2c_cli.py::test_xf2c_stream_unformatted_io_with_rewind_and_pos_matches
+    1.97s  xbackspace.f90
+    1.97s  f2c/tests/test_xf2c_cli.py::test_xf2c_type_bound_procedures_match
+    1.97s  f2c/tests/test_xf2c_cli.py::test_xf2c_forall_more_matches
+    1.97s  xiostat.f90
+    1.97s  xread_star.f90
+    1.97s  f2c/tests/test_xf2c_cli.py::test_xf2c_extended_scalar_math_intrinsics_match
+    1.97s  xalloc_func.f90
+    1.97s  xi.f90
+    1.96s  xoperator.f90
+    1.96s  f2c/tests/test_xf2c_cli.py::test_xf2c_rank2_ratio_sections_and_row_expr_match
+    1.96s  xmodule_param.f90
+    1.96s  xread_words.f90
+    1.96s  f2c/tests/test_xf2c_cli.py::test_xf2c_character_len_expression_matches
+    1.96s  xalloc_string.f90
+    1.96s  xmodulo.f90
+    1.96s  xblock_named.f90
+    1.96s  f2c/tests/test_xf2c_cli.py::test_xf2c_impure_elemental_subroutine_with_array_actual_matches
+    1.96s  f2c/tests/test_xf2c_cli.py::test_xf2c_allocatable_rank2_section_expr_minmax_match
+    1.96s  xmerge.f90
+    1.95s  xadvance.f90
+    1.95s  xnodec.f90
+    1.95s  xconcat.f90
+    1.95s  xinteger_division.f90
+    1.95s  f2c/tests/test_xf2c_cli.py::test_xcheck_equal_strings_matches_pretty_run_diff
+    1.95s  xdata_array.f90
+    1.95s  xempty.f90
+    1.95s  xratio.f90
+    1.95s  xconstructor.f90
+    1.95s  xdata_repeat.f90
+    1.94s  f2c/tests/test_xf2c_cli.py::test_xf2c_allocatable_character_array_split_and_section_copy_match
+    1.94s  f2c/tests/test_xf2c_cli.py::test_xmaxloc_matches
+    1.94s  xproduct_dim.f90
+    1.94s  xendif.f90
+    1.94s  f2c/tests/test_xf2c_cli.py::test_xf2c_fixed_form_flag_allows_fixed_form_code_in_dot_f90
+    1.94s  xdp.f90
+    1.94s  xreshape.f90
+    1.94s  xtext.f90
+    1.93s  xprint_star.f90
+    1.93s  f2c/tests/test_xf2c_cli.py::test_xf2c_scalar_implied_do_array_constructor_matches
+    1.93s  xblock.f90
+    1.93s  f2c/tests/test_xf2c_cli.py::test_xf2c_converts_fixed_form_f_to_unique_f90_before_transpile
+    1.93s  xselect_case.f90
+    1.93s  xarray_section.f90
+    1.93s  xinquire.f90
+    1.93s  f2c/tests/test_xf2c_cli.py::test_xf2c_allocatable_function_result_with_pack_matches
+    1.92s  xmove_alloc.f90
+    1.92s  xforall.f90
+    1.92s  f2c/tests/test_xf2c_cli.py::test_xf2c_scalar_sum_of_1d_centered_expression_match
+    1.92s  xdt_alloc.f90
+    1.92s  f2c/tests/test_xf2c_cli.py::test_xf2c_rewrites_common_to_nocommon_before_transpile
+    1.91s  xloop_index.f90
+    1.91s  xcommon_nocommon_4.f90
+    1.91s  xcharlen_arith.f90
+    1.91s  xall.f90
+    1.91s  f2c/tests/test_xf2c_cli.py::test_defined_operator_notin_matches
+    1.91s  xjf.f90
+    1.91s  f2c/tests/test_xf2c_cli.py::test_xf2c_assign_sum_dim_expr_to_rank1_allocatable_match
+    1.91s  f2c/tests/test_xf2c_cli.py::test_xf2c_column_slice_actual_arg_to_assumed_shape_match
+    1.91s  xstring_concat.f90
+    1.91s  f2c/tests/test_xf2c_cli.py::test_xf2c_formatted_header_implied_do_and_row_slice_match
+    1.91s  f2c/tests/test_xf2c_cli.py::test_xf2c_mod_and_modulo_integer_sign_rules_match
+    1.90s  xsum.f90
+    1.90s  xassoc.f90
+    1.90s  f2c/tests/test_xf2c_cli.py::test_xf2c_elemental_rounding_intrinsics_on_arrays_match_fortran
+    1.90s  xtype_bound.f90
+    1.90s  xdata_scalar.f90
+    1.90s  f2c/tests/test_xf2c_cli.py::test_xf2c_dynamic_internal_fmt_then_stdout_write_match
+    1.89s  f2c/tests/test_xf2c_cli.py::test_xf2c_free_form_flag_allows_free_form_code_in_dot_f
+    1.89s  f2c/tests/test_xf2c_cli.py::test_xf2c_logical_arrays_masks_and_eqv_match
+    1.89s  f2c/tests/test_xf2c_cli.py::test_xf2c_allocatable_derived_components_match
+    1.89s  f2c/tests/test_xf2c_cli.py::test_xf2c_character_self_assignment_preserves_value
+    1.89s  f2c/tests/test_xf2c_cli.py::test_xread_star_matches
+    1.89s  xarray_dt.f90
+    1.89s  f2c/tests/test_xf2c_cli.py::test_xf2c_named_generic_interface_with_module_procedures_matches_fortran
+    1.89s  f2c/tests/test_xf2c_cli.py::test_xf2c_reshape_fixed_arrays_and_section_views_match
+    1.89s  ximplicit.f90
+    1.89s  f2c/tests/test_xf2c_cli.py::test_xf2c_bat_limit_restricts_command_line_override_list
+    1.89s  xsize.f90
+    1.88s  xprivate.f90
+    1.88s  xexit.f90
+    1.88s  f2c/tests/test_xf2c_cli.py::test_xutil_all_min_run_diff_matches
+    1.88s  f2c/tests/test_xf2c_cli.py::test_xf2c_character_select_case_matches_fortran
+    1.88s  f2c/tests/test_xf2c_cli.py::test_xf2c_lbound_ubound_and_nonunit_lower_bounds_match
+    1.88s  f2c/tests/test_xf2c_cli.py::test_xf2c_scalar_complex_intrinsics_match
+    1.88s  xxprimes.f90
+    1.88s  f2c/tests/test_xf2c_cli.py::test_xf2c_forall_assignment_matches
+    1.88s  xvec_sub.f90
+    1.87s  f2c/tests/test_xf2c_cli.py::test_xf2c_backspace_matches
+    1.87s  xnint.f90
+    1.87s  xhello.f90
+    1.87s  xcharlen_expr.f90
+    1.87s  f2c/tests/test_xf2c_cli.py::test_xoperator_defined_operator_matches
+    1.87s  xdataframe.f90
+    1.87s  xfoo.f90
+    1.87s  xmaxloc.f90
+    1.87s  xinternal_sub.f90
+    1.87s  f2c/tests/test_xf2c_cli.py::test_xf2c_print_sum_dim_expr_over_allocatable_rank2_match
+    1.87s  f2c/tests/test_xf2c_cli.py::test_xrepeat_char_vec_simple_run_diff_matches
+    1.86s  f2c/tests/test_xf2c_cli.py::test_xgoto_matches
+    1.86s  f2c/tests/test_xf2c_cli.py::test_xf2c_print_format_var_and_optional_keyword_match
+    1.86s  f2c/tests/test_xf2c_cli.py::test_xf2c_associate_expression_and_section_aliases_match
+    1.86s  xcommon_nocommon.f90
+    1.85s  xwhere.f90
+    1.85s  f2c/tests/test_xf2c_cli.py::test_xf2c_char_intrinsic_matches_fortran
+    1.85s  f2c/tests/test_xf2c_cli.py::test_formatted_prefix_plus_1d_array_matches
+    1.85s  xxprint.f90
+    1.84s  f2c/tests/test_xf2c_cli.py::test_xperiod_sums_run_diff_matches
+    1.84s  xselect_range.f90
+    1.84s  f2c/tests/test_xf2c_cli.py::test_read_alloc_char_compiles_and_runs
+    1.83s  f2c/tests/test_xf2c_cli.py::test_xf2c_optional_string_expression_argument_matches
+    1.83s  xwrite_rename.f90
+    1.83s  f2c/tests/test_xf2c_cli.py::test_xf2c_assign_sqrt_sum_centered_spread_dim_expr_match
+    1.83s  f2c/tests/test_xf2c_cli.py::test_xarray_arg_matches
+    1.83s  f2c/tests/test_xf2c_cli.py::test_xrepeat_char_vec_run_diff_matches
+    1.83s  f2c/tests/test_xf2c_cli.py::test_xf2c_run_diff_reports_match
+    1.82s  xspread.f90
+    1.82s  xwrite.f90
+    1.81s  f2c/tests/test_xf2c_cli.py::test_xinquire_matches
+    1.81s  f2c/tests/test_xf2c_cli.py::test_xdeclaration_order_run_diff_matches
+    1.81s  f2c/tests/test_xf2c_cli.py::test_xopt_char_matches_pretty_run_diff
+    1.81s  f2c/tests/test_xf2c_cli.py::test_ximplicit_typing_run_diff_matches
+    1.81s  f2c/tests/test_xf2c_program_batch.py::test_program_batch_reads_manifest_and_targets_last_source
+    1.80s  f2c/tests/test_xf2c_cli.py::test_xstar_run_diff_matches
+    1.80s  f2c/tests/test_xf2c_cli.py::test_xf2c_all_in_array_constructor_implied_do_matches
+    1.80s  f2c/tests/test_xf2c_cli.py::test_goto_and_go_to_are_both_accepted
+    1.80s  f2c/tests/test_xf2c_cli.py::test_xchar_plus_int_run_diff_matches
+    1.79s  f2c/tests/test_xf2c_cli.py::test_scalar_sum_of_generic_array_result_with_optional_arg_matches
+    1.78s  f2c/tests/test_xf2c_cli.py::test_xf2c_spread_rank1_into_rank2_and_size_loop_match
+    1.78s  f2c/tests/test_xf2c_cli.py::test_xcommand_name_run_diff_matches_after_exe_name_normalization
+    1.77s  f2c/tests/test_xf2c_cli.py::test_uppercase_i_variable_prints_correctly
+    1.77s  xxchar.f90
+    1.77s  f2c/tests/test_xf2c_cli.py::test_dimension_colon_attr_declaration_parses_and_runs
+    1.76s  f2c/tests/test_xf2c_cli.py::test_xcommand_line_run_diff_matches_with_length_and_status
+    1.76s  xxwrite.f90
+    1.76s  f2c/tests/test_xf2c_program_batch.py::test_program_batch_combines_manifest_sources_for_xf2c
+    1.76s  f2c/tests/test_xf2c_cli.py::test_xf2c_bare_print_star_matches_blank_line_output
+    1.75s  f2c/tests/test_xf2c_cli.py::test_xif_matches
+    1.74s  f2c/tests/test_xf2c_cli.py::test_xendif_run_diff_matches
+    1.73s  f2c/tests/test_xf2c_cli.py::test_xbind_run_diff_matches
+    1.71s  xpointer.f90
+    1.69s  f2c/tests/test_xf2c_cli.py::test_xf2c_annotate_does_not_reemit_shared_csv_runtime_helpers
+    1.60s  f2c/tests/test_xf2c_cli.py::test_xf2c_pointer_aliasing_and_pointer_array_sections_match
+    1.52s  f2c/tests/test_xf2c_cli.py::test_xf2c_pdt_matrix_subset_runs_transformed_c
+    1.51s  f2c/tests/test_xf2c_cli.py::test_xsystem_clock_runs_with_transformed_c
+    1.48s  f2c/tests/test_xf2c_cli.py::test_xf2c_pdt_string_subset_runs_transformed_c
+    1.47s  f2c/tests/test_xf2c_cli.py::test_xcpu_time_runs_with_transformed_c
+    1.44s  f2c/tests/test_xf2c_cli.py::test_xsystem_clock_int64_runs_with_transformed_c
+    1.37s  f2c/tests/test_xf2c_cli.py::test_xf2c_single_file_embeds_runtime_helpers
+    1.34s  f2c/tests/test_xf2c_cli.py::test_xf2c_inline_if_formatted_print_compiles
+    1.33s  f2c/tests/test_xf2c_cli.py::test_xcompiler_info_clang_reports_via_clang_when_available
+    1.33s  f2c/tests/test_xf2c_cli.py::test_xcompiler_info_runs_with_transformed_c
+    1.33s  f2c/tests/test_xf2c_cli.py::test_optional_placeholder_is_fully_unmasked_in_nested_optional_call_case
+    1.33s  f2c/tests/test_xf2c_cli.py::test_xgetcwd_runs_with_transformed_c
+    1.32s  f2c/tests/test_xf2c_cli.py::test_xf2c_get_command_argument_literal_index_omits_redundant_nonnegative_check
+    1.31s  f2c/tests/test_xf2c_cli.py::test_inline_if_continued_formatted_write_matches
+    1.30s  f2c/tests/test_xf2c_cli.py::test_external_unit_read_count_and_words_matches
+    1.29s  f2c/tests/test_xf2c_cli.py::test_xdate_and_time_runs_with_transformed_c
+    1.29s  f2c/tests/test_xf2c_cli.py::test_xf2c_inline_if_error_stop_literal_compiles
+    1.27s  f2c/tests/test_xf2c_cli.py::test_xf2c_local_arrays_resolve_assumed_shape_extents_and_allocatables
+    1.27s  f2c/tests/test_xf2c_cli.py::test_xf2c_error_stop_string_expression_compiles
+    1.26s  f2c/tests/test_xf2c_cli.py::test_xf2c_multiple_allocate_objects_compile
+    1.25s  f2c/tests/test_xf2c_cli.py::test_xf2c_get_command_argument_with_length_and_status_uses_full_helper
+    1.22s  f2c/tests/test_xf2c_cli.py::test_xf2c_error_stop_literal_compiles
+    1.19s  f2c/tests/test_xf2c_cli.py::test_pause_statement_compiles_by_default
+    1.18s  f2c/tests/test_xf2c_cli.py::test_xf2c_driver_direct_invocation_expands_parent_glob
+    1.17s  f2c/tests/test_xf2c_cli.py::test_xpause_compiles_with_transformed_c
+    1.17s  f2c/tests/test_mt19937_runif.py::test_mt19937_runif_wrapper_reseeds_reproducibly
+    0.93s  mean_sd.f90
+    0.85s  mt19937-64.f90
+    0.76s  mt19937_runif.f90
+    0.73s  f2c/tests/test_xf2c_program_batch.py::test_program_batch_shows_failure_output_by_default_and_can_hide_it
+    0.47s  f2c/tests/test_xf2c_cli.py::test_xf2c_postprocessed_output_rewrites_simple_while_loops_zero_based
+    0.46s  f2c/tests/test_xf2c_cli.py::test_xf2c_postprocessed_output_uses_shared_csv_runtime_helpers
+    0.44s  f2c/tests/test_xf2c_cli.py::test_xf2c_postprocessed_output_drops_unused_dp_constant
+    0.44s  f2c/tests/test_xf2c_cli.py::test_xf2c_postprocessed_output_uses_readable_generated_names
+    0.44s  f2c/tests/test_xf2c_cli.py::test_xf2c_mt19937_runif_module_compiles_with_shared_runtime
     0.37s  xpdt_matrix_kind.f90
-    0.37s  f2c/tests/test_xf2c_cli.py::test_interface_block_inside_procedure_does_not_break_unit_or_implicit_none
-    0.35s  f2c/tests/test_xf2c_cli.py::test_single_assumed_shape_extent_does_not_collide_with_existing_n_arg
-    0.35s  f2c/tests/test_xf2c_cli.py::test_max_errors_zero_shows_full_compiler_output
-    0.34s  f2c/tests/test_xf2c_cli.py::test_xf2c_uses_shared_runtime_for_1d_random_fill
-    0.33s  f2c/tests/test_xf2c_cli.py::test_xf2c_uses_shared_runtime_for_common_1d_intrinsics
-    0.33s  f2c/tests/test_xf2c_cli.py::test_xf2c_default_output_is_postprocessed
-    0.33s  f2c/tests/test_xf2c_cli.py::test_xf2c_select_case_range_and_scalar_random_number_lower
-    0.32s  f2c/tests/test_xf2c_batch.py::test_xf2c_batch_expands_windows_style_glob_patterns
-    0.32s  f2c/tests/test_xf2c_cli.py::test_xf2c_raw_preserves_unsimplified_generated_c
-    0.31s  f2c/tests/test_xf2c_cli.py::test_max_errors_limits_compiler_output
+    0.36s  f2c/tests/test_xf2c_cli.py::test_single_assumed_shape_extent_does_not_collide_with_existing_n_arg
+    0.36s  f2c/tests/test_xf2c_cli.py::test_optional_logical_actual_passes_nullable_pointer_to_optional_callee
+    0.35s  f2c/tests/test_xf2c_cli.py::test_interface_block_inside_procedure_does_not_break_unit_or_implicit_none
+    0.35s  f2c/tests/test_xf2c_cli.py::test_local_module_definitions_do_not_pull_duplicate_provider_programs
+    0.33s  f2c/tests/test_xf2c_cli.py::test_max_errors_limits_compiler_output
+    0.31s  f2c/tests/test_xf2c_cli.py::test_xf2c_uses_shared_runtime_for_1d_random_fill
+    0.30s  f2c/tests/test_xf2c_cli.py::test_xf2c_raw_preserves_unsimplified_generated_c
+    0.30s  f2c/tests/test_xf2c_cli.py::test_xf2c_select_case_range_and_scalar_random_number_lower
+    0.30s  f2c/tests/test_xf2c_cli.py::test_xf2c_default_output_is_postprocessed
+    0.30s  f2c/tests/test_xf2c_cli.py::test_max_errors_zero_shows_full_compiler_output
     0.30s  f2c/tests/test_xf2c_cli.py::test_xf2c_uses_shared_runtime_for_common_helpers
+    0.30s  f2c/tests/test_xf2c_cli.py::test_xf2c_uses_shared_runtime_for_common_1d_intrinsics
     0.29s  f2c/tests/test_xf2c_cli.py::test_xf2c_library_header_keeps_inline_procedure_comment
-    0.28s  f2c/tests/test_xf2c_cli.py::test_xpause_rejected_in_f2023_mode
-    0.25s  f2c/tests/test_xf2c_example_md.py::test_xf2c_example_md_writes_markdown
-    0.21s  f2c/tests/test_xf2c_batch.py::test_xf2c_batch_uses_manifest_and_limit
-    0.21s  f2c/tests/test_xf2c_batch.py::test_xf2c_batch_positional_files_override_manifest
-    0.20s  f2c/tests/test_xf2c_batch.py::test_xf2c_batch_quiet_runs_preserves_failure_output
-    0.20s  f2c/tests/test_xf2c_batch.py::test_xf2c_batch_quiet_runs_hides_successful_program_stdout
-    0.18s  f2c/tests/test_xf2c_cli.py::test_xstar_rejected_in_f2023_mode
-    0.18s  f2c/tests/test_xc_post.py::test_xc_post_cli_rewrites_in_place
+    0.24s  f2c/tests/test_xf2c_cli.py::test_xpause_rejected_in_f2023_mode
+    0.24s  f2c/tests/test_xf2c_batch.py::test_xf2c_batch_expands_windows_style_glob_patterns
+    0.24s  f2c/tests/test_xf2c_example_md.py::test_xf2c_example_md_writes_markdown
+    0.20s  f2c/tests/test_xf2c_batch.py::test_xf2c_batch_uses_manifest_and_limit
+    0.17s  f2c/tests/test_xf2c_batch.py::test_xf2c_batch_quiet_runs_hides_successful_program_stdout
+    0.17s  f2c/tests/test_xf2c_batch.py::test_xf2c_batch_positional_files_override_manifest
+    0.17s  f2c/tests/test_xf2c_batch.py::test_xf2c_batch_quiet_runs_preserves_failure_output
     0.17s  f2c/tests/test_xf2c_cli.py::test_xgetcwd_rejected_in_f2023_mode
-    0.02s  f2c/tests/test_xc_post.py::test_postprocess_c_text_simplifies_generated_array_fill
-    0.01s  f2c/tests/test_xc_post.py::test_postprocess_c_text_merges_simple_declaration_blocks
-    0.01s  f2c/tests/test_xf2c_cli.py::test_xf2c_bat_manifest_files_exist
-    0.01s  f2c/tests/test_xc_post.py::test_postprocess_c_text_introduces_local_enums_for_reused_buffer_lengths
-    0.01s  f2c/tests/test_xc_post.py::test_postprocess_c_text_rewrites_simple_one_based_loops_to_zero_based
-    0.01s  f2c/tests/test_xc_post.py::test_postprocess_c_text_renames_common_helper_identifiers
-    0.01s  f2c/tests/test_xc_post.py::test_postprocess_c_text_removes_only_unreferenced_loop_labels
-    0.01s  f2c/tests/test_xc_post.py::test_postprocess_c_text_renames_generated_extent_and_temp_identifiers
-    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_strips_atomic_scalar_parens_but_keeps_casts
+    0.16s  f2c/tests/test_xf2c_cli.py::test_xstar_rejected_in_f2023_mode
+    0.13s  f2c/tests/test_xc_post.py::test_xc_post_cli_rewrites_in_place
+    0.09s  f2c/tests/test_xf2c_cli.py::test_xf2c_bat_no_args_uses_filelist
+    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_introduces_local_enums_for_reused_buffer_lengths
+    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_simplifies_generated_array_fill
+    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_merges_simple_declaration_blocks
+    0.00s  f2c/tests/test_xf2c_cli.py::test_xf2c_bat_manifest_files_exist
+    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_rewrites_simple_one_based_loops_to_zero_based
     0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_rewrites_simple_one_based_while_loops_to_zero_based
-    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_simplifies_literal_controlled_while_condition
-    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_uses_i_prefix_for_integer_helper_collisions
-    0.00s  f2c/tests/test_xc_post.py::test_simplify_expr_text_folds_integer_index_arithmetic
-    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_removes_inline_csv_runtime_helpers
-    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_simplifies_wrapped_literal_ternary_expression
-    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_preserves_c_style_casts
-    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_preserves_function_call_arguments_in_conditions
-    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_simplifies_literal_controlled_for_condition
+    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_renames_generated_extent_and_temp_identifiers
     0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_simplifies_parenthesized_integer_arithmetic
-    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_removes_unused_const_int_declaration
-    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_preserves_predecrement_indexing
-    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_folds_integer_arithmetic_inside_conditions
-    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_preserves_block_if_else_when_condition_is_literal
-    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_removes_always_true_single_line_if
-    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_merges_immediate_simple_initializer
+    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_strips_atomic_scalar_parens_but_keeps_casts
+    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_renames_common_helper_identifiers
+    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_removes_inline_csv_runtime_helpers
+    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_removes_only_unreferenced_loop_labels
+    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_uses_i_prefix_for_integer_helper_collisions
     0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_removes_consecutive_minus_signs
+    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_simplifies_literal_controlled_while_condition
+    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_simplifies_literal_controlled_for_condition
+    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_simplifies_wrapped_literal_ternary_expression
+    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_merges_immediate_simple_initializer
+    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_folds_integer_arithmetic_inside_conditions
+    0.00s  f2c/tests/test_xc_post.py::test_simplify_expr_text_folds_integer_index_arithmetic
+    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_preserves_block_if_else_when_condition_is_literal
+    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_preserves_c_style_casts
+    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_does_not_merge_initializer_across_comment
+    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_preserves_function_call_arguments_in_conditions
+    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_removes_unused_const_int_declaration
+    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_removes_always_true_single_line_if
+    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_preserves_predecrement_indexing
     0.00s  f2c/tests/test_xf2c_cli.py::test_xf2c_clang_option_selects_clang_build_command
     0.00s  f2c/tests/test_xf2c_cli.py::test_xf2c_msvc_option_selects_cl_build_command
-    0.00s  f2c/tests/test_xc_post.py::test_postprocess_c_text_does_not_merge_initializer_across_comment
     0.00s  f2c/tests/test_xf2c_cli.py::test_xf2c_selected_c_compiler_prefers_requested_flag
 =========================== short test summary info ===========================
 FAILED tests\test_xf2c_cli.py::test_xf2c_run_both_from_bat_manifest[xpointer.f90]
 FAILED tests\test_xf2c_cli.py::test_xf2c_run_both_from_bat_manifest[xuncmin.f90]
 FAILED tests\test_xf2c_cli.py::test_xf2c_run_both_from_bat_manifest[xuncmin_fix.f90]
 FAILED tests\test_xf2c_cli.py::test_xf2c_run_both_from_bat_manifest[xutil_all.f90]
+FAILED tests\test_xf2c_cli.py::test_xf2c_bat_no_args_uses_filelist - Assertio...
 FAILED tests\test_xf2c_cli.py::test_xf2c_pointer_aliasing_and_pointer_array_sections_match
 FAILED tests\test_xf2c_cli.py::test_xuncmin_compiles - AssertionError: 
 FAILED tests\test_xf2c_cli.py::test_xuncmin_fix_matches - AssertionError: Bui...
-============ 7 failed, 313 passed, 9 xfailed in 684.72s (0:11:24) =============
+============ 8 failed, 312 passed, 9 xfailed in 600.04s (0:10:00) =============
