@@ -1684,7 +1684,6 @@ def postprocess_c_line(line: str, rename_map: Optional[dict[str, str]] = None) -
     code = _rewrite_paren_exprs(code)
     code = _rewrite_assignment_rhs(code)
     code = re.sub(r"\bjoin_\(\s*1\s*,\s*", "join_(", code)
-    code = re.sub(r"(?<![A-Za-z0-9_])\*\(\*([a-z_]\w*)\)", r"*\1", code)
     code = _fix_stringified_nul_char_literal(code)
     return f"{code}{comment}{eol}"
 
