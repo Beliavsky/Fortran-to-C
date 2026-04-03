@@ -10160,7 +10160,9 @@ def _inline_simple_int_aliases(lines: List[str]) -> List[str]:
             continue
         # Reject if LHS is assigned elsewhere.
         reassigned = False
-        assign_pat = re.compile(rf"(?<![<>=!/])\b{re.escape(lhs)}\b\s*=(?!=)")
+        assign_pat = re.compile(
+            rf"(?<![<>=!/])\b{re.escape(lhs)}\b\s*(?:=(?!=)|[+\-*/%]=|\+\+|--)"
+        )
         for j, lj in enumerate(out):
             if j == i:
                 continue
@@ -16765,9 +16767,25 @@ def _transpile_unit(
                             order_raw = extra_pos.pop(0)
                         m_src_ctor = re.match(r"^\[\s*(.*)\s*\]$", src_raw)
                         m_shp_ctor = re.match(r"^\[\s*(.*)\s*\]$", shp_raw)
-                        if m_src_ctor and m_shp_ctor:
-                            src_items = [x.strip() for x in _split_args_top_level(m_src_ctor.group(1)) if x.strip()]
+                        shp_items: Optional[List[str]] = None
+                        if m_shp_ctor:
                             shp_items = [x.strip() for x in _split_args_top_level(m_shp_ctor.group(1)) if x.strip()]
+                        else:
+                            m_shp_call = re.match(r"^\s*shape\s*\((.*)\)\s*$", shp_raw, re.IGNORECASE)
+                            if m_shp_call:
+                                shp_vals = _shape_like_intrinsic_values(
+                                    "shape",
+                                    [x.strip() for x in _split_args_top_level(m_shp_call.group(1)) if x.strip()],
+                                    vars_map,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                    proc_arg_extent_names,
+                                )
+                                if shp_vals is not None:
+                                    shp_items = list(shp_vals)
+                        if m_src_ctor and shp_items is not None:
+                            src_items = [x.strip() for x in _split_args_top_level(m_src_ctor.group(1)) if x.strip()]
                             pad_items: List[str] = []
                             order_items: List[str] = []
                             if pad_raw:
