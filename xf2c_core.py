@@ -1847,6 +1847,63 @@ def _emit_formatted_1d_array_output(
     return True
 
 
+def _formatted_broadcast_item_info(
+    expr: str,
+    vars_map: Dict[str, Var],
+    real_type: str,
+    byref_scalars: set[str],
+    assumed_extents: Dict[str, List[str]],
+    proc_arg_extent_names: Dict[str, List[List[str]]],
+) -> Optional[tuple[str, str, str]]:
+    expr_s = expr.strip()
+    pat_row = re.compile(r'([a-z_]\w*)\s*\(\s*([^,\)]*)\s*,\s*:\s*\)', re.IGNORECASE)
+    pat_col = re.compile(r'([a-z_]\w*)\s*\(\s*:\s*,\s*([^,\)]*)\s*\)', re.IGNORECASE)
+    m_row_only = re.fullmatch(r'([a-z_]\w*)\s*\(\s*([^,\)]*)\s*,\s*:\s*\)', expr_s, re.IGNORECASE)
+    m_col_only = re.fullmatch(r'([a-z_]\w*)\s*\(\s*:\s*,\s*([^,\)]*)\s*\)', expr_s, re.IGNORECASE)
+    if m_row_only or m_col_only:
+        mm = m_row_only or m_col_only
+        arr = mm.group(1).lower()
+        av = vars_map.get(arr)
+        if av is None or (not av.is_array) or len(_resolved_dim_parts(av, arr, assumed_extents)) != 2:
+            return None
+        dparts = _resolved_dim_parts(av, arr, assumed_extents)
+        d1 = _convert_expr(dparts[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+        d2 = _convert_expr(dparts[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+        if m_row_only:
+            row = _convert_expr((m_row_only.group(2) or "").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return d2, f'{arr}[(({row}) - 1) + ({d1}) * __idx_sec]', (av.ctype or real_type).lower()
+        col = _convert_expr((m_col_only.group(2) or "").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+        return d1, f'{arr}[__idx_sec + ({d1}) * ((({col})) - 1)]', (av.ctype or real_type).lower()
+
+    row_matches = list(pat_row.finditer(expr_s))
+    col_matches = list(pat_col.finditer(expr_s))
+    matches = row_matches + col_matches
+    if len(matches) != 1:
+        return None
+    m = matches[0]
+    arr = m.group(1).lower()
+    av = vars_map.get(arr)
+    if av is None or (not av.is_array) or len(_resolved_dim_parts(av, arr, assumed_extents)) != 2:
+        return None
+    dparts = _resolved_dim_parts(av, arr, assumed_extents)
+    d1 = _convert_expr(dparts[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+    d2 = _convert_expr(dparts[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+    if m in row_matches:
+        idx_expr = _convert_expr((m.group(2) or "").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+        limit_expr = d2
+        repl = f'{arr}[(({idx_expr}) - 1) + ({d1}) * __idx_sec]'
+    else:
+        idx_expr = _convert_expr((m.group(2) or "").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+        limit_expr = d1
+        repl = f'{arr}[__idx_sec + ({d1}) * ((({idx_expr})) - 1)]'
+    expr_idx = expr_s[:m.start()] + repl + expr_s[m.end():]
+    cexpr = _convert_expr(expr_idx, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+    cty = _format_item_ctype(expr_idx, vars_map, real_type)
+    if cty == real_type.lower() and re.search(r"(==|/=|!=|<=|>=|<|>|(?i)\.(?:eq|ne|lt|gt|le|ge|and|or|not|eqv|neqv)\.)", expr_s):
+        cty = "logical"
+    return limit_expr, cexpr, cty
+
+
 def _resolved_format_text(fmt_expr: str, vars_map: Dict[str, Var]) -> Optional[str]:
     fmt_strip = fmt_expr.strip()
     if _is_fortran_string_literal(fmt_strip):
@@ -2696,6 +2753,78 @@ def _emit_basic_formatted_items_output(
             repeat_group = list(tok.get('tokens') or [])
         else:
             fixed_toks.append(tok)
+    data_fixed = sum(1 for tok in fixed_toks if tok.get('kind') == 'data')
+    if repeat_group is None and len(items) >= 1 and data_fixed >= 1:
+        item_specs: List[tuple[str, str, str]] = []
+        total_data = 0
+        ok_specs = True
+        for it in items:
+            info = _formatted_broadcast_item_info(
+                it,
+                vars_map,
+                real_type,
+                byref_scalars,
+                assumed_extents,
+                proc_arg_extent_names,
+            )
+            if info is not None:
+                limit_expr, value_expr, value_ctype = info
+                lim_int = _eval_int_expr(limit_expr)
+                if lim_int is None:
+                    ok_specs = False
+                    break
+                total_data += int(lim_int)
+                item_specs.append(("broadcast", limit_expr, value_expr + "\0" + value_ctype))
+            else:
+                cexpr = _convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                cty = _format_item_ctype(it, vars_map, real_type)
+                total_data += 1
+                item_specs.append(("scalar", "", cexpr + "\0" + cty))
+        if ok_specs and total_data == data_fixed and any(spec[0] == "broadcast" for spec in item_specs):
+            out.append(' ' * indent + '{')
+            out.append(' ' * (indent + 3) + 'int __item_idx = 0;')
+            out.append(' ' * (indent + 3) + 'int __idx_sec = 0;')
+            out.append(' ' * (indent + 3) + 'int __limit_sec = 0;')
+            for tok in fixed_toks:
+                kind = tok.get('kind')
+                if kind == 'space':
+                    nsp = int(tok.get('count', 1))
+                    lit = (' ' * nsp).replace('\\', '\\\\').replace('"', '\\"')
+                    out.append(' ' * (indent + 3) + f'printf("%s", "{lit}");')
+                elif kind == 'newline':
+                    nlb = int(tok.get('count', 1))
+                    for _ in range(nlb):
+                        out.append(' ' * (indent + 3) + 'printf("\\n");')
+                elif kind == 'literal':
+                    lit = str(tok.get('text', '')).replace('\\', '\\\\').replace('"', '\\"')
+                    out.append(' ' * (indent + 3) + f'printf("%s", "{lit}");')
+                elif kind == 'data':
+                    for idx_spec, (spec_kind, limit_expr, payload) in enumerate(item_specs):
+                        expr_part, cty_part = payload.split("\0", 1)
+                        guard = 'if' if idx_spec == 0 else 'else if'
+                        out.append(' ' * (indent + 3) + f'{guard} (__item_idx == {idx_spec}) {{')
+                        if spec_kind == "scalar":
+                            if (tok.get('desc') == 'l') or cty_part == "logical":
+                                width = int(tok.get('width', 1) or 1)
+                                out.append(' ' * (indent + 6) + f'printf("%*s", {width}, ({expr_part}) ? "T" : "F");')
+                            else:
+                                pf = _printf_fmt_for_basic_format_token(tok, cty_part or real_type).replace('\\', '\\\\').replace('"', '\\"')
+                                out.append(' ' * (indent + 6) + f'printf("{pf}", {expr_part});')
+                            out.append(' ' * (indent + 6) + '__item_idx += 1;')
+                        else:
+                            out.append(' ' * (indent + 6) + f'if (__idx_sec == 0) __limit_sec = {limit_expr};')
+                            if (tok.get('desc') == 'l') or cty_part == "logical":
+                                width = int(tok.get('width', 1) or 1)
+                                out.append(' ' * (indent + 6) + f'if (__idx_sec < __limit_sec) printf("%*s", {width}, ({expr_part}) ? "T" : "F");')
+                            else:
+                                pf = _printf_fmt_for_basic_format_token(tok, cty_part or real_type).replace('\\', '\\\\').replace('"', '\\"')
+                                out.append(' ' * (indent + 6) + f'if (__idx_sec < __limit_sec) printf("{pf}", {expr_part});')
+                            out.append(' ' * (indent + 6) + '__idx_sec += 1;')
+                            out.append(' ' * (indent + 6) + 'if (__idx_sec >= __limit_sec) { __idx_sec = 0; __limit_sec = 0; __item_idx += 1; }')
+                        out.append(' ' * (indent + 3) + '}')
+            out.append(' ' * indent + '}')
+            out.append(' ' * indent + 'printf("\\n");')
+            return True
     if repeat_group is None and len(items) >= 2:
         data_seen = 0
         split_idx = None
@@ -3364,7 +3493,70 @@ def _emit_basic_formatted_items_output(
         elif kind == 'data' and val_expr is not None:
             pf = _printf_fmt_for_basic_format_token(tok, val_ctype or real_type).replace('\\', '\\\\').replace('"', '\\"')
             out.append(' ' * indent + f'printf("{pf}", {val_expr});')
-    data_fixed = sum(1 for tok in fixed_toks if tok.get('kind') == 'data')
+    if repeat_group is None and len(items) >= 1 and data_fixed >= 1:
+        item_specs: List[tuple[str, str, str]] = []
+        total_data = 0
+        ok_specs = True
+        for it in items:
+            info = _formatted_broadcast_item_info(
+                it,
+                vars_map,
+                real_type,
+                byref_scalars,
+                assumed_extents,
+                proc_arg_extent_names,
+            )
+            if info is not None:
+                limit_expr, value_expr, value_ctype = info
+                lim_int = _eval_int_expr(limit_expr)
+                if lim_int is None:
+                    ok_specs = False
+                    break
+                total_data += int(lim_int)
+                item_specs.append(("broadcast", limit_expr, value_expr + "\0" + value_ctype))
+            else:
+                cexpr = _convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                cty = _format_item_ctype(it, vars_map, real_type)
+                total_data += 1
+                item_specs.append(("scalar", "", cexpr + "\0" + cty))
+        if ok_specs and total_data == data_fixed and any(spec[0] == "broadcast" for spec in item_specs):
+            out.append(' ' * indent + '{')
+            out.append(' ' * (indent + 3) + 'int __item_idx = 0;')
+            out.append(' ' * (indent + 3) + 'int __idx_sec = 0;')
+            out.append(' ' * (indent + 3) + 'int __limit_sec = 0;')
+            for tok in fixed_toks:
+                kind = tok.get('kind')
+                if kind == 'space':
+                    nsp = int(tok.get('count', 1))
+                    lit = (' ' * nsp).replace('\\', '\\\\').replace('"', '\\"')
+                    out.append(' ' * (indent + 3) + f'printf("%s", "{lit}");')
+                elif kind == 'newline':
+                    nlb = int(tok.get('count', 1))
+                    for _ in range(nlb):
+                        out.append(' ' * (indent + 3) + 'printf("\\n");')
+                elif kind == 'literal':
+                    lit = str(tok.get('text', '')).replace('\\', '\\\\').replace('"', '\\"')
+                    out.append(' ' * (indent + 3) + f'printf("%s", "{lit}");')
+                elif kind == 'data':
+                    out.append(' ' * (indent + 3) + 'if (__item_idx < 0) {}')
+                    for idx_spec, (spec_kind, limit_expr, payload) in enumerate(item_specs):
+                        expr_part, cty_part = payload.split("\0", 1)
+                        guard = 'if' if idx_spec == 0 else 'else if'
+                        out.append(' ' * (indent + 3) + f'{guard} (__item_idx == {idx_spec}) {{')
+                        if spec_kind == "scalar":
+                            pf = _printf_fmt_for_basic_format_token(tok, cty_part or real_type).replace('\\', '\\\\').replace('"', '\\"')
+                            out.append(' ' * (indent + 6) + f'printf("{pf}", {expr_part});')
+                            out.append(' ' * (indent + 6) + '__item_idx += 1;')
+                        else:
+                            pf = _printf_fmt_for_basic_format_token(tok, cty_part or real_type).replace('\\', '\\\\').replace('"', '\\"')
+                            out.append(' ' * (indent + 6) + f'if (__idx_sec == 0) __limit_sec = {limit_expr};')
+                            out.append(' ' * (indent + 6) + f'if (__idx_sec < __limit_sec) printf("{pf}", {expr_part});')
+                            out.append(' ' * (indent + 6) + '__idx_sec += 1;')
+                            out.append(' ' * (indent + 6) + 'if (__idx_sec >= __limit_sec) { __idx_sec = 0; __limit_sec = 0; __item_idx += 1; }')
+                        out.append(' ' * (indent + 3) + '}')
+            out.append(' ' * indent + '}')
+            out.append(' ' * indent + 'printf("\\n");')
+            return True
     if repeat_group is None and len(items) >= 2:
         m_arr_last = re.match(r'^([a-z_]\w*)$', items[-1].strip(), re.IGNORECASE)
         if m_arr_last:
@@ -15338,8 +15530,21 @@ def _transpile_unit(
                 continue
 
             mixed_parts: List[tuple[str, str]] = []
+            mixed_broadcast_specs: List[tuple[str, str, str]] = []
             mixed_supported = True
             for pit in items:
+                info_broadcast = _formatted_broadcast_item_info(
+                    pit,
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                )
+                if info_broadcast is not None:
+                    mixed_broadcast_specs.append(info_broadcast)
+                    continue
+                mixed_broadcast_specs.append(("", "", ""))
                 m_sec_guard = re.match(r"^\s*([a-z_]\w*)\s*\(\s*[^()]*:\s*[^()]*\)\s*$", pit, re.IGNORECASE)
                 if m_sec_guard:
                     vv_guard = vars_map.get(m_sec_guard.group(1).lower())
@@ -15420,6 +15625,40 @@ def _transpile_unit(
                 cty_p = _format_item_ctype(pit, vars_map, real_type)
                 cexpr_p = _convert_expr(pit, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                 mixed_parts.append((cty_p, cexpr_p))
+            if any(spec[0] for spec in mixed_broadcast_specs):
+                out.append(" " * indent + "{")
+                out.append(" " * (indent + 3) + "int __first = 1;")
+                for pit, spec in zip(items, mixed_broadcast_specs):
+                    if spec[0]:
+                        limit_expr, expr_part, cty_part = spec
+                        out.append(" " * (indent + 3) + f"for (int __idx_sec = 0; __idx_sec < {limit_expr}; ++__idx_sec) {{")
+                        _emit_list_directed_scalar_printf(
+                            out,
+                            indent + 6,
+                            expr_part,
+                            cty_part,
+                            vars_map,
+                            real_type,
+                            prefix_expr='__first ? "" : " "',
+                        )
+                        out.append(" " * (indent + 6) + "__first = 0;")
+                        out.append(" " * (indent + 3) + "}")
+                    else:
+                        cty_p = _format_item_ctype(pit, vars_map, real_type)
+                        cexpr_p = _convert_expr(pit, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        _emit_list_directed_scalar_printf(
+                            out,
+                            indent + 3,
+                            cexpr_p,
+                            cty_p,
+                            vars_map,
+                            real_type,
+                            prefix_expr='__first ? "" : " "',
+                        )
+                        out.append(" " * (indent + 3) + "__first = 0;")
+                out.append(" " * (indent + 3) + 'printf("\\n");')
+                out.append(" " * indent + "}")
+                continue
             if mixed_supported and mixed_parts:
                 out.append(" " * indent + "{")
                 out.append(" " * (indent + 3) + "int __first = 1;")
