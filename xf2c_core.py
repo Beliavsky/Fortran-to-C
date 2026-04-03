@@ -5490,15 +5490,15 @@ def _rewrite_rank1_view_expr(
         return False
 
     expr_rw = expr
-    m_scalar_sum = re.match(
-        r"(?is)^\s*sum\s*\(\s*([a-z_]\w*)\s*(?:,\s*(?:dim\s*=\s*)?(1))?\s*\)\s*$",
+    m_scalar_reduction = re.match(
+        r"(?is)^\s*(sum|product|minval|maxval)\s*\(\s*([a-z_]\w*)\s*(?:,\s*(?:dim\s*=\s*)?(1))?\s*\)\s*$",
         expr_rw.strip(),
     )
-    if m_scalar_sum:
-        sum_nm = m_scalar_sum.group(1).lower()
-        sum_v = vars_map.get(sum_nm)
-        if sum_v is not None and sum_v.is_array:
-            if len(_resolved_dim_parts(sum_v, sum_nm, assumed_extents)) == 1:
+    if m_scalar_reduction:
+        red_nm = m_scalar_reduction.group(2).lower()
+        red_v = vars_map.get(red_nm)
+        if red_v is not None and red_v.is_array:
+            if len(_resolved_dim_parts(red_v, red_nm, assumed_extents)) == 1:
                 return None
     base_extent: Optional[str] = None
     base_ctype: Optional[str] = None
@@ -8649,6 +8649,36 @@ def _convert_expr(
 
     out = re.sub(r"(?i)\bproduct\s*\(\s*([a-z_]\w*)\s*,\s*dim\s*=\s*([0-9]+)\s*\)", _product_dim_repl, out)
     out = re.sub(r"(?i)\bproduct\s*\(\s*([a-z_]\w*)\s*,\s*([0-9]+)\s*\)", _product_dim_repl, out)
+
+    # MINVAL/MAXVAL lowering for simple whole-array forms with DIM on rank-1 arrays.
+    def _minmax_dim_repl(m: re.Match[str], kind: str) -> str:
+        arr = m.group(1).lower()
+        dim_txt = (m.group(2) or "").strip()
+        try:
+            dim_no = int(dim_txt)
+        except Exception:
+            return m.group(0)
+        v = vars_map.get(arr)
+        if v is None or not v.is_array:
+            return m.group(0)
+        dparts = _resolved_dim_parts(v, arr, assumed_extents)
+        rank = max(1, len(dparts))
+        cty = (v.ctype or real_type).lower()
+        if cty == "double":
+            suf = "double"
+        elif cty == "int":
+            suf = "int"
+        else:
+            suf = "float"
+        if rank == 1 and dim_no == 1:
+            n1 = _dim_product_from_parts(dparts, vars_map, real_type, byref_scalars, assumed_extents)
+            return f"{kind}_1d_{suf}({n1}, {arr})"
+        return m.group(0)
+
+    out = re.sub(r"(?i)\bminval\s*\(\s*([a-z_]\w*)\s*,\s*dim\s*=\s*([0-9]+)\s*\)", lambda m: _minmax_dim_repl(m, "minval"), out)
+    out = re.sub(r"(?i)\bminval\s*\(\s*([a-z_]\w*)\s*,\s*([0-9]+)\s*\)", lambda m: _minmax_dim_repl(m, "minval"), out)
+    out = re.sub(r"(?i)\bmaxval\s*\(\s*([a-z_]\w*)\s*,\s*dim\s*=\s*([0-9]+)\s*\)", lambda m: _minmax_dim_repl(m, "maxval"), out)
+    out = re.sub(r"(?i)\bmaxval\s*\(\s*([a-z_]\w*)\s*,\s*([0-9]+)\s*\)", lambda m: _minmax_dim_repl(m, "maxval"), out)
 
 
     # SUM lowering for simple whole-array forms: sum(x), sum(x2d)
@@ -18330,6 +18360,53 @@ def _transpile_unit(
                                     sum_fun = "sum_1d_float"
                                 out.append(" " * indent + "{")
                                 out.append(" " * (indent + 3) + f"{sum_v.ctype or real_type} __red = {sum_fun}({red_extent}, {sum_nm});")
+                                out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < ({lhs_nfill}); ++i_fill) {lhs_nm_arr}[i_fill] = __red;")
+                                out.append(" " * indent + "}")
+                                continue
+                    m_scalar_red_whole = re.match(
+                        r"(?is)^\s*(product|minval|maxval)\s*\(\s*([a-z_]\w*)\s*(?:,\s*(?:dim\s*=\s*)?(1))?\s*\)\s*$",
+                        rhs_raw,
+                    )
+                    if m_scalar_red_whole and lhs_rank == 1:
+                        red_kind = m_scalar_red_whole.group(1).lower()
+                        red_nm = m_scalar_red_whole.group(2).lower()
+                        red_v = vars_map.get(red_nm)
+                        if red_v is not None and red_v.is_array:
+                            red_parts = _resolved_dim_parts(red_v, red_nm, assumed_extents)
+                            if len(red_parts) == 1:
+                                red_extent = _convert_expr(
+                                    red_parts[0],
+                                    vars_map,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                    proc_arg_extent_names,
+                                )
+                                if lv_arr.is_allocatable or lv_arr.is_pointer or _is_assumed_shape(lv_arr.dim):
+                                    lhs_nfill = _dim_product_from_parts(
+                                        _resolved_dim_parts(lv_arr, lhs_nm_arr, assumed_extents),
+                                        vars_map,
+                                        real_type,
+                                        byref_scalars,
+                                        assumed_extents,
+                                    )
+                                else:
+                                    lhs_nfill = _dim_product_expr(
+                                        lv_arr.dim or "1",
+                                        vars_map,
+                                        real_type,
+                                        byref_scalars,
+                                        assumed_extents,
+                                    )
+                                red_ctype = (red_v.ctype or real_type).lower()
+                                if red_ctype == "double":
+                                    suf = "double"
+                                elif red_ctype == "int":
+                                    suf = "int"
+                                else:
+                                    suf = "float"
+                                out.append(" " * indent + "{")
+                                out.append(" " * (indent + 3) + f"{red_v.ctype or real_type} __red = {red_kind}_1d_{suf}({red_extent}, {red_nm});")
                                 out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < ({lhs_nfill}); ++i_fill) {lhs_nm_arr}[i_fill] = __red;")
                                 out.append(" " * indent + "}")
                                 continue
