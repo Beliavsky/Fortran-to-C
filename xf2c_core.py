@@ -17941,6 +17941,63 @@ def _transpile_unit(
                             out.append(" " * indent + "}")
                             continue
                     if not unresolved_whole_array:
+                        m_scalar_red_sec = re.match(
+                            r"(?is)^\s*(sum|product|minval|maxval)\s*\(\s*([a-z_]\w*)\s*(?:,\s*(?:dim\s*=\s*)?(1))?\s*\)\s*$",
+                            rhs_raw,
+                        )
+                        if m_scalar_red_sec and len(_resolved_dim_parts(lv_sec, lhs_nm_sec, assumed_extents)) == 1:
+                            red_kind = m_scalar_red_sec.group(1).lower()
+                            red_nm = m_scalar_red_sec.group(2).lower()
+                            red_v = vars_map.get(red_nm)
+                            if red_v is not None and red_v.is_array:
+                                red_parts = _resolved_dim_parts(red_v, red_nm, assumed_extents)
+                                if len(red_parts) == 1:
+                                    red_extent = _convert_expr(
+                                        red_parts[0],
+                                        vars_map,
+                                        real_type,
+                                        byref_scalars,
+                                        assumed_extents,
+                                        proc_arg_extent_names,
+                                    )
+                                    red_ctype = (red_v.ctype or real_type).lower()
+                                    if red_kind == "sum":
+                                        if red_ctype == "double":
+                                            red_expr = f"sum_1d_double({red_extent}, {red_nm})"
+                                        elif red_ctype == "int":
+                                            red_expr = f"sum_1d_int({red_extent}, {red_nm})"
+                                        else:
+                                            red_expr = f"sum_1d_float({red_extent}, {red_nm})"
+                                    elif red_kind == "product":
+                                        if red_ctype == "double":
+                                            red_expr = f"product_1d_double({red_extent}, {red_nm})"
+                                        elif red_ctype == "int":
+                                            red_expr = f"product_1d_int({red_extent}, {red_nm})"
+                                        else:
+                                            red_expr = f"product_1d_float({red_extent}, {red_nm})"
+                                    elif red_kind == "minval":
+                                        if red_ctype == "double":
+                                            red_expr = f"minval_1d_double({red_extent}, {red_nm})"
+                                        elif red_ctype == "int":
+                                            red_expr = f"minval_1d_int({red_extent}, {red_nm})"
+                                        else:
+                                            red_expr = f"minval_1d_float({red_extent}, {red_nm})"
+                                    else:
+                                        if red_ctype == "double":
+                                            red_expr = f"maxval_1d_double({red_extent}, {red_nm})"
+                                        elif red_ctype == "int":
+                                            red_expr = f"maxval_1d_int({red_extent}, {red_nm})"
+                                        else:
+                                            red_expr = f"maxval_1d_float({red_extent}, {red_nm})"
+                                    out.append(" " * indent + "{")
+                                    out.append(" " * (indent + 3) + f"{red_v.ctype or real_type} __red = {red_expr};")
+                                    out.append(" " * (indent + 3) + f"if ({st} > 0) {{")
+                                    out.append(" " * (indent + 6) + f"for (int i_fill = {lo}; i_fill <= {hi}; i_fill += {st}) {lhs_nm_sec}[i_fill - 1] = __red;")
+                                    out.append(" " * (indent + 3) + "} else {")
+                                    out.append(" " * (indent + 6) + f"for (int i_fill = {lo}; i_fill >= {hi}; i_fill += {st}) {lhs_nm_sec}[i_fill - 1] = __red;")
+                                    out.append(" " * (indent + 3) + "}")
+                                    out.append(" " * indent + "}")
+                                    continue
                         rhs = _convert_expr(rhs_expr_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                         out.append(" " * indent + f"if ({st} > 0) {{")
                         out.append(" " * (indent + 3) + f"for (int i_fill = {lo}, p_fill = 0; i_fill <= {hi}; i_fill += {st}, ++p_fill) {{")
@@ -19038,6 +19095,70 @@ def _transpile_unit(
                             len_expr = f"((int) strlen({rhs}))"
                         out.append(" " * indent + f"assign_str({lhs_nm}, {len_expr}, {rhs});")
                     continue
+            m_lhs_arr_sec = re.match(
+                r"^([a-z_]\w*)\s*\(\s*([^:,\)]*)\s*:\s*([^:,\)]*)\s*\)$",
+                lhs_raw,
+                re.IGNORECASE,
+            )
+            if m_lhs_arr_sec:
+                lhs_nm_sec = m_lhs_arr_sec.group(1).lower()
+                lv_sec = vars_map.get(lhs_nm_sec)
+                if lv_sec is not None and lv_sec.is_array and len(_resolved_dim_parts(lv_sec, lhs_nm_sec, assumed_extents)) == 1:
+                    lo_sec = _convert_expr((m_lhs_arr_sec.group(2) or "").strip() or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    dparts_sec = _resolved_dim_parts(lv_sec, lhs_nm_sec, assumed_extents)
+                    hi_src = (m_lhs_arr_sec.group(3) or "").strip()
+                    hi_sec = _convert_expr(hi_src, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names) if hi_src else _convert_expr(dparts_sec[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    m_red_sec = re.match(
+                        r"(?is)^\s*(sum|product|minval|maxval)\s*\(\s*([a-z_]\w*)\s*(?:,\s*(?:dim\s*=\s*)?(1))?\s*\)\s*$",
+                        rhs_raw,
+                    )
+                    if m_red_sec:
+                        red_kind = m_red_sec.group(1).lower()
+                        red_nm = m_red_sec.group(2).lower()
+                        red_v = vars_map.get(red_nm)
+                        if red_v is not None and red_v.is_array and len(_resolved_dim_parts(red_v, red_nm, assumed_extents)) == 1:
+                            red_extent = _convert_expr(
+                                _resolved_dim_parts(red_v, red_nm, assumed_extents)[0],
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
+                            red_ctype = (red_v.ctype or real_type).lower()
+                            if red_kind == "sum":
+                                if red_ctype == "double":
+                                    red_expr = f"sum_1d_double({red_extent}, {red_nm})"
+                                elif red_ctype == "int":
+                                    red_expr = f"sum_1d_int({red_extent}, {red_nm})"
+                                else:
+                                    red_expr = f"sum_1d_float({red_extent}, {red_nm})"
+                            elif red_kind == "product":
+                                if red_ctype == "double":
+                                    red_expr = f"product_1d_double({red_extent}, {red_nm})"
+                                elif red_ctype == "int":
+                                    red_expr = f"product_1d_int({red_extent}, {red_nm})"
+                                else:
+                                    red_expr = f"product_1d_float({red_extent}, {red_nm})"
+                            elif red_kind == "minval":
+                                if red_ctype == "double":
+                                    red_expr = f"minval_1d_double({red_extent}, {red_nm})"
+                                elif red_ctype == "int":
+                                    red_expr = f"minval_1d_int({red_extent}, {red_nm})"
+                                else:
+                                    red_expr = f"minval_1d_float({red_extent}, {red_nm})"
+                            else:
+                                if red_ctype == "double":
+                                    red_expr = f"maxval_1d_double({red_extent}, {red_nm})"
+                                elif red_ctype == "int":
+                                    red_expr = f"maxval_1d_int({red_extent}, {red_nm})"
+                                else:
+                                    red_expr = f"maxval_1d_float({red_extent}, {red_nm})"
+                            out.append(" " * indent + "{")
+                            out.append(" " * (indent + 3) + f"{red_v.ctype or real_type} __red = {red_expr};")
+                            out.append(" " * (indent + 3) + f"for (int i_fill = {lo_sec}; i_fill <= {hi_sec}; ++i_fill) {lhs_nm_sec}[i_fill - 1] = __red;")
+                            out.append(" " * indent + "}")
+                            continue
             m_lhs_sub = re.match(r"^([a-z_]\w*)\s*\((.+):(.*)\)$", lhs_raw, re.IGNORECASE)
             if m_lhs_sub:
                 lhs_nm = m_lhs_sub.group(1).lower()
