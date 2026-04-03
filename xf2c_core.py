@@ -17327,6 +17327,126 @@ def _transpile_unit(
                                         out.append(" " * (indent + 3) + "}")
                                         out.append(" " * indent + "}")
                                         continue
+                    m_simple_sum_whole = re.match(
+                        r"(?is)^\s*sum\s*\(\s*([a-z_]\w*)\s*(?:,\s*(?:dim\s*=\s*)?(1))?\s*\)\s*$",
+                        rhs_raw,
+                    )
+                    if m_simple_sum_whole and lhs_rank == 1:
+                        sum_nm = m_simple_sum_whole.group(1).lower()
+                        sum_v = vars_map.get(sum_nm)
+                        if sum_v is not None and sum_v.is_array:
+                            sum_parts = _resolved_dim_parts(sum_v, sum_nm, assumed_extents)
+                            if len(sum_parts) == 1:
+                                red_extent = _convert_expr(
+                                    sum_parts[0],
+                                    vars_map,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                    proc_arg_extent_names,
+                                )
+                                lhs_nfill = _dim_product_expr(
+                                    lv_arr.dim or "1",
+                                    vars_map,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                ) if not (lv_arr.is_allocatable or lv_arr.is_pointer or _is_assumed_shape(lv_arr.dim)) else _dim_product_from_parts(
+                                    _resolved_dim_parts(lv_arr, lhs_nm_arr, assumed_extents),
+                                    vars_map,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                )
+                                red_ctype = sum_v.ctype or real_type
+                                out.append(" " * indent + "{")
+                                out.append(" " * (indent + 3) + f"{red_ctype} __red = 0;")
+                                out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < ({red_extent}); ++i_fill) __red += {sum_nm}[i_fill];")
+                                out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < ({lhs_nfill}); ++i_fill) {lhs_nm_arr}[i_fill] = __red;")
+                                out.append(" " * indent + "}")
+                                continue
+                    m_simple_sum_whole = re.match(
+                        r"(?is)^\s*sum\s*\(\s*([a-z_]\w*)\s*(?:,\s*(?:dim\s*=\s*)?(1))?\s*\)\s*$",
+                        rhs_raw,
+                    )
+                    if m_simple_sum_whole and lhs_rank == 1:
+                        sum_nm = m_simple_sum_whole.group(1).lower()
+                        sum_v = vars_map.get(sum_nm)
+                        if sum_v is not None and sum_v.is_array:
+                            sum_parts = _resolved_dim_parts(sum_v, sum_nm, assumed_extents)
+                            if len(sum_parts) == 1:
+                                red_extent = _convert_expr(
+                                    sum_parts[0],
+                                    vars_map,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                    proc_arg_extent_names,
+                                )
+                                if lv_arr.is_allocatable or lv_arr.is_pointer or _is_assumed_shape(lv_arr.dim):
+                                    lhs_nfill = _dim_product_from_parts(
+                                        _resolved_dim_parts(lv_arr, lhs_nm_arr, assumed_extents),
+                                        vars_map,
+                                        real_type,
+                                        byref_scalars,
+                                        assumed_extents,
+                                    )
+                                else:
+                                    lhs_nfill = _dim_product_expr(
+                                        lv_arr.dim or "1",
+                                        vars_map,
+                                        real_type,
+                                        byref_scalars,
+                                        assumed_extents,
+                                    )
+                                red_ctype = sum_v.ctype or real_type
+                                out.append(" " * indent + "{")
+                                out.append(" " * (indent + 3) + f"{red_ctype} __red = 0;")
+                                out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < ({red_extent}); ++i_fill) __red += {sum_nm}[i_fill];")
+                                out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < ({lhs_nfill}); ++i_fill) {lhs_nm_arr}[i_fill] = __red;")
+                                out.append(" " * indent + "}")
+                                continue
+                    m_simple_sum_whole = re.match(
+                        r"(?is)^\s*sum\s*\(\s*([a-z_]\w*)\s*(?:,\s*(?:dim\s*=\s*)?(1))?\s*\)\s*$",
+                        rhs_raw,
+                    )
+                    if m_simple_sum_whole and lhs_rank == 1:
+                        sum_nm = m_simple_sum_whole.group(1).lower()
+                        sum_v = vars_map.get(sum_nm)
+                        if sum_v is not None and sum_v.is_array:
+                            sum_parts = _resolved_dim_parts(sum_v, sum_nm, assumed_extents)
+                            if len(sum_parts) == 1:
+                                red_extent = _convert_expr(
+                                    sum_parts[0],
+                                    vars_map,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                    proc_arg_extent_names,
+                                )
+                                if lv_arr.is_allocatable or lv_arr.is_pointer or _is_assumed_shape(lv_arr.dim):
+                                    lhs_nfill = _dim_product_from_parts(
+                                        _resolved_dim_parts(lv_arr, lhs_nm_arr, assumed_extents),
+                                        vars_map,
+                                        real_type,
+                                        byref_scalars,
+                                        assumed_extents,
+                                    )
+                                else:
+                                    lhs_nfill = _dim_product_expr(
+                                        lv_arr.dim or "1",
+                                        vars_map,
+                                        real_type,
+                                        byref_scalars,
+                                        assumed_extents,
+                                    )
+                                red_ctype = sum_v.ctype or real_type
+                                out.append(" " * indent + "{")
+                                out.append(" " * (indent + 3) + f"{red_ctype} __red = 0;")
+                                out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < ({red_extent}); ++i_fill) __red += {sum_nm}[i_fill];")
+                                out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < ({lhs_nfill}); ++i_fill) {lhs_nm_arr}[i_fill] = __red;")
+                                out.append(" " * indent + "}")
+                                continue
                     rhs_view = _rewrite_rank1_view_expr(
                         rhs_raw,
                         "p_fill",
@@ -18936,7 +19056,38 @@ def _transpile_unit(
                     out.append(" " * (indent + 3) + f"{red_ctype} {tmp_var};")
                     out.append(" " * (indent + 3) + f"{tmp_var} = 0;")
                     out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < ({red_extent}); ++i_fill) {tmp_var} += {elem_c};")
-                    out.append(" " * (indent + 3) + f"{lhs} = {rhs_red};")
+                    m_lhs_arr_sum = re.match(r"^\s*([a-z_]\w*)\s*$", lhs_raw, re.IGNORECASE)
+                    vv_lhs_sum = vars_map.get(m_lhs_arr_sum.group(1).lower()) if m_lhs_arr_sum else None
+                    m_arg_arr_sum = re.match(r"^\s*([a-z_]\w*)\s*$", arg_expr, re.IGNORECASE)
+                    vv_arg_sum = vars_map.get(m_arg_arr_sum.group(1).lower()) if m_arg_arr_sum else None
+                    if (
+                        pre == ""
+                        and post == ""
+                        and vv_lhs_sum is not None
+                        and (vv_lhs_sum.is_array or bool(_dim_parts(vv_lhs_sum.dim)))
+                        and vv_arg_sum is not None
+                        and vv_arg_sum.is_array
+                        and len(_resolved_dim_parts(vv_arg_sum, m_arg_arr_sum.group(1).lower(), assumed_extents)) == 1
+                    ):
+                        if vv_lhs_sum.is_allocatable or vv_lhs_sum.is_pointer or _is_assumed_shape(vv_lhs_sum.dim):
+                            nfill_sum = _dim_product_from_parts(
+                                _resolved_dim_parts(vv_lhs_sum, m_lhs_arr_sum.group(1).lower(), assumed_extents),
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                            )
+                        else:
+                            nfill_sum = _dim_product_expr(
+                                vv_lhs_sum.dim or "1",
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                            )
+                        out.append(" " * (indent + 3) + f"for (int i_bcast = 0; i_bcast < ({nfill_sum}); ++i_bcast) {lhs}[i_bcast] = {rhs_red};")
+                    else:
+                        out.append(" " * (indent + 3) + f"{lhs} = {rhs_red};")
                     out.extend(post_lines)
                     out.append(" " * indent + "}")
                     continue
