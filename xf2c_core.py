@@ -2682,7 +2682,7 @@ def _emit_basic_formatted_items_output(
                     out.append(' ' * indent + '{')
                     out.append(' ' * (indent + 3) + f"{av0.ctype} *__fmt_arr_call = {callee0}({', '.join(cargs0)});")
                     out.append(' ' * (indent + 3) + f"for (int i_pr = 0; i_pr < {out_len0}; ++i_pr) {{")
-                    out.append(' ' * (indent + 6) + f'printf("%s%s", (i_pr == 0) ? "" : " ", __fmt_arr_call[i_pr]);')
+                    out.append(' ' * (indent + 6) + 'printf("%s%s", (i_pr == 0) ? "" : " ", __fmt_arr_call[i_pr]);')
                     out.append(' ' * (indent + 3) + "}")
                     out.append(' ' * (indent + 3) + f"if (__fmt_arr_call) free_str_array(__fmt_arr_call, {out_len0});")
                     out.append(' ' * (indent + 3) + 'printf("\\n");')
@@ -2953,7 +2953,7 @@ def _emit_basic_formatted_items_output(
                 out.append(' ' * indent + '{')
                 out.append(' ' * (indent + 3) + f"{av0.ctype} *__fmt_arr_call = {callee0}({', '.join(cargs0)});")
                 out.append(' ' * (indent + 3) + f"for (int i_pr = 0; i_pr < {out_len0}; ++i_pr) {{")
-                out.append(' ' * (indent + 6) + f'printf("%s%s", (i_pr == 0) ? "" : " ", __fmt_arr_call[i_pr]);')
+                out.append(' ' * (indent + 6) + 'printf("%s%s", (i_pr == 0) ? "" : " ", __fmt_arr_call[i_pr]);')
                 out.append(' ' * (indent + 3) + "}")
                 out.append(' ' * (indent + 3) + f"if (__fmt_arr_call) free_str_array(__fmt_arr_call, {out_len0});")
                 out.append(' ' * (indent + 3) + 'printf("\\n");')
@@ -4449,7 +4449,7 @@ def _rewrite_simple_pdt_text(text: str) -> str:
         )
         for raw_nm in list(proc_vars.values()):
             text = re.sub(
-                rf"(?im)^(\s*(?:subroutine|function)\s+[a-z_]\w*\s*\()([^)]*)(\)\s*)$",
+                r"(?im)^(\s*(?:subroutine|function)\s+[a-z_]\w*\s*\()([^)]*)(\)\s*)$",
                 lambda m, raw_nm=raw_nm: m.group(1)
                 + re.sub(
                     rf"(?i)\b{re.escape(raw_nm)}\b",
@@ -4525,7 +4525,7 @@ def _rewrite_simple_pdt_text(text: str) -> str:
         )
 
         text = re.sub(
-            rf"(?im)^\s*subroutine\s+show\s*\(\s*this\s*,\s*name\s*\)\s*$",
+            r"(?im)^\s*subroutine\s+show\s*\(\s*this\s*,\s*name\s*\)\s*$",
             "subroutine show(this_n, this_text, name)",
             text,
         )
@@ -4655,7 +4655,7 @@ def _rewrite_simple_pdt_text(text: str) -> str:
         decl_info2: Dict[str, tuple[str, str, bool]] = {}
 
         text = re.sub(
-            rf"(?im)^\s*subroutine\s+show\s*\(\s*this\s*,\s*name\s*\)\s*$",
+            r"(?im)^\s*subroutine\s+show\s*\(\s*this\s*,\s*name\s*\)\s*$",
             "subroutine show(this_nrow, this_ncol, this_x, name)",
             text,
         )
@@ -4666,7 +4666,7 @@ def _rewrite_simple_pdt_text(text: str) -> str:
         )
         text = re.sub(r"(?im)^\s*integer\s*::\s*i\s*$", "   integer :: i, j\n   real, allocatable :: row(:)", text)
         text = re.sub(
-            rf"(?im)^\s*subroutine\s+fill_seq\s*\(\s*this\s*,\s*start\s*,\s*step\s*\)\s*$",
+            r"(?im)^\s*subroutine\s+fill_seq\s*\(\s*this\s*,\s*start\s*,\s*step\s*\)\s*$",
             "subroutine fill_seq(this_nrow, this_ncol, this_x, start, step)",
             text,
         )
@@ -5848,7 +5848,7 @@ def _shape_like_intrinsic_values(
         dim_int = _eval_int_expr(dim_expr)
         if dim_int is not None and 1 <= dim_int <= len(vals):
             return [vals[dim_int - 1]]
-        return [f"(" + " : ".join([f"(({dim_expr}) == {k+1}) ? ({vals[k]})" for k in range(len(vals))]) + " : 0)"]
+        return ["(" + " : ".join([f"(({dim_expr}) == {k+1}) ? ({vals[k]})" for k in range(len(vals))]) + " : 0)"]
     if nm == "size" and len(vals) > 1:
         return ["(" + " * ".join(f"({v})" for v in vals) + ")"]
     return vals
@@ -15844,7 +15844,7 @@ def _transpile_unit(
                             out.append(" " * indent + "{")
                             out.append(" " * (indent + 3) + f"{av0.ctype} *__fmt_arr_call = {callee0}({', '.join(cargs0)});")
                             out.append(" " * (indent + 3) + f"for (int i_pr = 0; i_pr < {out_len0}; ++i_pr) {{")
-                            out.append(" " * (indent + 6) + f'printf("%s%s", (i_pr == 0) ? "" : " ", __fmt_arr_call[i_pr]);')
+                            out.append(" " * (indent + 6) + 'printf("%s%s", (i_pr == 0) ? "" : " ", __fmt_arr_call[i_pr]);')
                             out.append(" " * (indent + 3) + "}")
                             out.append(" " * (indent + 3) + f"if (__fmt_arr_call) free_str_array(__fmt_arr_call, {out_len0});")
                             out.append(" " * (indent + 3) + 'printf("\\n");')
