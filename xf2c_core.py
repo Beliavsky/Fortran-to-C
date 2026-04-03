@@ -7,7 +7,7 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Set
 
 import fortran_scan as fscan
 from xf2c_derived import _local_derived_type_index_ranges, _index_in_ranges, _parse_local_derived_types, emit_local_derived_type_typedefs
@@ -1808,80 +1808,6 @@ def _emit_formatted_1d_array_output(
 ) -> bool:
     toks = _parse_basic_format_tokens(fmt_text)
     if not toks:
-        if len(items) == 1:
-            call_info0 = _array_result_call_info(items[0], vars_map, real_type)
-            if call_info0 is not None:
-                callee0, av0, _ = call_info0
-                if _var_render_ctype(av0, real_type) == "string":
-                    m_call0 = re.match(r"^([a-z_]\w*)\s*\((.*)\)\s*$", items[0], re.IGNORECASE)
-                    raw_args0 = _split_args_top_level(m_call0.group(2).strip()) if m_call0 and m_call0.group(2).strip() else []
-                    raw_args0 = _normalize_actual_args(callee0, raw_args0, _ACTIVE_PROC_ARG_NAMES)
-                    cargs0: List[str] = []
-                    out_len0: Optional[str] = None
-                    callee0_key = callee0
-                    extent_lists0 = proc_arg_extent_names.get(callee0_key, [])
-                    ctypes0 = _ACTIVE_PROC_ARG_CTYPES.get(callee0_key, [])
-                    opts0 = _ACTIVE_PROC_ARG_OPTIONAL.get(callee0_key, [])
-                    modes0 = _ACTIVE_PROC_ARG_MODES.get(callee0_key, [])
-                    is_arrs0 = _ACTIVE_PROC_ARG_IS_ARRAY.get(callee0_key, [])
-                    n_expected0 = max(len(modes0), len(opts0), len(ctypes0), len(is_arrs0), len(raw_args0))
-                    for k0 in range(n_expected0):
-                        exts0 = extent_lists0[k0] if k0 < len(extent_lists0) else []
-                        if k0 >= len(raw_args0):
-                            cargs0.extend(["0"] * len(exts0))
-                            cargs0.append("NULL" if (k0 < len(opts0) and opts0[k0]) else "0")
-                            continue
-                        a0 = raw_args0[k0]
-                        extent_args0, carg0 = _expand_assumed_shape_actual_arg(
-                            a0,
-                            exts0,
-                            vars_map,
-                            real_type,
-                            ctypes0[k0] if k0 < len(ctypes0) else None,
-                            byref_scalars,
-                            assumed_extents,
-                            proc_arg_extent_names,
-                        )
-                        cargs0.extend(extent_args0)
-                        mode0 = modes0[k0] if k0 < len(modes0) else "value"
-                        arrk0 = is_arrs0[k0] if k0 < len(is_arrs0) else False
-                        cty0 = _c_ctype_for_dummy(ctypes0[k0] if k0 < len(ctypes0) else real_type, real_type)
-                        if mode0 == "value":
-                            cargs0.append(carg0)
-                        else:
-                            m_id0 = re.match(r"^\s*([a-z_]\w*)\s*$", a0, re.IGNORECASE)
-                            if m_id0:
-                                nm0 = m_id0.group(1).lower()
-                                vv0 = vars_map.get(nm0)
-                                if vv0 is not None:
-                                    cargs0.append(_pass_byref_actual_name(nm0, vv0, byref_scalars))
-                                    continue
-                            cargs0.append(_addressable_actual_expr(carg0, cty0, (k0 < len(opts0) and opts0[k0]), arrk0))
-                    if _is_dynamic_array_result(av0):
-                        out_len0 = _result_length_expr(callee0, av0, vars_map, real_type, byref_scalars, assumed_extents)
-                    else:
-                        out_len0 = av0.dim or "1"
-                        formal_names0 = _ACTIVE_PROC_ARG_NAMES.get(callee0_key, []) or _ACTIVE_PROC_ARG_NAMES.get(callee0, [])
-                        for formal_i0, formal_nm0 in enumerate(formal_names0):
-                            if formal_i0 < len(raw_args0):
-                                actual_txt0 = raw_args0[formal_i0]
-                                out_len0 = re.sub(rf"\b{re.escape(formal_nm0)}\b", f"({actual_txt0})", out_len0, flags=re.IGNORECASE)
-                        out_len0 = _rewrite_size_of_ctor_expr(out_len0)
-                        out_len0 = _rewrite_size_intrinsics_in_expr(out_len0, vars_map, assumed_extents)
-                        out_len0 = _convert_expr(out_len0, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-                    cargs0 = [
-                        _fixed_char_array_actual_expr(arg0, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-                        for arg0 in cargs0
-                    ]
-                    out.append(' ' * indent + '{')
-                    out.append(' ' * (indent + 3) + f"{av0.ctype} *__fmt_arr_call = {callee0}({', '.join(cargs0)});")
-                    out.append(' ' * (indent + 3) + f"for (int i_pr = 0; i_pr < {out_len0}; ++i_pr) {{")
-                    out.append(' ' * (indent + 6) + f'printf("%s%s", (i_pr == 0) ? "" : " ", __fmt_arr_call[i_pr]);')
-                    out.append(' ' * (indent + 3) + "}")
-                    out.append(' ' * (indent + 3) + f"if (__fmt_arr_call) free_str_array(__fmt_arr_call, {out_len0});")
-                    out.append(' ' * (indent + 3) + 'printf("\\n");')
-                    out.append(' ' * indent + '}')
-                    return True
         return False
     if not any(tok.get('kind') == 'data' for tok in toks):
         return False
