@@ -39,7 +39,7 @@ set "FAILED_LIST="
 call :parse_args %*
 if errorlevel 1 exit /b 1
 
-if defined ARG_FILES goto :run_args
+if not "%ARG_FILES%"=="" goto :run_args
 
 if not exist "%FILELIST%" (
   echo [ERROR] %FILELIST% not found in current directory.
@@ -84,8 +84,8 @@ shift
 goto :parse_args
 
 :maybe_run
-if defined LIMIT (
-  if %TOTAL% geq %LIMIT% goto :eof
+if not "%LIMIT%"=="" (
+  if !TOTAL! geq !LIMIT! goto :eof
 )
 call :run %*
 goto :eof
