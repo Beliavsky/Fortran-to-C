@@ -13789,6 +13789,38 @@ def _transpile_unit(
                         out.append(" " * (indent + 3) + 'printf("\\n");')
                         out.append(" " * indent + "}")
                         continue
+                expr_cty0, expr_is_array0, expr_rank0 = _infer_actual_signature(items[0], vars_map, real_type)
+                if expr_is_array0 and expr_rank0 >= 2:
+                    m_top_call0 = re.match(r"^\s*([a-z_]\w*)\s*\(", items[0], re.IGNORECASE)
+                    if not (m_top_call0 and m_top_call0.group(1).lower() in {"sum", "product", "minval", "maxval", "count", "all", "any", "size"}):
+                        toks0 = {t.lower() for t in re.findall(r"\b[a-z_]\w*\b", _strip_comment(items[0]), flags=re.IGNORECASE)}
+                        arr_names0 = [t for t in sorted(toks0) if t in vars_map and vars_map[t].is_array]
+                        if len(arr_names0) == 1 and "%" not in items[0]:
+                            arr_nm0 = arr_names0[0]
+                            av_expr0 = vars_map[arr_nm0]
+                            if (av_expr0.ctype or real_type).lower() != "char *" and ":" not in items[0]:
+                                expr_len0 = _dim_product_from_parts(
+                                    _resolved_dim_parts(av_expr0, arr_nm0, assumed_extents),
+                                    vars_map,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                )
+                                elem_expr0 = re.sub(rf"\b{re.escape(arr_nm0)}\b", f"{arr_nm0}[i_pr]", items[0], flags=re.IGNORECASE)
+                                cexpr0 = _convert_expr(elem_expr0, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                out.append(" " * indent + "{")
+                                out.append(" " * (indent + 3) + "int __first = 1;")
+                                out.append(" " * (indent + 3) + f"for (int i_pr = 0; i_pr < {expr_len0}; ++i_pr) {{")
+                                if (expr_cty0 or "").lower() in {"int", "logical"}:
+                                    out.append(" " * (indent + 6) + f'printf("%s%12d", __first ? "" : " ", {cexpr0});')
+                                else:
+                                    out.append(" " * (indent + 6) + f'if (__first) printf("%13.6f", {cexpr0});')
+                                    out.append(" " * (indent + 6) + f'else printf("    %13.6f", {cexpr0});')
+                                out.append(" " * (indent + 6) + "__first = 0;")
+                                out.append(" " * (indent + 3) + "}")
+                                out.append(" " * (indent + 3) + 'printf("\\n");')
+                                out.append(" " * indent + "}")
+                                continue
                 m_red_arr_call = re.match(r"^\s*(sum|product|minval|maxval|count|all|any|size)\s*\((.*)\)\s*$", items[0], re.IGNORECASE)
                 if m_red_arr_call:
                     red_nm = m_red_arr_call.group(1).lower()
