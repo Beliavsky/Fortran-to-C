@@ -17353,17 +17353,25 @@ def _transpile_unit(
                                         st_row = _convert_expr((row_sp[2] if len(row_sp) >= 3 else "").strip() or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                                         ncol_sec = _convert_expr(dparts_sec[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                                         base_row_idx = _convert_expr(dparts_sec[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                        lhs_dparts_sec = _resolved_dim_parts(lv_sec, lhs_nm_sec, assumed_extents)
+                                        if any(_dim_part_is_assumed_shape(p) for p in lhs_dparts_sec):
+                                            lhs_ext_names_sec = _alloc_extent_names(lhs_nm_sec, len(lhs_dparts_sec))
+                                            lhs_dparts_sec = [
+                                                (lhs_ext_names_sec[k] if k < len(lhs_ext_names_sec) else p) if _dim_part_is_assumed_shape(p) else p
+                                                for k, p in enumerate(lhs_dparts_sec)
+                                            ]
+                                        lhs_d1_sec = _convert_expr(lhs_dparts_sec[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                                         out.append(" " * indent + f"if ({st_row} > 0) {{")
                                         out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < {ncol_sec}; ++p_fill) {{")
                                         out.append(" " * (indent + 6) + f"{vv_sec.ctype or real_type} __red = 0;")
                                         out.append(" " * (indent + 6) + f"for (int i_fill = {lo_row}; i_fill <= {hi_row}; i_fill += {st_row}) __red += {base_sec}[((i_fill) - 1) + ({base_row_idx}) * p_fill];")
-                                        out.append(" " * (indent + 6) + f"{lhs_nm_sec}[(({row}) - 1) + ({d1}) * p_fill] = __red;")
+                                        out.append(" " * (indent + 6) + f"{lhs_nm_sec}[(({row}) - 1) + ({lhs_d1_sec}) * p_fill] = __red;")
                                         out.append(" " * (indent + 3) + "}")
                                         out.append(" " * indent + "} else {")
                                         out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < {ncol_sec}; ++p_fill) {{")
                                         out.append(" " * (indent + 6) + f"{vv_sec.ctype or real_type} __red = 0;")
                                         out.append(" " * (indent + 6) + f"for (int i_fill = {lo_row}; i_fill >= {hi_row}; i_fill += {st_row}) __red += {base_sec}[((i_fill) - 1) + ({base_row_idx}) * p_fill];")
-                                        out.append(" " * (indent + 6) + f"{lhs_nm_sec}[(({row}) - 1) + ({d1}) * p_fill] = __red;")
+                                        out.append(" " * (indent + 6) + f"{lhs_nm_sec}[(({row}) - 1) + ({lhs_d1_sec}) * p_fill] = __red;")
                                         out.append(" " * (indent + 3) + "}")
                                         out.append(" " * indent + "}")
                                         continue
@@ -17562,17 +17570,25 @@ def _transpile_unit(
                                                 dparts_sec = _resolved_dim_parts(vv_sec, base_sec, assumed_extents)
                                                 ncol_sec = _convert_expr(dparts_sec[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                                                 base_row_idx = _convert_expr(dparts_sec[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                                lhs_dparts_sec = _resolved_dim_parts(lv_sec, lhs_nm_sec, assumed_extents)
+                                                if any(_dim_part_is_assumed_shape(p) for p in lhs_dparts_sec):
+                                                    lhs_ext_names_sec = _alloc_extent_names(lhs_nm_sec, len(lhs_dparts_sec))
+                                                    lhs_dparts_sec = [
+                                                        (lhs_ext_names_sec[k] if k < len(lhs_ext_names_sec) else p) if _dim_part_is_assumed_shape(p) else p
+                                                        for k, p in enumerate(lhs_dparts_sec)
+                                                    ]
+                                                lhs_d1_sec = _convert_expr(lhs_dparts_sec[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                                                 out.append(" " * indent + f"if ({st_row} > 0) {{")
                                                 out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < {ncol_sec}; ++p_fill) {{")
                                                 out.append(" " * (indent + 6) + f"{vv_sec.ctype or real_type} __red = 0;")
                                                 out.append(" " * (indent + 6) + f"for (int i_fill = {lo_row}; i_fill <= {hi_row}; i_fill += {st_row}) __red += {base_sec}[((i_fill) - 1) + ({base_row_idx}) * p_fill];")
-                                                out.append(" " * (indent + 6) + f"{lhs_nm_sec}[(({row}) - 1) + ({d1}) * p_fill] = __red;")
+                                                out.append(" " * (indent + 6) + f"{lhs_nm_sec}[(({row}) - 1) + ({lhs_d1_sec}) * p_fill] = __red;")
                                                 out.append(" " * (indent + 3) + "}")
                                                 out.append(" " * indent + "} else {")
                                                 out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < {ncol_sec}; ++p_fill) {{")
                                                 out.append(" " * (indent + 6) + f"{vv_sec.ctype or real_type} __red = 0;")
                                                 out.append(" " * (indent + 6) + f"for (int i_fill = {lo_row}; i_fill >= {hi_row}; i_fill += {st_row}) __red += {base_sec}[((i_fill) - 1) + ({base_row_idx}) * p_fill];")
-                                                out.append(" " * (indent + 6) + f"{lhs_nm_sec}[(({row}) - 1) + ({d1}) * p_fill] = __red;")
+                                                out.append(" " * (indent + 6) + f"{lhs_nm_sec}[(({row}) - 1) + ({lhs_d1_sec}) * p_fill] = __red;")
                                                 out.append(" " * (indent + 3) + "}")
                                                 out.append(" " * indent + "}")
                                                 continue
@@ -17741,6 +17757,12 @@ def _transpile_unit(
                 lv_sec = vars_map.get(lhs_nm_sec)
                 if lv_sec is not None and lv_sec.is_array and len(_dim_parts(lv_sec.dim)) == 2:
                     dparts2 = _resolved_dim_parts(lv_sec, lhs_nm_sec, assumed_extents)
+                    if any(_dim_part_is_assumed_shape(p) for p in dparts2):
+                        ext_names_sec = _alloc_extent_names(lhs_nm_sec, len(dparts2))
+                        dparts2 = [
+                            (ext_names_sec[k] if k < len(ext_names_sec) else p) if _dim_part_is_assumed_shape(p) else p
+                            for k, p in enumerate(dparts2)
+                        ]
                     row_expr = _convert_expr((m_lhs_row_sec.group(2) or "").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                     sp = [
                         (m_lhs_row_sec.group(3) or "").strip(),
@@ -17816,6 +17838,12 @@ def _transpile_unit(
                 lv_sec = vars_map.get(lhs_nm_sec)
                 if lv_sec is not None and lv_sec.is_array and len(_dim_parts(lv_sec.dim)) == 2:
                     dparts2 = _resolved_dim_parts(lv_sec, lhs_nm_sec, assumed_extents)
+                    if any(_dim_part_is_assumed_shape(p) for p in dparts2):
+                        ext_names_sec = _alloc_extent_names(lhs_nm_sec, len(dparts2))
+                        dparts2 = [
+                            (ext_names_sec[k] if k < len(ext_names_sec) else p) if _dim_part_is_assumed_shape(p) else p
+                            for k, p in enumerate(dparts2)
+                        ]
                     sp = [
                         (m_lhs_col_sec.group(2) or "").strip(),
                         (m_lhs_col_sec.group(3) or "").strip(),
