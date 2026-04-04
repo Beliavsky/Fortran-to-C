@@ -17361,6 +17361,7 @@ def _transpile_unit(
                         if extra_pos and not order_raw:
                             order_raw = extra_pos.pop(0)
                         m_src_ctor = re.match(r"^\[\s*(.*)\s*\]$", src_raw)
+                        m_src_id = re.match(r"^\s*([a-z_]\w*)\s*$", src_raw, re.IGNORECASE)
                         m_shp_ctor = re.match(r"^\[\s*(.*)\s*\]$", shp_raw)
                         shp_items: Optional[List[str]] = None
                         if m_shp_ctor:
@@ -17379,6 +17380,31 @@ def _transpile_unit(
                                 )
                                 if shp_vals is not None:
                                     shp_items = list(shp_vals)
+                        if m_src_id and shp_items is not None and (not pad_raw) and (not order_raw):
+                            src_nm = m_src_id.group(1).lower()
+                            src_v = vars_map.get(src_nm)
+                            if src_v is not None and src_v.is_array:
+                                rank_lhs = max(1, len(_dim_parts(lv_r.dim)))
+                                if len(shp_items) == rank_lhs:
+                                    shp_c = [_convert_expr(s, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names) for s in shp_items]
+                                    n_total = _dim_product_from_parts(shp_c, vars_map, real_type, byref_scalars, assumed_extents)
+                                    src_total = _dim_product_from_parts(
+                                        _resolved_dim_parts(src_v, src_nm, assumed_extents),
+                                        vars_map,
+                                        real_type,
+                                        byref_scalars,
+                                        assumed_extents,
+                                    )
+                                    if lv_r.is_allocatable:
+                                        exts = _alloc_extent_names(lhs_nm_r, rank_lhs)
+                                        out.append(" " * indent + f"if ({lhs_nm_r}) free({lhs_nm_r});")
+                                        out.append(" " * indent + f"{lhs_nm_r} = ({lv_r.ctype}*) malloc(sizeof({lv_r.ctype}) * ({n_total}));")
+                                        out.append(" " * indent + f"if (!{lhs_nm_r} && ({n_total}) > 0) {fail_stmt}")
+                                        for k, en in enumerate(exts):
+                                            val = shp_c[k] if k < len(shp_c) else "1"
+                                            out.append(" " * indent + f"{en} = {val};")
+                                    out.append(" " * indent + f"for (int i_fill = 0; i_fill < ({n_total}); ++i_fill) {lhs_nm_r}[i_fill] = {src_nm}[i_fill % ({src_total})];")
+                                    continue
                         if m_src_ctor and shp_items is not None:
                             src_items = [x.strip() for x in _split_args_top_level(m_src_ctor.group(1)) if x.strip()]
                             pad_items: List[str] = []
