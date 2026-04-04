@@ -8505,6 +8505,44 @@ def _convert_expr(
                     init = "INT_MAX" if nm == "minval" else "INT_MIN"
                 cmp = "<" if nm == "minval" else ">"
                 return f"({{ {red_ctype} __red = {init}; for (int i_red = 0; i_red < ({red_extent}); ++i_red) if ({elem_c} {cmp} __red) __red = {elem_c}; __red; }})"
+        if nm in {"min", "max"} and len(args) == 2:
+            lhs_sig = _infer_actual_signature(args[0].strip(), vars_map, real_type)
+            rhs_sig = _infer_actual_signature(args[1].strip(), vars_map, real_type)
+            if (not lhs_sig[1]) and (not rhs_sig[1]):
+                lhs_c = _convert_expr(
+                    args[0].strip(),
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                )
+                rhs_c = _convert_expr(
+                    args[1].strip(),
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                )
+                lhs_ct = (lhs_sig[0] or "").lower()
+                rhs_ct = (rhs_sig[0] or "").lower()
+                lhs_int_like = lhs_ct == "int" or (
+                    lhs_ct not in {"float", "double", "string", "char *", "logical", "complex"}
+                    and not re.search(r"(?i)(\d\.\d|\.\d|[de][+\-]?\d|\breal\b|\bdble\b|\bfloat\b)", args[0])
+                )
+                rhs_int_like = rhs_ct == "int" or (
+                    rhs_ct not in {"float", "double", "string", "char *", "logical", "complex"}
+                    and not re.search(r"(?i)(\d\.\d|\.\d|[de][+\-]?\d|\breal\b|\bdble\b|\bfloat\b)", args[1])
+                )
+                if lhs_int_like and rhs_int_like:
+                    cmp = "<=" if nm == "min" else ">="
+                    return f"((({lhs_c}) {cmp} ({rhs_c})) ? ({lhs_c}) : ({rhs_c}))"
+                if real_type == "float":
+                    fun = "fminf" if nm == "min" else "fmaxf"
+                else:
+                    fun = "fmin" if nm == "min" else "fmax"
+                return f"{fun}({lhs_c}, {rhs_c})"
         if nm == "dot_product" and len(args) >= 2 and re.fullmatch(r"[a-z_]\w*", args[0], re.IGNORECASE) and re.fullmatch(r"[a-z_]\w*", args[1], re.IGNORECASE):
             x = args[0].lower()
             y = args[1].lower()
@@ -8792,6 +8830,7 @@ def _convert_expr(
     else:
         out = re.sub(r"(?i)\bmin\s*\(", "fmin(", out)
         out = re.sub(r"(?i)\bmax\s*\(", "fmax(", out)
+    out = _rewrite_float_minmax_to_int(out)
 
     for nm, vv in sorted(vars_map.items(), key=lambda kv: len(kv[0]), reverse=True):
         if (vv.ctype or "").lower() in _ACTIVE_DERIVED_TYPES and vv.is_pointer and not vv.is_array:
