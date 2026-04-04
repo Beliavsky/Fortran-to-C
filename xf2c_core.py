@@ -6620,6 +6620,15 @@ def _alloc_extent_names(name: str, rank: int) -> List[str]:
     return [f"__n_{base}_{k+1}" for k in range(rank)]
 
 
+def _malloc_count_expr(expr: str) -> str:
+    s = (expr or "").strip()
+    if not s:
+        return "(0)"
+    if s.startswith("(") and s.endswith(")"):
+        return s
+    return f"({s})"
+
+
 def _result_extent_names(name: str, rank: int) -> List[str]:
     if rank <= 1:
         return [f"__ret_{name.lower()}_n"]
@@ -11533,7 +11542,7 @@ def _transpile_unit(
                     )
                     out.append(
                         " " * indent
-                        + f"{ret_var.ctype} *{ret_name_c} = ({ret_var.ctype}*) malloc(sizeof({ret_var.ctype}) * {_drop_redundant_outer_parens(dim)});"
+                        + f"{ret_var.ctype} *{ret_name_c} = ({ret_var.ctype}*) malloc(sizeof({ret_var.ctype}) * {_malloc_count_expr(dim)});"
                     )
                     out.append(" " * indent + f"if (!{ret_name_c}) return NULL;")
                     if (ret_var.ctype or real_type).lower() == "char *":
@@ -11649,7 +11658,7 @@ def _transpile_unit(
                     continue
                 if _main_fixed_array_uses_heap(v):
                     dim = _dim_product_expr(v.dim or "1", vars_map, real_type)
-                    out.append(" " * indent + f"{nm} = ({v.ctype}*) malloc(sizeof({v.ctype}) * ({_drop_redundant_outer_parens(dim)}));")
+                    out.append(" " * indent + f"{nm} = ({v.ctype}*) malloc(sizeof({v.ctype}) * {_malloc_count_expr(dim)});")
                     out.append(" " * indent + f"if (!{nm}) {fail_stmt}")
                     if v.init is not None:
                         m_ctor_init = re.match(r"^\[\s*(.*)\s*\]$", v.init.strip())
