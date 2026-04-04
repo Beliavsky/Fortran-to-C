@@ -478,7 +478,7 @@ def _addressable_actual_expr(cexpr: str, cty: str, opt: bool = False, arrk: bool
         return "NULL"
     if arrk:
         t = cexpr.strip()
-        if t.startswith("&"):
+        if t.startswith("&") or t.startswith("({"):
             return t
         if re.match(r"^\(\([^()]+?\[\]\)\{.*\}\)$", t):
             return t
@@ -6708,6 +6708,33 @@ def _array_result_copy_length_expr(
     proc_arg_extent_names: Optional[Dict[str, List[str]]] = None,
     callee_key: Optional[str] = None,
 ) -> str:
+    def _section_size_expr(actual_txt: str) -> Optional[str]:
+        m_sec = _match_whole_name_call(_drop_redundant_outer_parens(actual_txt.strip()))
+        if m_sec is None:
+            return None
+        nm = m_sec[0].lower()
+        vv = vars_map.get(nm)
+        if vv is None or (not vv.is_array):
+            return None
+        dps = _resolved_dim_parts(vv, nm, assumed_extents)
+        idx_parts = _split_args_top_level(m_sec[1])
+        if len(idx_parts) != len(dps):
+            return None
+        counts: List[str] = []
+        for dim_i, idx_txt in enumerate(idx_parts):
+            if ":" in idx_txt:
+                sp = _split_colon_top_level(idx_txt.strip())
+                base_lo = _dim_lb_expr(dps[dim_i], vars_map, real_type, byref_scalars, assumed_extents)
+                base_ext = _dim_extent_expr(dps[dim_i], vars_map, real_type, byref_scalars, assumed_extents)
+                base_hi = f"(({base_lo}) + ({base_ext}) - 1)"
+                lo = _convert_expr((sp[0] if len(sp) >= 1 else "").strip() or base_lo, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                hi = _convert_expr((sp[1] if len(sp) >= 2 else "").strip() or base_hi, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                st = _convert_expr((sp[2] if len(sp) >= 3 else "").strip() or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                counts.append(_section_count_expr(lo, hi, st))
+        if not counts:
+            return None
+        return _dim_product_from_parts(counts, vars_map, real_type, byref_scalars, assumed_extents)
+
     if _is_dynamic_array_result(rv):
         return _result_length_expr(callee, rv, vars_map, real_type, byref_scalars, assumed_extents)
     dim = rv.dim or "1"
@@ -6716,6 +6743,14 @@ def _array_result_copy_length_expr(
         if formal_i < len(raw_args):
             actual_txt = raw_args[formal_i]
             dim = re.sub(rf"\b{re.escape(formal_nm)}\b", f"({actual_txt})", dim, flags=re.IGNORECASE)
+    def _rw_size(name: str, inner: str) -> Optional[str]:
+        if name.lower() != "size":
+            return None
+        parts = [x.strip() for x in _split_args_top_level(inner) if x.strip()]
+        if len(parts) != 1:
+            return None
+        return _section_size_expr(parts[0])
+    dim = _rewrite_named_calls(dim, _rw_size)
     dim = _rewrite_size_of_ctor_expr(dim)
     dim = _rewrite_size_intrinsics_in_expr(dim, vars_map, assumed_extents)
     return _simplify_int_expr_text(
@@ -7286,6 +7321,51 @@ def _expand_assumed_shape_actual_arg(
                 )
                 return extent_args, f"(({base_cty}[]){{{cinit}}})"
             return extent_args, _convert_expr(a_strip, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+        m_sec = _match_whole_name_call(a_strip)
+        if m_sec:
+            nm = m_sec[0].lower()
+            vv = vars_map.get(nm)
+            if vv is not None and vv.is_array:
+                dps = _resolved_dim_parts(vv, nm, assumed_extents)
+                idx_parts = _split_args_top_level(m_sec[1])
+                if len(dps) == len(exts) == len(idx_parts) == 2 and any(":" in p for p in idx_parts):
+                    sec_bounds: List[tuple[str, str, str]] = []
+                    idx_exprs: List[str] = []
+                    for dim_i, idx_txt in enumerate(idx_parts):
+                        sp = _split_colon_top_level(idx_txt.strip())
+                        base_lo = _dim_lb_expr(dps[dim_i], vars_map, real_type, byref_scalars, assumed_extents)
+                        base_ext = _dim_extent_expr(dps[dim_i], vars_map, real_type, byref_scalars, assumed_extents)
+                        base_hi = f"(({base_lo}) + ({base_ext}) - 1)"
+                        if ":" in idx_txt:
+                            lo = _convert_expr((sp[0] if len(sp) >= 1 else "").strip() or base_lo, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            hi = _convert_expr((sp[1] if len(sp) >= 2 else "").strip() or base_hi, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            st = _convert_expr((sp[2] if len(sp) >= 3 else "").strip() or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            sec_bounds.append((lo, hi, st))
+                            extent_args.append(_section_count_expr(lo, hi, st))
+                            loop_var = "__i_sec0" if dim_i == 0 else "__i_sec1"
+                            idx_exprs.append(f"(({lo}) + ({loop_var}) * ({st}))")
+                        else:
+                            scalar_idx = _convert_expr(idx_txt.strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            sec_bounds.append((scalar_idx, scalar_idx, "1"))
+                            extent_args.append("1")
+                            idx_exprs.append(scalar_idx)
+                    base_cty = dummy_ctype or vv.ctype or real_type
+                    lin_src = _fortran_sub_to_linear(idx_exprs, dps, vars_map, real_type, byref_scalars, assumed_extents)
+                    n0_expr = extent_args[0]
+                    n1_expr = extent_args[1]
+                    return extent_args, (
+                        "({ "
+                        f"int __n_sec0 = {n0_expr}; "
+                        f"int __n_sec1 = {n1_expr}; "
+                        f"{base_cty} *__tmp_sec = ({base_cty}*) malloc(sizeof({base_cty}) * (__n_sec0) * (__n_sec1)); "
+                        f"if (!__tmp_sec && (__n_sec0) * (__n_sec1) > 0) exit(1); "
+                        "for (int __i_sec1 = 0; __i_sec1 < __n_sec1; ++__i_sec1) { "
+                        "for (int __i_sec0 = 0; __i_sec0 < __n_sec0; ++__i_sec0) { "
+                        f"__tmp_sec[__i_sec0 + (__n_sec0) * __i_sec1] = {nm}[{lin_src}]; "
+                        "} "
+                        "} "
+                        "__tmp_sec; })"
+                    )
         m_id = re.match(r"^\s*([a-z_]\w*)\s*$", a_strip, re.IGNORECASE)
         if m_id:
             nm = m_id.group(1).lower()
@@ -13710,6 +13790,91 @@ def _transpile_unit(
             ):
                 continue
             if len(items) == 1:
+                call_info1 = _array_result_call_info(items[0], vars_map, real_type, preferred_rank=1)
+                if call_info1 is not None:
+                    callee1, av1, _ = call_info1
+                    m_call1 = re.match(r"^([a-z_]\w*)\s*\((.*)\)\s*$", items[0], re.IGNORECASE)
+                    raw_args1 = _split_args_top_level(m_call1.group(2).strip()) if m_call1 and m_call1.group(2).strip() else []
+                    if any(":" in a for a in raw_args1) and (av1.ctype or real_type).lower() != "char *":
+                        raw_args1 = _normalize_actual_args(callee1, raw_args1, _ACTIVE_PROC_ARG_NAMES)
+                        cargs1: List[str] = []
+                        section_extent_terms1: List[str] = []
+                        callee1_key = callee1
+                        extent_lists1 = (proc_arg_extent_names or {}).get(callee1_key, [])
+                        ctypes1 = _ACTIVE_PROC_ARG_CTYPES.get(callee1_key, [])
+                        opts1 = _ACTIVE_PROC_ARG_OPTIONAL.get(callee1_key, [])
+                        modes1 = _ACTIVE_PROC_ARG_MODES.get(callee1_key, [])
+                        is_arrs1 = _ACTIVE_PROC_ARG_IS_ARRAY.get(callee1_key, [])
+                        n_expected1 = max(len(modes1), len(opts1), len(ctypes1), len(is_arrs1), len(raw_args1))
+                        for k1 in range(n_expected1):
+                            exts1 = extent_lists1[k1] if k1 < len(extent_lists1) else []
+                            if k1 >= len(raw_args1):
+                                cargs1.extend(["0"] * len(exts1))
+                                cargs1.append("NULL" if (k1 < len(opts1) and opts1[k1]) else "0")
+                                continue
+                            a1 = raw_args1[k1]
+                            extent_args1, carg1 = _expand_assumed_shape_actual_arg(
+                                a1,
+                                exts1,
+                                vars_map,
+                                real_type,
+                                ctypes1[k1] if k1 < len(ctypes1) else None,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
+                            cargs1.extend(extent_args1)
+                            if ":" in a1 and extent_args1:
+                                section_extent_terms1.extend(extent_args1)
+                            mode1 = modes1[k1] if k1 < len(modes1) else "value"
+                            arrk1 = is_arrs1[k1] if k1 < len(is_arrs1) else False
+                            cty1 = _c_ctype_for_dummy(ctypes1[k1] if k1 < len(ctypes1) else real_type, real_type)
+                            if mode1 == "value":
+                                cargs1.append(carg1)
+                            else:
+                                m_id1 = re.match(r"^\s*([a-z_]\w*)\s*$", a1, re.IGNORECASE)
+                                if m_id1:
+                                    nm1 = m_id1.group(1).lower()
+                                    vv1 = vars_map.get(nm1)
+                                    if vv1 is not None:
+                                        cargs1.append(_pass_byref_actual_name(nm1, vv1, byref_scalars))
+                                        continue
+                                cargs1.append(_addressable_actual_expr(carg1, cty1, (k1 < len(opts1) and opts1[k1]), arrk1))
+                        out_len1 = (
+                            " * ".join(f"({t})" for t in section_extent_terms1)
+                            if section_extent_terms1 else
+                            _array_result_copy_length_expr(
+                                callee1,
+                                av1,
+                                raw_args1,
+                                _ACTIVE_PROC_ARG_NAMES,
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                                callee1_key,
+                            )
+                        )
+                        cargs1 = [
+                            _fixed_char_array_actual_expr(arg1, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            for arg1 in cargs1
+                        ]
+                        out.append(" " * indent + "{")
+                        out.append(" " * (indent + 3) + f"{av1.ctype} *__ld_arr_call = {callee1}({', '.join(cargs1)});")
+                        out.append(" " * (indent + 3) + "int __first = 1;")
+                        out.append(" " * (indent + 3) + f"for (int i_pr = 0; i_pr < {out_len1}; ++i_pr) {{")
+                        if (av1.ctype or real_type).lower() in {"int", "logical"}:
+                            out.append(" " * (indent + 6) + 'printf("%s%12d", __first ? "" : " ", __ld_arr_call[i_pr]);')
+                        else:
+                            out.append(" " * (indent + 6) + 'if (__first) printf("%13.6f", __ld_arr_call[i_pr]);')
+                            out.append(" " * (indent + 6) + 'else printf("    %13.6f", __ld_arr_call[i_pr]);')
+                        out.append(" " * (indent + 6) + "__first = 0;")
+                        out.append(" " * (indent + 3) + "}")
+                        out.append(" " * (indent + 3) + "free(__ld_arr_call);")
+                        out.append(" " * (indent + 3) + 'printf("\\n");')
+                        out.append(" " * indent + "}")
+                        continue
                 call_info0 = _array_result_call_info(items[0], vars_map, real_type, preferred_rank=2)
                 if call_info0 is not None:
                     callee0, av0, _ = call_info0
