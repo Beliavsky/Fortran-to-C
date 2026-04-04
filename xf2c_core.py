@@ -13100,18 +13100,21 @@ def _transpile_unit(
                             out.append(" " * (indent + 3) + "}")
                             out.append(" " * indent + "}")
                             continue
-                    m_lhs_char_elem = re.match(r"^([a-z_]\w*)\s*\(\s*([^,:()]+)\s*\)$", lhs_raw, re.IGNORECASE)
+                    m_lhs_char_elem = re.match(r"^([a-z_]\w*)\s*\((.*)\)\s*$", lhs_raw, re.IGNORECASE)
                     if m_lhs_char_elem:
                         lhs_nm = m_lhs_char_elem.group(1).lower()
                         lv = vars_map.get(lhs_nm)
                         if lv is not None and lv.is_array and (lv.ctype or "").lower() == "char *" and len(_dim_parts(lv.dim)) == 1:
-                            idx = _convert_expr(m_lhs_char_elem.group(2).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-                            if lv.is_allocatable or _is_assumed_shape(lv.dim):
-                                out.append(" " * indent + f"if ({cond}) assign_str_alloc(&{lhs_nm}[({idx}) - 1], {rhs});")
-                                continue
-                            if lv.char_len:
-                                out.append(" " * indent + f"if ({cond}) assign_str({lhs_nm}[({idx}) - 1], {_simplify_int_expr_text(lv.char_len)}, {rhs});")
-                                continue
+                            lhs_idx_text = (m_lhs_char_elem.group(2) or "").strip()
+                            lhs_idx_parts = _split_args_top_level(lhs_idx_text)
+                            if len(lhs_idx_parts) == 1 and not _split_colon_top_level(lhs_idx_parts[0].strip()):
+                                idx = _convert_expr(lhs_idx_text, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                if lhs_nm == ret_name_c or lv.is_allocatable or lv.is_pointer or _is_assumed_shape(lv.dim):
+                                    out.append(" " * indent + f"if ({cond}) assign_str_alloc(&{lhs_nm}[({idx}) - 1], {rhs});")
+                                    continue
+                                if lv.char_len:
+                                    out.append(" " * indent + f"if ({cond}) assign_str({lhs_nm}[({idx}) - 1], {_simplify_int_expr_text(lv.char_len)}, {rhs});")
+                                    continue
                     m_lhs_char = re.match(r"^([a-z_]\w*)$", lhs_raw, re.IGNORECASE)
                     if m_lhs_char:
                         lhs_nm = m_lhs_char.group(1).lower()
@@ -19301,27 +19304,37 @@ def _transpile_unit(
                     out.append(" " * indent + "}")
                     out.append(" " * indent + f"free({tmp});")
                     continue
-            m_lhs_char_elem = re.match(r"^([a-z_]\w*)\s*\(\s*([^,:()]+)\s*\)$", lhs_raw, re.IGNORECASE)
+            m_lhs_char_elem = re.match(r"^([a-z_]\w*)\s*\((.*)\)\s*$", lhs_raw, re.IGNORECASE)
             if m_lhs_char_elem:
                 lhs_nm = m_lhs_char_elem.group(1).lower()
                 lv = vars_map.get(lhs_nm)
                 if lv is not None and lv.is_array and len(_dim_parts(lv.dim)) == 1 and (((lv.ctype or "").lower() == "char *") or bool(lv.char_len)):
-                    idx = _convert_expr(m_lhs_char_elem.group(2).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-                    m_rhs_any_call = re.match(r"^\s*([a-z_]\w*)\s*\((.*)\)\s*$", rhs_raw, re.IGNORECASE)
-                    if m_rhs_any_call and any(proc_arg_optional.get(m_rhs_any_call.group(1).lower(), [])):
-                        args_rhs = _split_args_top_level(m_rhs_any_call.group(2).strip()) if m_rhs_any_call.group(2).strip() else []
-                        rhs = _convert_optional_call_expr(m_rhs_any_call.group(1), args_rhs)
+                    lhs_idx_text = (m_lhs_char_elem.group(2) or "").strip()
+                    lhs_idx_parts = _split_args_top_level(lhs_idx_text)
+                    if len(lhs_idx_parts) != 1 or _split_colon_top_level(lhs_idx_parts[0].strip()):
+                        lhs_idx_text = ""
+                    if lhs_idx_text:
+                        idx = _convert_expr(lhs_idx_text, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                     else:
-                        rhs = _convert_expr(rhs_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-                    if lv.is_allocatable or _is_assumed_shape(lv.dim):
-                        out.append(" " * indent + f"assign_str_alloc(&{lhs_nm}[({idx}) - 1], {rhs});")
-                        continue
-                    if lv.char_len:
-                        len_expr = _convert_char_len_expr(lv.char_len, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-                        if str(lv.char_len).strip() == "*":
-                            len_expr = f"((int) strlen({rhs}))"
-                        out.append(" " * indent + f"assign_str({lhs_nm}[({idx}) - 1], {len_expr}, {rhs});")
-                        continue
+                        idx = ""
+                    if not idx:
+                        pass
+                    else:
+                        m_rhs_any_call = re.match(r"^\s*([a-z_]\w*)\s*\((.*)\)\s*$", rhs_raw, re.IGNORECASE)
+                        if m_rhs_any_call and any(proc_arg_optional.get(m_rhs_any_call.group(1).lower(), [])):
+                            args_rhs = _split_args_top_level(m_rhs_any_call.group(2).strip()) if m_rhs_any_call.group(2).strip() else []
+                            rhs = _convert_optional_call_expr(m_rhs_any_call.group(1), args_rhs)
+                        else:
+                            rhs = _convert_expr(rhs_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        if lhs_nm == ret_name_c or lv.is_allocatable or lv.is_pointer or _is_assumed_shape(lv.dim):
+                            out.append(" " * indent + f"assign_str_alloc(&{lhs_nm}[({idx}) - 1], {rhs});")
+                            continue
+                        if lv.char_len:
+                            len_expr = _convert_char_len_expr(lv.char_len, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            if str(lv.char_len).strip() == "*":
+                                len_expr = f"((int) strlen({rhs}))"
+                            out.append(" " * indent + f"assign_str({lhs_nm}[({idx}) - 1], {len_expr}, {rhs});")
+                            continue
             m_lhs_char = re.match(r"^([a-z_]\w*)$", lhs_raw, re.IGNORECASE)
             if m_lhs_char:
                 lhs_nm = m_lhs_char.group(1).lower()
@@ -19682,6 +19695,30 @@ def _transpile_unit(
                     out.extend(post_lines)
                     out.append(" " * indent + "}")
                     continue
+            m_lhs_char_elem_fallback = re.match(r"^([a-z_]\w*)\s*\((.*)\)\s*$", lhs_raw, re.IGNORECASE)
+            if m_lhs_char_elem_fallback:
+                lhs_nm_fb = m_lhs_char_elem_fallback.group(1).lower()
+                lv_fb = vars_map.get(lhs_nm_fb)
+                if lv_fb is not None and lv_fb.is_array and len(_dim_parts(lv_fb.dim)) == 1 and (((lv_fb.ctype or "").lower() == "char *") or bool(lv_fb.char_len)):
+                    lhs_idx_text_fb = (m_lhs_char_elem_fallback.group(2) or "").strip()
+                    lhs_idx_parts_fb = _split_args_top_level(lhs_idx_text_fb)
+                    if len(lhs_idx_parts_fb) == 1 and not _split_colon_top_level(lhs_idx_parts_fb[0].strip()):
+                        idx_fb = _convert_expr(lhs_idx_text_fb, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        m_rhs_any_call_fb = re.match(r"^\s*([a-z_]\w*)\s*\((.*)\)\s*$", rhs_raw, re.IGNORECASE)
+                        if m_rhs_any_call_fb and any(proc_arg_optional.get(m_rhs_any_call_fb.group(1).lower(), [])):
+                            args_rhs_fb = _split_args_top_level(m_rhs_any_call_fb.group(2).strip()) if m_rhs_any_call_fb.group(2).strip() else []
+                            rhs_fb = _convert_optional_call_expr(m_rhs_any_call_fb.group(1), args_rhs_fb)
+                        else:
+                            rhs_fb = _convert_expr(rhs_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        if lhs_nm_fb == ret_name_c or lv_fb.is_allocatable or lv_fb.is_pointer or _is_assumed_shape(lv_fb.dim):
+                            out.append(" " * indent + f"assign_str_alloc(&{lhs_nm_fb}[({idx_fb}) - 1], {rhs_fb});")
+                            continue
+                        if lv_fb.char_len:
+                            len_expr_fb = _convert_char_len_expr(lv_fb.char_len, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            if str(lv_fb.char_len).strip() == "*":
+                                len_expr_fb = f"((int) strlen({rhs_fb}))"
+                            out.append(" " * indent + f"assign_str({lhs_nm_fb}[({idx_fb}) - 1], {len_expr_fb}, {rhs_fb});")
+                            continue
             lhs = _convert_expr(lhs_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             m_rhs_any_call = re.match(r"^\s*([a-z_]\w*)\s*\((.*)\)\s*$", rhs_raw, re.IGNORECASE)
             if m_rhs_any_call and any(proc_arg_optional.get(m_rhs_any_call.group(1).lower(), [])):
@@ -19689,6 +19726,21 @@ def _transpile_unit(
                 rhs = _convert_optional_call_expr(m_rhs_any_call.group(1), args_rhs)
             else:
                 rhs = _convert_expr(rhs_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            m_lhs_c_char_elem = re.match(r"^([a-z_]\w*)\[(.*)\]$", lhs, re.IGNORECASE)
+            if m_lhs_c_char_elem:
+                lhs_nm_c = m_lhs_c_char_elem.group(1).lower()
+                lv_c = vars_map.get(lhs_nm_c)
+                if lv_c is not None and lv_c.is_array and len(_dim_parts(lv_c.dim)) == 1 and (((lv_c.ctype or "").lower() == "char *") or bool(lv_c.char_len)):
+                    lhs_idx_c = (m_lhs_c_char_elem.group(2) or "").strip()
+                    if lhs_nm_c == ret_name_c or lv_c.is_allocatable or lv_c.is_pointer or _is_assumed_shape(lv_c.dim):
+                        out.append(" " * indent + f"assign_str_alloc(&{lhs_nm_c}[{lhs_idx_c}], {rhs});")
+                        continue
+                    if lv_c.char_len:
+                        len_expr_c = _convert_char_len_expr(lv_c.char_len, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        if str(lv_c.char_len).strip() == "*":
+                            len_expr_c = f"((int) strlen({rhs}))"
+                        out.append(" " * indent + f"assign_str({lhs_nm_c}[{lhs_idx_c}], {len_expr_c}, {rhs});")
+                        continue
             out.append(" " * indent + f"{lhs} = {rhs};")
             continue
 
