@@ -3382,6 +3382,47 @@ def _emit_basic_formatted_items_output(
                     out.append(' ' * indent + 'printf("\\n");')
                     return True
     if repeat_group is not None and len(items) == 1:
+        m_arr_only = re.match(r'^([a-z_]\w*)$', items[0].strip(), re.IGNORECASE)
+        if m_arr_only:
+            arr = m_arr_only.group(1).lower()
+            av = vars_map.get(arr)
+            if av is not None and av.is_array:
+                dparts = _resolved_dim_parts(av, arr, assumed_extents)
+                npr = _dim_product_from_parts(dparts, vars_map, real_type, byref_scalars, assumed_extents)
+                ctype = (av.ctype or real_type).lower()
+                for tok in fixed_toks:
+                    kind = tok.get('kind')
+                    if kind == 'space':
+                        nsp = int(tok.get('count', 1))
+                        lit = (' ' * nsp).replace('\\', '\\\\').replace('"', '\\"')
+                        out.append(' ' * indent + f'printf("%s", "{lit}");')
+                    elif kind == 'newline':
+                        nlb = int(tok.get('count', 1))
+                        for _ in range(nlb):
+                            out.append(' ' * indent + 'printf("\\n");')
+                    elif kind == 'literal':
+                        lit = str(tok.get('text', '')).replace('\\', '\\\\').replace('"', '\\"')
+                        out.append(' ' * indent + f'printf("%s", "{lit}");')
+                out.append(' ' * indent + f'for (int __i_fmt = 0; __i_fmt < {npr}; ++__i_fmt) {{')
+                for tok in repeat_group:
+                    kind = tok.get('kind')
+                    if kind == 'space':
+                        nsp = int(tok.get('count', 1))
+                        lit = (' ' * nsp).replace('\\', '\\\\').replace('"', '\\"')
+                        out.append(' ' * (indent + 3) + f'printf("%s", "{lit}");')
+                    elif kind == 'newline':
+                        nlb = int(tok.get('count', 1))
+                        for _ in range(nlb):
+                            out.append(' ' * (indent + 3) + 'printf("\\n");')
+                    elif kind == 'literal':
+                        lit = str(tok.get('text', '')).replace('\\', '\\\\').replace('"', '\\"')
+                        out.append(' ' * (indent + 3) + f'printf("%s", "{lit}");')
+                    elif kind == 'data':
+                        pf = _printf_fmt_for_basic_format_token(tok, ctype).replace('\\', '\\\\').replace('"', '\\"')
+                        out.append(' ' * (indent + 3) + f'printf("{pf}", {arr}[__i_fmt]);')
+                out.append(' ' * indent + '}')
+                out.append(' ' * indent + 'printf("\\n");')
+                return True
         m_row_only = re.match(r'^([a-z_]\w*)\s*\(\s*([^,\)]*)\s*,\s*:\s*\)$', items[0].strip(), re.IGNORECASE)
         m_col_only = re.match(r'^([a-z_]\w*)\s*\(\s*:\s*,\s*([^,\)]*)\s*\)$', items[0].strip(), re.IGNORECASE)
         m_sec_only = m_row_only or m_col_only
@@ -3468,7 +3509,7 @@ def _emit_basic_formatted_items_output(
         if m_arr:
             an = m_arr.group(1).lower()
             av = vars_map.get(an)
-            if av is not None and av.is_array and len(_resolved_dim_parts(av, an, assumed_extents)) == 1:
+            if av is not None and av.is_array:
                 return _emit_formatted_1d_array_output(out, indent, an, av, fmt_text, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
         m_ctor = re.match(r'^\[\s*(.*)\s*\]$', items[0])
         if m_ctor:
@@ -17367,7 +17408,16 @@ def _transpile_unit(
                 lhs_nm_sec = m_lhs_row.group(1).lower()
                 lv_sec = vars_map.get(lhs_nm_sec)
                 if lv_sec is not None and lv_sec.is_array and len(_dim_parts(lv_sec.dim)) == 2:
-                    dparts2 = _dim_parts(lv_sec.dim)
+                    dparts2 = _resolved_dim_parts(lv_sec, lhs_nm_sec, assumed_extents)
+                    if any(_dim_part_is_assumed_shape(p) for p in dparts2):
+                        if lhs_nm_sec in proc_args:
+                            ext_names_sec = _dummy_array_extent_names(unit_name_l, lhs_nm_sec, len(dparts2))
+                        else:
+                            ext_names_sec = _alloc_extent_names(lhs_nm_sec, len(dparts2))
+                        dparts2 = [
+                            (ext_names_sec[k] if k < len(ext_names_sec) else p) if _dim_part_is_assumed_shape(p) else p
+                            for k, p in enumerate(dparts2)
+                        ]
                     row = _convert_expr((m_lhs_row.group(2) or "").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                     ncol = _convert_expr(dparts2[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                     d1 = _simplify_int_expr_text(_rewrite_float_minmax_to_int(_convert_expr(dparts2[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)))
@@ -17806,7 +17856,10 @@ def _transpile_unit(
                 if lv_sec is not None and lv_sec.is_array and len(_dim_parts(lv_sec.dim)) == 2:
                     dparts2 = _resolved_dim_parts(lv_sec, lhs_nm_sec, assumed_extents)
                     if any(_dim_part_is_assumed_shape(p) for p in dparts2):
-                        ext_names_sec = _alloc_extent_names(lhs_nm_sec, len(dparts2))
+                        if lhs_nm_sec in proc_args:
+                            ext_names_sec = _dummy_array_extent_names(unit_name_l, lhs_nm_sec, len(dparts2))
+                        else:
+                            ext_names_sec = _alloc_extent_names(lhs_nm_sec, len(dparts2))
                         dparts2 = [
                             (ext_names_sec[k] if k < len(ext_names_sec) else p) if _dim_part_is_assumed_shape(p) else p
                             for k, p in enumerate(dparts2)
@@ -17887,7 +17940,10 @@ def _transpile_unit(
                 if lv_sec is not None and lv_sec.is_array and len(_dim_parts(lv_sec.dim)) == 2:
                     dparts2 = _resolved_dim_parts(lv_sec, lhs_nm_sec, assumed_extents)
                     if any(_dim_part_is_assumed_shape(p) for p in dparts2):
-                        ext_names_sec = _alloc_extent_names(lhs_nm_sec, len(dparts2))
+                        if lhs_nm_sec in proc_args:
+                            ext_names_sec = _dummy_array_extent_names(unit_name_l, lhs_nm_sec, len(dparts2))
+                        else:
+                            ext_names_sec = _alloc_extent_names(lhs_nm_sec, len(dparts2))
                         dparts2 = [
                             (ext_names_sec[k] if k < len(ext_names_sec) else p) if _dim_part_is_assumed_shape(p) else p
                             for k, p in enumerate(dparts2)
