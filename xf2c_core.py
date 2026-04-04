@@ -17550,8 +17550,11 @@ def _transpile_unit(
                         if m_shp_ctor:
                             shp_items = [x.strip() for x in _split_args_top_level(m_shp_ctor.group(1)) if x.strip()]
                         else:
+                            shp_ctor_items = _array_constructor_items(shp_raw)
+                            if shp_ctor_items is not None:
+                                shp_items = [x.strip() for x in shp_ctor_items if x.strip()]
                             m_shp_call = re.match(r"^\s*shape\s*\((.*)\)\s*$", shp_raw, re.IGNORECASE)
-                            if m_shp_call:
+                            if shp_items is None and m_shp_call:
                                 shp_vals = _shape_like_intrinsic_values(
                                     "shape",
                                     [x.strip() for x in _split_args_top_level(m_shp_call.group(1)) if x.strip()],
