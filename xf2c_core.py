@@ -13710,6 +13710,85 @@ def _transpile_unit(
             ):
                 continue
             if len(items) == 1:
+                call_info0 = _array_result_call_info(items[0], vars_map, real_type, preferred_rank=2)
+                if call_info0 is not None:
+                    callee0, av0, _ = call_info0
+                    if (av0.ctype or real_type).lower() != "char *":
+                        m_call0 = re.match(r"^([a-z_]\w*)\s*\((.*)\)\s*$", items[0], re.IGNORECASE)
+                        raw_args0 = _split_args_top_level(m_call0.group(2).strip()) if m_call0 and m_call0.group(2).strip() else []
+                        raw_args0 = _normalize_actual_args(callee0, raw_args0, _ACTIVE_PROC_ARG_NAMES)
+                        cargs0: List[str] = []
+                        callee0_key = callee0
+                        extent_lists0 = (proc_arg_extent_names or {}).get(callee0_key, [])
+                        ctypes0 = _ACTIVE_PROC_ARG_CTYPES.get(callee0_key, [])
+                        opts0 = _ACTIVE_PROC_ARG_OPTIONAL.get(callee0_key, [])
+                        modes0 = _ACTIVE_PROC_ARG_MODES.get(callee0_key, [])
+                        is_arrs0 = _ACTIVE_PROC_ARG_IS_ARRAY.get(callee0_key, [])
+                        n_expected0 = max(len(modes0), len(opts0), len(ctypes0), len(is_arrs0), len(raw_args0))
+                        for k0 in range(n_expected0):
+                            exts0 = extent_lists0[k0] if k0 < len(extent_lists0) else []
+                            if k0 >= len(raw_args0):
+                                cargs0.extend(["0"] * len(exts0))
+                                cargs0.append("NULL" if (k0 < len(opts0) and opts0[k0]) else "0")
+                                continue
+                            a0 = raw_args0[k0]
+                            extent_args0, carg0 = _expand_assumed_shape_actual_arg(
+                                a0,
+                                exts0,
+                                vars_map,
+                                real_type,
+                                ctypes0[k0] if k0 < len(ctypes0) else None,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
+                            cargs0.extend(extent_args0)
+                            mode0 = modes0[k0] if k0 < len(modes0) else "value"
+                            arrk0 = is_arrs0[k0] if k0 < len(is_arrs0) else False
+                            cty0 = _c_ctype_for_dummy(ctypes0[k0] if k0 < len(ctypes0) else real_type, real_type)
+                            if mode0 == "value":
+                                cargs0.append(carg0)
+                            else:
+                                m_id0 = re.match(r"^\s*([a-z_]\w*)\s*$", a0, re.IGNORECASE)
+                                if m_id0:
+                                    nm0 = m_id0.group(1).lower()
+                                    vv0 = vars_map.get(nm0)
+                                    if vv0 is not None:
+                                        cargs0.append(_pass_byref_actual_name(nm0, vv0, byref_scalars))
+                                        continue
+                                cargs0.append(_addressable_actual_expr(carg0, cty0, (k0 < len(opts0) and opts0[k0]), arrk0))
+                        out_len0 = _array_result_copy_length_expr(
+                            callee0,
+                            av0,
+                            raw_args0,
+                            _ACTIVE_PROC_ARG_NAMES,
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                            callee0_key,
+                        )
+                        cargs0 = [
+                            _fixed_char_array_actual_expr(arg0, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            for arg0 in cargs0
+                        ]
+                        arr_ctype0 = (av0.ctype or real_type).lower()
+                        out.append(" " * indent + "{")
+                        out.append(" " * (indent + 3) + f"{av0.ctype} *__ld_arr_call = {callee0}({', '.join(cargs0)});")
+                        out.append(" " * (indent + 3) + "int __first = 1;")
+                        out.append(" " * (indent + 3) + f"for (int i_pr = 0; i_pr < {out_len0}; ++i_pr) {{")
+                        if arr_ctype0 in {"int", "logical"}:
+                            out.append(" " * (indent + 6) + 'printf("%s%12d", __first ? "" : " ", __ld_arr_call[i_pr]);')
+                        else:
+                            out.append(" " * (indent + 6) + 'if (__first) printf("%13.6f", __ld_arr_call[i_pr]);')
+                            out.append(" " * (indent + 6) + 'else printf("    %13.6f", __ld_arr_call[i_pr]);')
+                        out.append(" " * (indent + 6) + "__first = 0;")
+                        out.append(" " * (indent + 3) + "}")
+                        out.append(" " * (indent + 3) + "free(__ld_arr_call);")
+                        out.append(" " * (indent + 3) + 'printf("\\n");')
+                        out.append(" " * indent + "}")
+                        continue
                 m_red_arr_call = re.match(r"^\s*(sum|product|minval|maxval|count|all|any|size)\s*\((.*)\)\s*$", items[0], re.IGNORECASE)
                 if m_red_arr_call:
                     red_nm = m_red_arr_call.group(1).lower()
