@@ -17683,6 +17683,54 @@ def _transpile_unit(
                     out.append(" " * (indent + 3) + f"{lhs_nm_sec}[p_fill + ({d1}) * ((({col}) - 1))] = {rhs};")
                     out.append(" " * indent + "}")
                     continue
+            m_lhs_rect_sec = re.match(
+                r"^([a-z_]\w*)\s*\(\s*([^:,\)]*)\s*:\s*([^:,\)]*)(?:\s*:\s*([^,)\s]+))?\s*,\s*([^:,\)]*)\s*:\s*([^:,\)]*)(?:\s*:\s*([^)]+))?\s*\)$",
+                lhs_raw,
+                re.IGNORECASE,
+            )
+            if m_lhs_rect_sec:
+                lhs_nm_sec = m_lhs_rect_sec.group(1).lower()
+                lv_sec = vars_map.get(lhs_nm_sec)
+                if lv_sec is not None and lv_sec.is_array and len(_dim_parts(lv_sec.dim)) == 2:
+                    dparts2 = _resolved_dim_parts(lv_sec, lhs_nm_sec, assumed_extents)
+                    base_lo1 = _dim_lb_expr(dparts2[0], vars_map, real_type, byref_scalars, assumed_extents)
+                    base_ext1 = _dim_extent_expr(dparts2[0], vars_map, real_type, byref_scalars, assumed_extents)
+                    base_hi1 = f"(({base_lo1}) + ({base_ext1}) - 1)"
+                    base_lo2 = _dim_lb_expr(dparts2[1], vars_map, real_type, byref_scalars, assumed_extents)
+                    base_ext2 = _dim_extent_expr(dparts2[1], vars_map, real_type, byref_scalars, assumed_extents)
+                    base_hi2 = f"(({base_lo2}) + ({base_ext2}) - 1)"
+                    lo1 = _convert_expr((m_lhs_rect_sec.group(2) or "").strip() or base_lo1, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    hi1 = _convert_expr((m_lhs_rect_sec.group(3) or "").strip() or base_hi1, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    st1 = _convert_expr((m_lhs_rect_sec.group(4) or "").strip() or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    lo2 = _convert_expr((m_lhs_rect_sec.group(5) or "").strip() or base_lo2, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    hi2 = _convert_expr((m_lhs_rect_sec.group(6) or "").strip() or base_hi2, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    st2 = _convert_expr((m_lhs_rect_sec.group(7) or "").strip() or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    rhs = _convert_expr(
+                        rhs_raw,
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+                    rhs_decl_cty = lv_sec.ctype or real_type
+                    lhs_idx = _fortran_sub_to_linear(
+                        [f"(({lo1}) + (i1_fill * ({st1})))", f"(({lo2}) + (i2_fill * ({st2})))"],
+                        dparts2,
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                    )
+                    out.append(" " * indent + "{")
+                    out.append(" " * (indent + 3) + f"{rhs_decl_cty} __rhs_scalar = {rhs};")
+                    out.append(" " * (indent + 3) + f"for (int i2_fill = 0; i2_fill < {_section_count_expr(lo2, hi2, st2)}; ++i2_fill) {{")
+                    out.append(" " * (indent + 6) + f"for (int i1_fill = 0; i1_fill < {_section_count_expr(lo1, hi1, st1)}; ++i1_fill) {{")
+                    out.append(" " * (indent + 9) + f"{lhs_nm_sec}[{lhs_idx}] = __rhs_scalar;")
+                    out.append(" " * (indent + 6) + "}")
+                    out.append(" " * (indent + 3) + "}")
+                    out.append(" " * indent + "}")
+                    continue
             m_lhs_row_sec = re.match(
                 r"^([a-z_]\w*)\s*\(\s*([^,()]+)\s*,\s*([^:,\)]*)\s*:\s*([^:,\)]*)(?:\s*:\s*([^)]+))?\s*\)$",
                 lhs_raw,
@@ -17728,6 +17776,36 @@ def _transpile_unit(
                         out.append(" " * (indent + 3) + f"{lhs_nm_sec}[{lhs_idx}] = {rhs};")
                         out.append(" " * indent + "}")
                         continue
+                    rhs = _convert_expr(
+                        rhs_raw,
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+                    rhs_cty, rhs_is_array, _rhs_rank = _infer_actual_signature(rhs_raw, vars_map, real_type)
+                    rhs_decl_cty = rhs_cty or lv_sec.ctype or real_type
+                    lhs_idx = _fortran_sub_to_linear(
+                        [row_expr, f"(({lo}) + (p_fill * ({st})))"],
+                        dparts2,
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                    )
+                    if not rhs_is_array:
+                        out.append(" " * indent + "{")
+                        out.append(" " * (indent + 3) + f"{rhs_decl_cty} __rhs_scalar = {rhs};")
+                        out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < {_section_count_expr(lo, hi, st)}; ++p_fill) {{")
+                        out.append(" " * (indent + 6) + f"{lhs_nm_sec}[{lhs_idx}] = __rhs_scalar;")
+                        out.append(" " * (indent + 3) + "}")
+                        out.append(" " * indent + "}")
+                    else:
+                        out.append(" " * indent + f"for (int p_fill = 0; p_fill < {_section_count_expr(lo, hi, st)}; ++p_fill) {{")
+                        out.append(" " * (indent + 3) + f"{lhs_nm_sec}[{lhs_idx}] = {rhs};")
+                        out.append(" " * indent + "}")
+                    continue
             m_lhs_col_sec = re.match(
                 r"^([a-z_]\w*)\s*\(\s*([^:,\)]*)\s*:\s*([^:,\)]*)(?:\s*:\s*([^)]+))?\s*,\s*([^,()]+)\s*\)$",
                 lhs_raw,
@@ -17781,6 +17859,8 @@ def _transpile_unit(
                         assumed_extents,
                         proc_arg_extent_names,
                     )
+                    rhs_cty, rhs_is_array, _rhs_rank = _infer_actual_signature(rhs_raw, vars_map, real_type)
+                    rhs_decl_cty = rhs_cty or lv_sec.ctype or real_type
                     lhs_idx = _fortran_sub_to_linear(
                         [f"(({lo}) + (p_fill * ({st})))", col_expr],
                         dparts2,
@@ -17789,9 +17869,17 @@ def _transpile_unit(
                         byref_scalars,
                         assumed_extents,
                     )
-                    out.append(" " * indent + f"for (int p_fill = 0; p_fill < {_section_count_expr(lo, hi, st)}; ++p_fill) {{")
-                    out.append(" " * (indent + 3) + f"{lhs_nm_sec}[{lhs_idx}] = {rhs};")
-                    out.append(" " * indent + "}")
+                    if not rhs_is_array:
+                        out.append(" " * indent + "{")
+                        out.append(" " * (indent + 3) + f"{rhs_decl_cty} __rhs_scalar = {rhs};")
+                        out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < {_section_count_expr(lo, hi, st)}; ++p_fill) {{")
+                        out.append(" " * (indent + 6) + f"{lhs_nm_sec}[{lhs_idx}] = __rhs_scalar;")
+                        out.append(" " * (indent + 3) + "}")
+                        out.append(" " * indent + "}")
+                    else:
+                        out.append(" " * indent + f"for (int p_fill = 0; p_fill < {_section_count_expr(lo, hi, st)}; ++p_fill) {{")
+                        out.append(" " * (indent + 3) + f"{lhs_nm_sec}[{lhs_idx}] = {rhs};")
+                        out.append(" " * indent + "}")
                     continue
             m_lhs_sec = re.match(
                 r"^([a-z_]\w*)\s*\(\s*([^:,\)]*)\s*:\s*([^:,\)]*)(?:\s*:\s*([^)]+))?\s*\)$",
@@ -18226,14 +18314,42 @@ def _transpile_unit(
                     rhs_has_array_result_call = _extract_single_array_result_call_expr(rhs_raw, vars_map, real_type) is not None
                     if rhs_view is not None and lhs_rank == 1 and (not rhs_has_scalar_sum) and (not rhs_has_array_result_call):
                         rhs, rhs_extent, _ = rhs_view
-                        if lv_arr.is_allocatable:
-                            out.append(" " * indent + f"if ({lhs_nm_arr}) free({lhs_nm_arr});")
-                            out.append(" " * indent + f"{lhs_nm_arr} = ({lv_arr.ctype}*) malloc(sizeof({lv_arr.ctype}) * ({rhs_extent}));")
-                            out.append(" " * indent + f"if (!{lhs_nm_arr} && ({rhs_extent}) > 0) {fail_stmt}")
-                            for en in _alloc_extent_names(lhs_nm_arr, 1):
-                                out.append(" " * indent + f"{en} = {rhs_extent};")
-                        out.append(" " * indent + f"for (int p_fill = 0; p_fill < ({rhs_extent}); ++p_fill) {{")
-                        out.append(" " * (indent + 3) + f"{lhs_nm_arr}[p_fill] = {rhs};")
+                        out.append(" " * indent + "{")
+                        if (lv_arr.ctype or "").lower() == "char *":
+                            out.append(" " * (indent + 3) + "char **__rhs_tmp = (char**) malloc(sizeof(char*) * (" + rhs_extent + "));")
+                            out.append(" " * (indent + 3) + f"if (!__rhs_tmp && ({rhs_extent}) > 0) {fail_stmt}")
+                            out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < ({rhs_extent}); ++p_fill) __rhs_tmp[p_fill] = NULL;")
+                            out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < ({rhs_extent}); ++p_fill) assign_str_alloc(&__rhs_tmp[p_fill], {rhs});")
+                            if lv_arr.is_allocatable:
+                                out.append(" " * (indent + 3) + f"if ({lhs_nm_arr}) free_str_array({lhs_nm_arr}, {_alloc_len_name(lhs_nm_arr)});")
+                                out.append(" " * (indent + 3) + f"{lhs_nm_arr} = (char**) malloc(sizeof(char*) * ({rhs_extent}));")
+                                out.append(" " * (indent + 3) + f"if (!{lhs_nm_arr} && ({rhs_extent}) > 0) {fail_stmt}")
+                                out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < ({rhs_extent}); ++p_fill) {lhs_nm_arr}[p_fill] = NULL;")
+                                for en in _alloc_extent_names(lhs_nm_arr, 1):
+                                    out.append(" " * (indent + 3) + f"{en} = {rhs_extent};")
+                            out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < ({rhs_extent}); ++p_fill) {{")
+                            if lhs_nm_arr == ret_name_c:
+                                out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_arr}[p_fill], __rhs_tmp[p_fill]);")
+                            elif lv_arr.is_allocatable or lv_arr.is_pointer or _is_assumed_shape(lv_arr.dim):
+                                out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_arr}[p_fill], __rhs_tmp[p_fill]);")
+                            elif lv_arr.char_len:
+                                out.append(" " * (indent + 6) + f"assign_str({lhs_nm_arr}[p_fill], {_convert_expr(lv_arr.char_len, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)}, __rhs_tmp[p_fill]);")
+                            else:
+                                out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_arr}[p_fill], __rhs_tmp[p_fill]);")
+                            out.append(" " * (indent + 3) + "}")
+                            out.append(" " * (indent + 3) + f"if (__rhs_tmp) free_str_array(__rhs_tmp, {rhs_extent});")
+                        else:
+                            out.append(" " * (indent + 3) + f"{lv_arr.ctype} *__rhs_tmp = ({lv_arr.ctype}*) malloc(sizeof({lv_arr.ctype}) * ({rhs_extent}));")
+                            out.append(" " * (indent + 3) + f"if (!__rhs_tmp && ({rhs_extent}) > 0) {fail_stmt}")
+                            out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < ({rhs_extent}); ++p_fill) __rhs_tmp[p_fill] = {rhs};")
+                            if lv_arr.is_allocatable:
+                                out.append(" " * (indent + 3) + f"if ({lhs_nm_arr}) free({lhs_nm_arr});")
+                                out.append(" " * (indent + 3) + f"{lhs_nm_arr} = ({lv_arr.ctype}*) malloc(sizeof({lv_arr.ctype}) * ({rhs_extent}));")
+                                out.append(" " * (indent + 3) + f"if (!{lhs_nm_arr} && ({rhs_extent}) > 0) {fail_stmt}")
+                                for en in _alloc_extent_names(lhs_nm_arr, 1):
+                                    out.append(" " * (indent + 3) + f"{en} = {rhs_extent};")
+                            out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < ({rhs_extent}); ++p_fill) {lhs_nm_arr}[p_fill] = __rhs_tmp[p_fill];")
+                            out.append(" " * (indent + 3) + "free(__rhs_tmp);")
                         out.append(" " * indent + "}")
                         continue
                     if m_rhs_call_whole:
