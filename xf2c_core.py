@@ -8473,7 +8473,8 @@ def _convert_expr(
         if nm in {"minloc", "maxloc", "findloc"} and len(args) >= 1:
             return None
         if nm == "len" and len(args) >= 1:
-            arg0 = args[0].strip().lower()
+            arg0_raw = args[0].strip()
+            arg0 = arg0_raw.lower()
             vv = vars_map.get(arg0)
             if vv is not None and (vv.ctype or '').lower() == 'char *':
                 if vv.char_len and ":" not in vv.char_len and vv.char_len.strip() != "*":
@@ -8493,6 +8494,15 @@ def _convert_expr(
                     if ext0 is not None:
                         return f"((({ext0}) > 0) ? ((int) strlen({carg}[0])) : 0)"
                 return f"((int) strlen({carg}))"
+            m_elem = _match_whole_name_call(arg0_raw)
+            if m_elem is not None:
+                arr_nm = m_elem[0].lower()
+                vv_arr = vars_map.get(arr_nm)
+                if vv_arr is not None and vv_arr.is_array and (vv_arr.ctype or '').lower() == 'char *':
+                    if vv_arr.char_len and ":" not in vv_arr.char_len and vv_arr.char_len.strip() != "*":
+                        return _convert_char_len_expr(vv_arr.char_len, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    carg = _convert_expr(arg0_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    return f"((int) strlen({carg}))"
             if _is_fortran_string_literal(args[0].strip()):
                 return str(len(_unquote_fortran_string_literal(args[0].strip())))
             carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
@@ -18861,7 +18871,9 @@ def _transpile_unit(
                         out.append(" " * indent + f"if ({st} > 0) {{")
                         out.append(" " * (indent + 3) + f"for (int i_fill = {lo}, p_fill = 0; p_fill < ({rhs_extent}); i_fill += {st}, ++p_fill) {{")
                         if (lv_sec.ctype or "").lower() == "char *":
-                            if lv_sec.is_allocatable or _is_assumed_shape(lv_sec.dim):
+                            if lhs_nm_sec == ret_name_c:
+                                out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {rhs});")
+                            elif lv_sec.is_allocatable or _is_assumed_shape(lv_sec.dim):
                                 out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {rhs});")
                             elif lv_sec.char_len:
                                 out.append(" " * (indent + 6) + f"assign_str({lhs_nm_sec}[i_fill - 1], {_simplify_int_expr_text(lv_sec.char_len)}, {rhs});")
@@ -18873,7 +18885,9 @@ def _transpile_unit(
                         out.append(" " * indent + "} else {")
                         out.append(" " * (indent + 3) + f"for (int i_fill = {lo}, p_fill = 0; p_fill < ({rhs_extent}); i_fill += {st}, ++p_fill) {{")
                         if (lv_sec.ctype or "").lower() == "char *":
-                            if lv_sec.is_allocatable or _is_assumed_shape(lv_sec.dim):
+                            if lhs_nm_sec == ret_name_c:
+                                out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {rhs});")
+                            elif lv_sec.is_allocatable or _is_assumed_shape(lv_sec.dim):
                                 out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {rhs});")
                             elif lv_sec.char_len:
                                 out.append(" " * (indent + 6) + f"assign_str({lhs_nm_sec}[i_fill - 1], {_simplify_int_expr_text(lv_sec.char_len)}, {rhs});")
@@ -18955,7 +18969,9 @@ def _transpile_unit(
                             out.append(" " * indent + f"if ({st} > 0) {{")
                             out.append(" " * (indent + 3) + f"for (int i_fill = {lo}, p_fill = 0; p_fill < ({rhs_extent}); i_fill += {st}, ++p_fill) {{")
                             if (lv_sec.ctype or "").lower() == "char *":
-                                if lv_sec.is_allocatable or _is_assumed_shape(lv_sec.dim):
+                                if lhs_nm_sec == ret_name_c:
+                                    out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {whole_rhs_name}[p_fill]);")
+                                elif lv_sec.is_allocatable or _is_assumed_shape(lv_sec.dim):
                                     out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {whole_rhs_name}[p_fill]);")
                                 elif lv_sec.char_len:
                                     out.append(" " * (indent + 6) + f"assign_str({lhs_nm_sec}[i_fill - 1], {_simplify_int_expr_text(lv_sec.char_len)}, {whole_rhs_name}[p_fill]);")
@@ -18967,7 +18983,9 @@ def _transpile_unit(
                             out.append(" " * indent + "} else {")
                             out.append(" " * (indent + 3) + f"for (int i_fill = {lo}, p_fill = 0; p_fill < ({rhs_extent}); i_fill += {st}, ++p_fill) {{")
                             if (lv_sec.ctype or "").lower() == "char *":
-                                if lv_sec.is_allocatable or _is_assumed_shape(lv_sec.dim):
+                                if lhs_nm_sec == ret_name_c:
+                                    out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {whole_rhs_name}[p_fill]);")
+                                elif lv_sec.is_allocatable or _is_assumed_shape(lv_sec.dim):
                                     out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {whole_rhs_name}[p_fill]);")
                                 elif lv_sec.char_len:
                                     out.append(" " * (indent + 6) + f"assign_str({lhs_nm_sec}[i_fill - 1], {_simplify_int_expr_text(lv_sec.char_len)}, {whole_rhs_name}[p_fill]);")
