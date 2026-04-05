@@ -7225,6 +7225,13 @@ def _rewrite_assumed_shape_calls(
             i = p + 1
             continue
         raw_args = _split_args_top_level(inner) if inner.strip() else []
+        # Skip calls already lowered by the generic/optional-call path. Those
+        # calls already include synthesized extent arguments, so rewriting them
+        # again would prepend bogus placeholder extents like `1, 1, ...`.
+        if len(raw_args) != len(ex_lists):
+            out.append(expr[i : p + 1])
+            i = p + 1
+            continue
         new_args: List[str] = []
         ctype_lists = _ACTIVE_PROC_ARG_CTYPES.get(callee, [])
         temp_specs: List[tuple[str, str, str, str, str, str]] = []
@@ -8018,6 +8025,38 @@ def _convert_expr(
     def _rewrite_intrinsic_call(name: str, inner: str) -> Optional[str]:
         nm = name.lower()
         args = [x.strip() for x in _split_args_top_level(inner) if x.strip()]
+        def _shape_compare_parts(arg_text: str) -> Optional[tuple[List[str], str, List[str]]]:
+            hit = _find_top_level_binary_operator(arg_text, ["==", "/=", "!="])
+            if hit is None:
+                return None
+            pos, op = hit
+            lhs_raw = arg_text[:pos].strip()
+            rhs_raw = arg_text[pos + len(op):].strip()
+            m_lhs = _match_whole_name_call(lhs_raw)
+            m_rhs = _match_whole_name_call(rhs_raw)
+            if m_lhs is None or m_rhs is None:
+                return None
+            lhs_vals = _shape_like_intrinsic_values(
+                m_lhs[0].lower(),
+                [x.strip() for x in _split_args_top_level(m_lhs[1]) if x.strip()],
+                vars_map,
+                real_type,
+                byref_scalars,
+                assumed_extents,
+                proc_arg_extent_names,
+            )
+            rhs_vals = _shape_like_intrinsic_values(
+                m_rhs[0].lower(),
+                [x.strip() for x in _split_args_top_level(m_rhs[1]) if x.strip()],
+                vars_map,
+                real_type,
+                byref_scalars,
+                assumed_extents,
+                proc_arg_extent_names,
+            )
+            if lhs_vals is None or rhs_vals is None or len(lhs_vals) != len(rhs_vals):
+                return None
+            return lhs_vals, op, rhs_vals
         def _ctype_for_arg(raw: str) -> str:
             t = raw.strip()
             m_id = re.fullmatch(r"([a-z_]\w*)", t, re.IGNORECASE)
@@ -8530,6 +8569,15 @@ def _convert_expr(
                         return f"any_eq_1d_int({n1}, {scalar_expr}, {arr_name})"
         if nm in {"count", "any", "all"} and len(args) >= 1:
             arg0s = args[0].strip()
+            shape_cmp = _shape_compare_parts(arg0s)
+            if shape_cmp is not None:
+                lhs_vals, op_vals, rhs_vals = shape_cmp
+                cmp_parts = [f"(({lhs_v}) {op_vals} ({rhs_v}))" for lhs_v, rhs_v in zip(lhs_vals, rhs_vals)]
+                if nm == "all":
+                    return " && ".join(cmp_parts) if cmp_parts else "1"
+                if nm == "any":
+                    return " || ".join(cmp_parts) if cmp_parts else "0"
+                return "(" + " + ".join(f"(({part}) ? 1 : 0)" for part in cmp_parts) + ")" if cmp_parts else "0"
             if re.fullmatch(r"[a-z_]\w*", arg0s, re.IGNORECASE):
                 arr = arg0s.lower()
                 v = vars_map.get(arr)
