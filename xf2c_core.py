@@ -9990,6 +9990,8 @@ def _emit_decl(
             if v.init is not None:
                 return f"{prefix}char {nm}[({clen}) + 1];\nassign_str({nm}, {clen}, {cinit});"
             return f"{prefix}char {nm}[({clen}) + 1];\n{nm}[0] = 0;"
+        if v.init is not None:
+            return f"{prefix}char {nm}[({clen}) + 1] = {cinit};"
         return f"{prefix}char {nm}[({clen}) + 1] = {cinit};"
     if v.is_param and (v.ctype or '').lower() == 'char *':
         cinit = _convert_expr(v.init or '""', vars_map, real_type)
@@ -12581,6 +12583,8 @@ def _transpile_unit(
                 tv = vars_map.get(tgt)
                 if fmt_clean == '(a)' and tv is not None and (tv.ctype or '').lower() == 'char *' and tv.char_len:
                     len_c = _simplify_int_expr_text(tv.char_len)
+                    if str(tv.char_len).strip() == "*":
+                        len_c = f"((int) strlen({tgt}))"
                     if unit_txt.strip() == "*":
                         if iostat_txt:
                             out.append(" " * indent + f"{iostat_txt} = read_a_stdin({tgt}, {len_c});")
@@ -13721,6 +13725,20 @@ def _transpile_unit(
                                 else:
                                     cargs.append(nm)
                             else:
+                                if (
+                                    (vv.ctype or "").lower() == "char *"
+                                    and vv.char_len
+                                    and str(vv.char_len).strip() not in {"*", ":"}
+                                ):
+                                    len_expr_call = _convert_char_len_expr(
+                                        vv.char_len,
+                                        vars_map,
+                                        real_type,
+                                        byref_scalars,
+                                        assumed_extents,
+                                        proc_arg_extent_names,
+                                    )
+                                    pre_call.append(" " * indent + f"assign_str({nm}, {len_expr_call}, {nm});")
                                 cargs.append(_pass_byref_actual_name(nm, vv, byref_scalars))
                         elif arrk and cexpr.lstrip().startswith("&"):
                             cargs.append(cexpr)
@@ -18530,6 +18548,47 @@ def _transpile_unit(
                                     out.append(" " * (indent + 3) + "}")
                                     out.append(" " * indent + "}")
                                     continue
+                    if re.match(r"^[a-z_]\w*$", rhs_raw.strip(), re.IGNORECASE):
+                        rhs_nm_sec = rhs_raw.strip().lower()
+                        rv_sec = vars_map.get(rhs_nm_sec)
+                        if rv_sec is not None and rv_sec.is_array and len(_resolved_dim_parts(rv_sec, rhs_nm_sec, assumed_extents)) == 2:
+                            rhs_dparts2 = _resolved_dim_parts(rv_sec, rhs_nm_sec, assumed_extents)
+                            if any(_dim_part_is_assumed_shape(p) for p in rhs_dparts2):
+                                if rhs_nm_sec in proc_args:
+                                    rhs_ext_names = _dummy_array_extent_names(unit_name_l, rhs_nm_sec, len(rhs_dparts2))
+                                else:
+                                    rhs_ext_names = _alloc_extent_names(rhs_nm_sec, len(rhs_dparts2))
+                                rhs_dparts2 = [
+                                    (rhs_ext_names[k] if k < len(rhs_ext_names) else p) if _dim_part_is_assumed_shape(p) else p
+                                    for k, p in enumerate(rhs_dparts2)
+                                ]
+                            lhs_count1 = _section_count_expr(lo1, hi1, st1)
+                            lhs_count2 = _section_count_expr(lo2, hi2, st2)
+                            rhs_count1 = _dim_extent_expr(rhs_dparts2[0], vars_map, real_type, byref_scalars, assumed_extents)
+                            rhs_count2 = _dim_extent_expr(rhs_dparts2[1], vars_map, real_type, byref_scalars, assumed_extents)
+                            lhs_idx = _fortran_sub_to_linear(
+                                [f"(({lo1}) + (i1_fill * ({st1})))", f"(({lo2}) + (i2_fill * ({st2})))"],
+                                dparts2,
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                            )
+                            rhs_idx = _fortran_sub_to_linear(
+                                ["(i1_fill + 1)", "(i2_fill + 1)"],
+                                rhs_dparts2,
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                            )
+                            out.append(" " * indent + f'if (({lhs_count1}) != ({rhs_count1}) || ({lhs_count2}) != ({rhs_count2})) {{ fprintf(stderr, "shape mismatch in 2D section assignment\\n"); exit(1); }}')
+                            out.append(" " * indent + f"for (int i2_fill = 0; i2_fill < {lhs_count2}; ++i2_fill) {{")
+                            out.append(" " * (indent + 3) + f"for (int i1_fill = 0; i1_fill < {lhs_count1}; ++i1_fill) {{")
+                            out.append(" " * (indent + 6) + f"{lhs_nm_sec}[{lhs_idx}] = {rhs_nm_sec}[{rhs_idx}];")
+                            out.append(" " * (indent + 3) + "}")
+                            out.append(" " * indent + "}")
+                            continue
                     rhs = _convert_expr(
                         rhs_raw,
                         vars_map,
