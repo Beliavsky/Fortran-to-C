@@ -18241,6 +18241,228 @@ def _transpile_unit(
                 lhs_raw,
                 re.IGNORECASE,
             )
+            m_lhs_plane1_sec = re.match(
+                r"^([a-z_]\w*)\s*\(\s*([^,:()]+)\s*,\s*:\s*,\s*:\s*\)$",
+                lhs_raw,
+                re.IGNORECASE,
+            )
+            if m_lhs_plane1_sec:
+                lhs_nm_sec = m_lhs_plane1_sec.group(1).lower()
+                lv_sec = vars_map.get(lhs_nm_sec)
+                rhs_nm_sec = rhs_raw.strip().lower()
+                rv_sec = vars_map.get(rhs_nm_sec)
+                if (
+                    lv_sec is not None
+                    and lv_sec.is_array
+                    and len(_dim_parts(lv_sec.dim)) == 3
+                    and rv_sec is not None
+                    and rv_sec.is_array
+                    and re.match(r"^[a-z_]\w*$", rhs_raw.strip(), re.IGNORECASE)
+                    and len(_dim_parts(rv_sec.dim)) == 2
+                ):
+                    lhs_dparts3 = _resolved_dim_parts(lv_sec, lhs_nm_sec, assumed_extents)
+                    if any(_dim_part_is_assumed_shape(p) for p in lhs_dparts3):
+                        if lhs_nm_sec in proc_args:
+                            ext_names_sec = _dummy_array_extent_names(unit_name_l, lhs_nm_sec, len(lhs_dparts3))
+                        else:
+                            ext_names_sec = _alloc_extent_names(lhs_nm_sec, len(lhs_dparts3))
+                        lhs_dparts3 = [
+                            (ext_names_sec[k] if k < len(ext_names_sec) else p) if _dim_part_is_assumed_shape(p) else p
+                            for k, p in enumerate(lhs_dparts3)
+                        ]
+                    rhs_dparts2 = _resolved_dim_parts(rv_sec, rhs_nm_sec, assumed_extents)
+                    if any(_dim_part_is_assumed_shape(p) for p in rhs_dparts2):
+                        if rhs_nm_sec in proc_args:
+                            rhs_ext_names = _dummy_array_extent_names(unit_name_l, rhs_nm_sec, len(rhs_dparts2))
+                        else:
+                            rhs_ext_names = _alloc_extent_names(rhs_nm_sec, len(rhs_dparts2))
+                        rhs_dparts2 = [
+                            (rhs_ext_names[k] if k < len(rhs_ext_names) else p) if _dim_part_is_assumed_shape(p) else p
+                            for k, p in enumerate(rhs_dparts2)
+                        ]
+                    lhs_count1 = _dim_extent_expr(lhs_dparts3[1], vars_map, real_type, byref_scalars, assumed_extents)
+                    lhs_count2 = _dim_extent_expr(lhs_dparts3[2], vars_map, real_type, byref_scalars, assumed_extents)
+                    rhs_count1 = _dim_extent_expr(rhs_dparts2[0], vars_map, real_type, byref_scalars, assumed_extents)
+                    rhs_count2 = _dim_extent_expr(rhs_dparts2[1], vars_map, real_type, byref_scalars, assumed_extents)
+                    plane_expr = _convert_expr(
+                        (m_lhs_plane1_sec.group(2) or "").strip(),
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+                    lhs_idx = _fortran_sub_to_linear(
+                        [plane_expr, "(i1_fill + 1)", "(i2_fill + 1)"],
+                        lhs_dparts3,
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                    )
+                    rhs_idx = _fortran_sub_to_linear(
+                        ["(i1_fill + 1)", "(i2_fill + 1)"],
+                        rhs_dparts2,
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                    )
+                    out.append(" " * indent + f'if (({lhs_count1}) != ({rhs_count1}) || ({lhs_count2}) != ({rhs_count2})) {{ fprintf(stderr, "shape mismatch in 3D plane assignment\\n"); exit(1); }}')
+                    out.append(" " * indent + f"for (int i2_fill = 0; i2_fill < {lhs_count2}; ++i2_fill) {{")
+                    out.append(" " * (indent + 3) + f"for (int i1_fill = 0; i1_fill < {lhs_count1}; ++i1_fill) {{")
+                    out.append(" " * (indent + 6) + f"{lhs_nm_sec}[{lhs_idx}] = {rhs_nm_sec}[{rhs_idx}];")
+                    out.append(" " * (indent + 3) + "}")
+                    out.append(" " * indent + "}")
+                    continue
+            m_lhs_plane2_sec = re.match(
+                r"^([a-z_]\w*)\s*\(\s*:\s*,\s*([^,:()]+)\s*,\s*:\s*\)$",
+                lhs_raw,
+                re.IGNORECASE,
+            )
+            if m_lhs_plane2_sec:
+                lhs_nm_sec = m_lhs_plane2_sec.group(1).lower()
+                lv_sec = vars_map.get(lhs_nm_sec)
+                rhs_nm_sec = rhs_raw.strip().lower()
+                rv_sec = vars_map.get(rhs_nm_sec)
+                if (
+                    lv_sec is not None
+                    and lv_sec.is_array
+                    and len(_dim_parts(lv_sec.dim)) == 3
+                    and rv_sec is not None
+                    and rv_sec.is_array
+                    and re.match(r"^[a-z_]\w*$", rhs_raw.strip(), re.IGNORECASE)
+                    and len(_dim_parts(rv_sec.dim)) == 2
+                ):
+                    lhs_dparts3 = _resolved_dim_parts(lv_sec, lhs_nm_sec, assumed_extents)
+                    if any(_dim_part_is_assumed_shape(p) for p in lhs_dparts3):
+                        if lhs_nm_sec in proc_args:
+                            ext_names_sec = _dummy_array_extent_names(unit_name_l, lhs_nm_sec, len(lhs_dparts3))
+                        else:
+                            ext_names_sec = _alloc_extent_names(lhs_nm_sec, len(lhs_dparts3))
+                        lhs_dparts3 = [
+                            (ext_names_sec[k] if k < len(ext_names_sec) else p) if _dim_part_is_assumed_shape(p) else p
+                            for k, p in enumerate(lhs_dparts3)
+                        ]
+                    rhs_dparts2 = _resolved_dim_parts(rv_sec, rhs_nm_sec, assumed_extents)
+                    if any(_dim_part_is_assumed_shape(p) for p in rhs_dparts2):
+                        if rhs_nm_sec in proc_args:
+                            rhs_ext_names = _dummy_array_extent_names(unit_name_l, rhs_nm_sec, len(rhs_dparts2))
+                        else:
+                            rhs_ext_names = _alloc_extent_names(rhs_nm_sec, len(rhs_dparts2))
+                        rhs_dparts2 = [
+                            (rhs_ext_names[k] if k < len(rhs_ext_names) else p) if _dim_part_is_assumed_shape(p) else p
+                            for k, p in enumerate(rhs_dparts2)
+                        ]
+                    lhs_count1 = _dim_extent_expr(lhs_dparts3[0], vars_map, real_type, byref_scalars, assumed_extents)
+                    lhs_count2 = _dim_extent_expr(lhs_dparts3[2], vars_map, real_type, byref_scalars, assumed_extents)
+                    rhs_count1 = _dim_extent_expr(rhs_dparts2[0], vars_map, real_type, byref_scalars, assumed_extents)
+                    rhs_count2 = _dim_extent_expr(rhs_dparts2[1], vars_map, real_type, byref_scalars, assumed_extents)
+                    plane_expr = _convert_expr(
+                        (m_lhs_plane2_sec.group(2) or "").strip(),
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+                    lhs_idx = _fortran_sub_to_linear(
+                        ["(i1_fill + 1)", plane_expr, "(i2_fill + 1)"],
+                        lhs_dparts3,
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                    )
+                    rhs_idx = _fortran_sub_to_linear(
+                        ["(i1_fill + 1)", "(i2_fill + 1)"],
+                        rhs_dparts2,
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                    )
+                    out.append(" " * indent + f'if (({lhs_count1}) != ({rhs_count1}) || ({lhs_count2}) != ({rhs_count2})) {{ fprintf(stderr, "shape mismatch in 3D plane assignment\\n"); exit(1); }}')
+                    out.append(" " * indent + f"for (int i2_fill = 0; i2_fill < {lhs_count2}; ++i2_fill) {{")
+                    out.append(" " * (indent + 3) + f"for (int i1_fill = 0; i1_fill < {lhs_count1}; ++i1_fill) {{")
+                    out.append(" " * (indent + 6) + f"{lhs_nm_sec}[{lhs_idx}] = {rhs_nm_sec}[{rhs_idx}];")
+                    out.append(" " * (indent + 3) + "}")
+                    out.append(" " * indent + "}")
+                    continue
+            m_lhs_plane_sec = re.match(
+                r"^([a-z_]\w*)\s*\(\s*:\s*,\s*:\s*,\s*([^,:()]+)\s*\)$",
+                lhs_raw,
+                re.IGNORECASE,
+            )
+            if m_lhs_plane_sec:
+                lhs_nm_sec = m_lhs_plane_sec.group(1).lower()
+                lv_sec = vars_map.get(lhs_nm_sec)
+                rhs_nm_sec = rhs_raw.strip().lower()
+                rv_sec = vars_map.get(rhs_nm_sec)
+                if (
+                    lv_sec is not None
+                    and lv_sec.is_array
+                    and len(_dim_parts(lv_sec.dim)) == 3
+                    and rv_sec is not None
+                    and rv_sec.is_array
+                    and re.match(r"^[a-z_]\w*$", rhs_raw.strip(), re.IGNORECASE)
+                    and len(_dim_parts(rv_sec.dim)) == 2
+                ):
+                    lhs_dparts3 = _resolved_dim_parts(lv_sec, lhs_nm_sec, assumed_extents)
+                    if any(_dim_part_is_assumed_shape(p) for p in lhs_dparts3):
+                        if lhs_nm_sec in proc_args:
+                            ext_names_sec = _dummy_array_extent_names(unit_name_l, lhs_nm_sec, len(lhs_dparts3))
+                        else:
+                            ext_names_sec = _alloc_extent_names(lhs_nm_sec, len(lhs_dparts3))
+                        lhs_dparts3 = [
+                            (ext_names_sec[k] if k < len(ext_names_sec) else p) if _dim_part_is_assumed_shape(p) else p
+                            for k, p in enumerate(lhs_dparts3)
+                        ]
+                    rhs_dparts2 = _resolved_dim_parts(rv_sec, rhs_nm_sec, assumed_extents)
+                    if any(_dim_part_is_assumed_shape(p) for p in rhs_dparts2):
+                        if rhs_nm_sec in proc_args:
+                            rhs_ext_names = _dummy_array_extent_names(unit_name_l, rhs_nm_sec, len(rhs_dparts2))
+                        else:
+                            rhs_ext_names = _alloc_extent_names(rhs_nm_sec, len(rhs_dparts2))
+                        rhs_dparts2 = [
+                            (rhs_ext_names[k] if k < len(rhs_ext_names) else p) if _dim_part_is_assumed_shape(p) else p
+                            for k, p in enumerate(rhs_dparts2)
+                        ]
+                    lhs_count1 = _dim_extent_expr(lhs_dparts3[0], vars_map, real_type, byref_scalars, assumed_extents)
+                    lhs_count2 = _dim_extent_expr(lhs_dparts3[1], vars_map, real_type, byref_scalars, assumed_extents)
+                    rhs_count1 = _dim_extent_expr(rhs_dparts2[0], vars_map, real_type, byref_scalars, assumed_extents)
+                    rhs_count2 = _dim_extent_expr(rhs_dparts2[1], vars_map, real_type, byref_scalars, assumed_extents)
+                    plane_expr = _convert_expr(
+                        (m_lhs_plane_sec.group(2) or "").strip(),
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+                    lhs_idx = _fortran_sub_to_linear(
+                        ["(i1_fill + 1)", "(i2_fill + 1)", plane_expr],
+                        lhs_dparts3,
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                    )
+                    rhs_idx = _fortran_sub_to_linear(
+                        ["(i1_fill + 1)", "(i2_fill + 1)"],
+                        rhs_dparts2,
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                    )
+                    out.append(" " * indent + f'if (({lhs_count1}) != ({rhs_count1}) || ({lhs_count2}) != ({rhs_count2})) {{ fprintf(stderr, "shape mismatch in 3D plane assignment\\n"); exit(1); }}')
+                    out.append(" " * indent + f"for (int i2_fill = 0; i2_fill < {lhs_count2}; ++i2_fill) {{")
+                    out.append(" " * (indent + 3) + f"for (int i1_fill = 0; i1_fill < {lhs_count1}; ++i1_fill) {{")
+                    out.append(" " * (indent + 6) + f"{lhs_nm_sec}[{lhs_idx}] = {rhs_nm_sec}[{rhs_idx}];")
+                    out.append(" " * (indent + 3) + "}")
+                    out.append(" " * indent + "}")
+                    continue
             if m_lhs_rect_sec:
                 lhs_nm_sec = m_lhs_rect_sec.group(1).lower()
                 lv_sec = vars_map.get(lhs_nm_sec)
