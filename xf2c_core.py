@@ -2238,6 +2238,8 @@ def _emit_list_directed_derived_var(
     vv = vars_map.get(nm.lower())
     if vv is None:
         return False
+    if vv.is_array:
+        return False
     fields = _ACTIVE_DERIVED_TYPES.get((vv.ctype or '').lower())
     if not fields:
         return False
@@ -2295,8 +2297,6 @@ def _emit_list_directed_derived_expr(
             if fields:
                 dparts = _resolved_dim_parts(vv, base, assumed_extents)
                 npr = _dim_product_from_parts(dparts, vars_map, real_type, byref_scalars or set(), assumed_extents)
-                out.append(' ' * indent + '{')
-                out.append(' ' * (indent + 3) + f'for (int i_pr = 0; i_pr < ({npr}); ++i_pr) {{')
                 fmts: List[str] = []
                 cargs: List[str] = []
                 ctypes_ld: List[str] = []
@@ -2308,6 +2308,8 @@ def _emit_list_directed_derived_expr(
                     fmts.append(_list_directed_scalar_fmt(cty))
                     cargs.append(f"{base}[i_pr].{fld_name}")
                 trail = '    ' if _list_directed_has_trailing_real(ctypes_ld) else ''
+                out.append(' ' * indent + '{')
+                out.append(' ' * (indent + 3) + f'for (int i_pr = 0; i_pr < ({npr}); ++i_pr) {{')
                 out.append(' ' * (indent + 6) + f'printf("{"".join(fmts)}{trail}\\n", {", ".join(cargs)});')
                 out.append(' ' * (indent + 3) + '}')
                 out.append(' ' * indent + '}')
@@ -12721,6 +12723,87 @@ def _transpile_unit(
                     else:
                         out.append(" " * indent + f"if (read_words_unit({src_c}, {n_words}, {tgt_c}) != 0) {fail_stmt}")
                     continue
+                if (
+                    src_cty in {"char *", "string", "trim_string"}
+                    and tv is not None
+                    and tv.is_array
+                    and (tv.ctype or "").lower() in _ACTIVE_DERIVED_TYPES
+                    and len(_resolved_dim_parts(tv, tgt_raw.lower(), assumed_extents)) == 1
+                ):
+                    fields = _ACTIVE_DERIVED_TYPES.get((tv.ctype or "").lower(), [])
+                    n_total = _dim_product_from_parts(
+                        _resolved_dim_parts(tv, tgt_raw.lower(), assumed_extents),
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                    )
+                    read_steps: List[str] = []
+                    supported_dt_read = True
+                    for fld_name, fld_spec in fields:
+                        fld_base = (_derived_field_base_ctype(fld_spec) or real_type).lower()
+                        fld_rank = _derived_field_rank(fld_spec)
+                        if fld_rank == 0:
+                            if fld_base == "int":
+                                scan_fmt = "%d%n"
+                            elif fld_base == "float":
+                                scan_fmt = "%f%n"
+                            elif fld_base == "double":
+                                scan_fmt = "%lf%n"
+                            else:
+                                supported_dt_read = False
+                                break
+                            read_steps.append(
+                                f'if (sscanf(__read_p, " {scan_fmt}", &{tgt_c}[i_fill].{fld_name}, &__read_n) != 1) {{ __read_ok = 0; break; }}'
+                            )
+                            read_steps.append("__read_p += __read_n;")
+                            continue
+                        if fld_rank == 1:
+                            fld_dims = _derived_field_dim_parts(fld_spec)
+                            if len(fld_dims) != 1:
+                                supported_dt_read = False
+                                break
+                            fld_n = _dim_product_from_parts(
+                                fld_dims,
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                            )
+                            if fld_base == "int":
+                                scan_fmt = "%d%n"
+                            elif fld_base == "float":
+                                scan_fmt = "%f%n"
+                            elif fld_base == "double":
+                                scan_fmt = "%lf%n"
+                            else:
+                                supported_dt_read = False
+                                break
+                            read_steps.append(f"for (int j_fill = 0; j_fill < ({fld_n}); ++j_fill) {{")
+                            read_steps.append(
+                                f'   if (sscanf(__read_p, " {scan_fmt}", &{tgt_c}[i_fill].{fld_name}[j_fill], &__read_n) != 1) {{ __read_ok = 0; break; }}'
+                            )
+                            read_steps.append("   __read_p += __read_n;")
+                            read_steps.append("}")
+                            read_steps.append("if (!__read_ok) break;")
+                            continue
+                        supported_dt_read = False
+                        break
+                    if supported_dt_read:
+                        out.append(" " * indent + "{")
+                        out.append(" " * (indent + 3) + f"const char *__read_p = {src_c};")
+                        out.append(" " * (indent + 3) + "int __read_n = 0;")
+                        out.append(" " * (indent + 3) + "int __read_ok = 1;")
+                        out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < ({n_total}); ++i_fill) {{")
+                        for step in read_steps:
+                            out.append(" " * (indent + 6) + step)
+                        out.append(" " * (indent + 3) + "}")
+                        if iostat_txt:
+                            out.append(" " * (indent + 3) + f"{iostat_txt} = __read_ok ? 0 : 1;")
+                        else:
+                            out.append(" " * (indent + 3) + f"if (!__read_ok) {fail_stmt}")
+                        out.append(" " * indent + "}")
+                        continue
                 helper = None
                 if src_cty in {"char *", "string", "trim_string"}:
                     if tgt_cty == "int":
@@ -14287,6 +14370,9 @@ def _transpile_unit(
                         vv_dt = vars_map.get(m_simple_dt.group(1).lower())
                         dt_name = (vv_dt.ctype or "").lower() if vv_dt is not None else ""
                         if vv_dt is not None and dt_name in _ACTIVE_DERIVED_TYPES and dt_name not in _ACTIVE_TYPE_BOUND_WRITE_BINDINGS:
+                            if vv_dt.is_array:
+                                scalar_only = False
+                                break
                             for fld_name, fld_cty in _ACTIVE_DERIVED_TYPES.get(dt_name, []):
                                 sep_expr = '""' if prev_string_like and fld_cty.lower() in {"string", "trim_string"} else '" "'
                                 _emit_list_directed_scalar_printf(
@@ -15101,7 +15187,7 @@ def _transpile_unit(
                     av = vars_map.get(an)
                     if av is not None and _emit_list_directed_derived_var(out, indent, an, vars_map, real_type):
                         continue
-                    if av is not None and av.is_array:
+                    if av is not None and av.is_array and (av.ctype or "").lower() not in _ACTIVE_DERIVED_TYPES:
                         if av.is_allocatable or av.is_pointer:
                             npr = _dim_product_from_parts(
                                 _resolved_dim_parts(av, an, assumed_extents),
@@ -15683,7 +15769,7 @@ def _transpile_unit(
                 if arrs0 and (not scalar_call_result0) and (not m_scalar_call0) and not any(re.search(rf"\b{re.escape(a)}\s*\(", expr0, flags=re.IGNORECASE) for a in arrs0):
                     base = vars_map.get(arrs0[0])
                     compatible = base is not None and all((vars_map.get(a) is not None and vars_map.get(a).dim == base.dim) for a in arrs0)
-                    if compatible and base is not None:
+                    if compatible and base is not None and (base.ctype or "").lower() not in _ACTIVE_DERIVED_TYPES:
                         if (base.is_allocatable or base.is_pointer) and len(_dim_parts(base.dim)) == 1:
                             npr = _alloc_len_name(arrs0[0])
                         else:
@@ -15703,7 +15789,11 @@ def _transpile_unit(
                 if m_ai:
                     an = m_ai.group(1).lower()
                     av = vars_map.get(an)
-                    if av is not None and av.is_array:
+                    if (
+                        av is not None
+                        and av.is_array
+                        and (av.ctype or "").lower() not in _ACTIVE_DERIVED_TYPES
+                    ):
                         arr_items.append((ii, an, av, None))
                         continue
                 m_runif_arr = re.match(r"^runif_1d\s*\(\s*(.+)\s*\)$", it, re.IGNORECASE)
@@ -15728,7 +15818,59 @@ def _transpile_unit(
                             )
                         else:
                             npr0 = _dim_product_expr(av0.dim or "1", vars_map, real_type, byref_scalars, assumed_extents)
-                        if (av0.ctype or real_type).lower() == "char *":
+                        if (av0.ctype or real_type).lower() in _ACTIVE_DERIVED_TYPES and (av0.ctype or real_type).lower() not in _ACTIVE_TYPE_BOUND_WRITE_BINDINGS:
+                            out.append(" " * indent + "{")
+                            out.append(" " * (indent + 3) + "int __first = 1;")
+                            out.append(" " * (indent + 3) + f"for (int i_pr = 0; i_pr < {npr0}; ++i_pr) {{")
+                            prev_string_like_dt0 = False
+                            for fld_name, fld_cty in _ACTIVE_DERIVED_TYPES.get((av0.ctype or real_type).lower(), []):
+                                fld_base = (_derived_field_base_ctype(fld_cty) or real_type).lower()
+                                fld_rank = _derived_field_rank(fld_cty)
+                                if fld_rank == 0:
+                                    sep_expr = '""' if prev_string_like_dt0 and fld_base in {"string", "trim_string"} else '" "'
+                                    _emit_list_directed_scalar_printf(
+                                        out,
+                                        indent + 6,
+                                        f"{an0}[i_pr].{fld_name}",
+                                        fld_base,
+                                        vars_map,
+                                        real_type,
+                                        prefix_expr=f'__first ? "" : {sep_expr}',
+                                    )
+                                    out.append(" " * (indent + 6) + "__first = 0;")
+                                    prev_string_like_dt0 = fld_base in {"string", "trim_string"}
+                                    continue
+                                if fld_rank == 1:
+                                    fld_dims = _derived_field_dim_parts(fld_cty)
+                                    if len(fld_dims) != 1:
+                                        break
+                                    fld_n = _dim_product_from_parts(
+                                        fld_dims,
+                                        vars_map,
+                                        real_type,
+                                        byref_scalars,
+                                        assumed_extents,
+                                    )
+                                    out.append(" " * (indent + 6) + f"for (int j_pr = 0; j_pr < ({fld_n}); ++j_pr) {{")
+                                    sep_expr = '""' if prev_string_like_dt0 and fld_base in {"string", "trim_string"} else '" "'
+                                    _emit_list_directed_scalar_printf(
+                                        out,
+                                        indent + 9,
+                                        f"{an0}[i_pr].{fld_name}[j_pr]",
+                                        fld_base,
+                                        vars_map,
+                                        real_type,
+                                        prefix_expr=f'__first ? "" : {sep_expr}',
+                                    )
+                                    out.append(" " * (indent + 9) + "__first = 0;")
+                                    out.append(" " * (indent + 6) + "}")
+                                    prev_string_like_dt0 = fld_base in {"string", "trim_string"}
+                                    continue
+                                break
+                            out.append(" " * (indent + 3) + "}")
+                            out.append(" " * (indent + 3) + 'printf("\\n");')
+                            out.append(" " * indent + "}")
+                        elif (av0.ctype or real_type).lower() == "char *":
                             clen0 = _convert_expr(av0.char_len, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names) if av0.char_len else None
                             out.append(" " * indent + "{")
                             out.append(" " * (indent + 3) + f"for (int i_pr = 0; i_pr < {npr0}; ++i_pr) {{")
@@ -16305,6 +16447,81 @@ def _transpile_unit(
                     continue
                 if _emit_defined_output_call(items[0], prefix_expr='""', newline=True):
                     continue
+                m_simple_dt_arr = re.match(r"^\s*([a-z_]\w*)\s*$", items[0], re.IGNORECASE)
+                if m_simple_dt_arr:
+                    dt_nm = m_simple_dt_arr.group(1).lower()
+                    vv_dt_arr = vars_map.get(dt_nm)
+                    dt_name_arr = (vv_dt_arr.ctype or "").lower() if vv_dt_arr is not None else ""
+                    if (
+                        vv_dt_arr is not None
+                        and vv_dt_arr.is_array
+                        and dt_name_arr in _ACTIVE_DERIVED_TYPES
+                        and dt_name_arr not in _ACTIVE_TYPE_BOUND_WRITE_BINDINGS
+                        and len(_resolved_dim_parts(vv_dt_arr, dt_nm, assumed_extents)) == 1
+                    ):
+                        n_total_dt = _dim_product_from_parts(
+                            _resolved_dim_parts(vv_dt_arr, dt_nm, assumed_extents),
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                        )
+                        out.append(" " * indent + "{")
+                        out.append(" " * (indent + 3) + "int __first = 1;")
+                        out.append(" " * (indent + 3) + f"for (int i_pr = 0; i_pr < ({n_total_dt}); ++i_pr) {{")
+                        prev_string_like_dt = False
+                        supported_dt_arr = True
+                        for fld_name, fld_cty in _ACTIVE_DERIVED_TYPES.get(dt_name_arr, []):
+                            fld_base = (_derived_field_base_ctype(fld_cty) or real_type).lower()
+                            fld_rank = _derived_field_rank(fld_cty)
+                            if fld_rank == 0:
+                                sep_expr = '""' if prev_string_like_dt and fld_base in {"string", "trim_string"} else '" "'
+                                _emit_list_directed_scalar_printf(
+                                    out,
+                                    indent + 6,
+                                    f"{dt_nm}[i_pr].{fld_name}",
+                                    fld_base,
+                                    vars_map,
+                                    real_type,
+                                    prefix_expr=f'__first ? "" : {sep_expr}',
+                                )
+                                out.append(" " * (indent + 6) + "__first = 0;")
+                                prev_string_like_dt = fld_base in {"string", "trim_string"}
+                                continue
+                            if fld_rank == 1:
+                                fld_dims = _derived_field_dim_parts(fld_cty)
+                                if len(fld_dims) != 1:
+                                    supported_dt_arr = False
+                                    break
+                                fld_n = _dim_product_from_parts(
+                                    fld_dims,
+                                    vars_map,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                )
+                                out.append(" " * (indent + 6) + f"for (int j_pr = 0; j_pr < ({fld_n}); ++j_pr) {{")
+                                sep_expr = '""' if prev_string_like_dt and fld_base in {"string", "trim_string"} else '" "'
+                                _emit_list_directed_scalar_printf(
+                                    out,
+                                    indent + 9,
+                                    f"{dt_nm}[i_pr].{fld_name}[j_pr]",
+                                    fld_base,
+                                    vars_map,
+                                    real_type,
+                                    prefix_expr=f'__first ? "" : {sep_expr}',
+                                )
+                                out.append(" " * (indent + 9) + "__first = 0;")
+                                out.append(" " * (indent + 6) + "}")
+                                prev_string_like_dt = fld_base in {"string", "trim_string"}
+                                continue
+                            supported_dt_arr = False
+                            break
+                        if supported_dt_arr:
+                            out.append(" " * (indent + 3) + "}")
+                            out.append(" " * (indent + 3) + 'printf("\\n");')
+                            out.append(" " * indent + "}")
+                            continue
                 cit = _convert_expr(items[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                 cty = _format_item_ctype(items[0], vars_map, real_type)
                 _emit_list_directed_scalar_printf(
