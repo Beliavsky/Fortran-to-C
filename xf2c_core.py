@@ -2672,6 +2672,55 @@ def _emit_list_directed_component_array(
     return True
 
 
+def _rewrite_rank1_derived_component_refs(
+    expr: str,
+    idx_name: str,
+    vars_map: Dict[str, Var],
+    real_type: str,
+    assumed_extents: Optional[Dict[str, List[str]]] = None,
+) -> tuple[str, Optional[str], Optional[str], bool]:
+    base_name: Optional[str] = None
+    base_ctype: Optional[str] = None
+    ok = False
+    bad = False
+
+    def _repl(m: re.Match[str]) -> str:
+        nonlocal base_name, base_ctype, ok, bad
+        text = m.group(0)
+        parts = [x.strip().lower() for x in text.split('%') if x.strip()]
+        if len(parts) < 2:
+            return text
+        base = parts[0]
+        vv = vars_map.get(base)
+        if vv is None or (not vv.is_array):
+            return text
+        dparts = _resolved_dim_parts(vv, base, assumed_extents)
+        if len(dparts) != 1:
+            return text
+        fld_spec = _derived_field_spec(base, parts[1:], vars_map)
+        if fld_spec is None or _derived_field_rank(fld_spec) != 0:
+            return text
+        fld_base = (_derived_field_base_ctype(fld_spec) or real_type).lower()
+        if base_name is None:
+            base_name = base
+            base_ctype = fld_base
+        elif base_name != base or base_ctype != fld_base:
+            bad = True
+            return text
+        ok = True
+        return f"{base}[{idx_name}].{'.'.join(parts[1:])}"
+
+    rewritten = re.sub(
+        r"(?<![a-z0-9_])[a-z_]\w*(?:\s*%\s*[a-z_]\w*)+",
+        _repl,
+        expr,
+        flags=re.IGNORECASE,
+    )
+    if bad:
+        return expr, None, None, False
+    return rewritten, base_name, base_ctype, ok
+
+
 def _parse_allocate_target_item(spec: str) -> Optional[tuple[str, List[str], str, str]]:
     spec_s = spec.strip()
     if not spec_s:
@@ -3565,6 +3614,88 @@ def _emit_basic_formatted_items_output(
             av = vars_map.get(an)
             if av is not None and av.is_array:
                 return _emit_formatted_1d_array_output(out, indent, an, av, fmt_text, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+        m_pack = re.match(r'^pack\s*\((.*)\)\s*$', items[0], re.IGNORECASE)
+        if m_pack:
+            pargs = [x.strip() for x in _split_args_top_level(m_pack.group(1)) if x.strip()]
+            if len(pargs) >= 2:
+                m_src = re.match(r'^([a-z_]\w*)$', pargs[0], re.IGNORECASE)
+                if m_src:
+                    src_nm = m_src.group(1).lower()
+                    src_v = vars_map.get(src_nm)
+                    src_cty = (src_v.ctype or "").lower() if src_v is not None else ""
+                    if (
+                        src_v is not None
+                        and src_v.is_array
+                        and src_cty in _ACTIVE_DERIVED_TYPES
+                        and src_cty not in _ACTIVE_TYPE_BOUND_WRITE_BINDINGS
+                        and len(_resolved_dim_parts(src_v, src_nm, assumed_extents)) == 1
+                    ):
+                        flat_fields: List[tuple[str, str]] = []
+                        for fld_name, fld_spec in _ACTIVE_DERIVED_TYPES.get(src_cty, []):
+                            fld_base = (_derived_field_base_ctype(fld_spec) or real_type).lower()
+                            fld_rank = _derived_field_rank(fld_spec)
+                            if fld_rank == 0:
+                                flat_fields.append((f"{src_nm}[i_wr].{fld_name}", fld_base))
+                                continue
+                            if fld_rank == 1:
+                                fld_dims = _derived_field_dim_parts(fld_spec)
+                                if len(fld_dims) != 1:
+                                    flat_fields = []
+                                    break
+                                fld_n = _eval_int_expr(fld_dims[0])
+                                if fld_n is None:
+                                    flat_fields = []
+                                    break
+                                for j in range(fld_n):
+                                    flat_fields.append((f"{src_nm}[i_wr].{fld_name}[{j}]", fld_base))
+                                continue
+                            flat_fields = []
+                            break
+                        data_toks = [tok for tok in toks if tok.get('kind') == 'data']
+                        if flat_fields and len(data_toks) == len(flat_fields):
+                            mask_rw, mask_base, _mask_cty, mask_ok = _rewrite_rank1_derived_component_refs(
+                                pargs[1],
+                                "i_wr",
+                                vars_map,
+                                real_type,
+                                assumed_extents,
+                            )
+                            if (mask_ok and mask_base == src_nm) or not re.search(r'%', pargs[1]):
+                                npr = _dim_product_from_parts(
+                                    _resolved_dim_parts(src_v, src_nm, assumed_extents),
+                                    vars_map,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                )
+                                cmask = _convert_expr(mask_rw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                out.append(' ' * indent + '{')
+                                out.append(' ' * (indent + 3) + f'for (int i_wr = 0; i_wr < ({npr}); ++i_wr) {{')
+                                out.append(' ' * (indent + 6) + f'if ({cmask}) {{')
+                                data_idx = 0
+                                for tok in toks:
+                                    kind = tok.get('kind')
+                                    if kind == 'space':
+                                        nsp = int(tok.get('count', 1))
+                                        lit = (' ' * nsp).replace('\\', '\\\\').replace('\"', '\\\"')
+                                        out.append(' ' * (indent + 9) + f'printf("%s", "{lit}");')
+                                    elif kind == 'newline':
+                                        nlb = int(tok.get('count', 1))
+                                        for _ in range(nlb):
+                                            out.append(' ' * (indent + 9) + 'printf("\\n");')
+                                    elif kind == 'literal':
+                                        lit = str(tok.get('text', '')).replace('\\', '\\\\').replace('\"', '\\\"')
+                                        out.append(' ' * (indent + 9) + f'printf("%s", "{lit}");')
+                                    elif kind == 'data':
+                                        fld_expr, fld_cty = flat_fields[data_idx]
+                                        pf = _printf_fmt_for_basic_format_token(tok, fld_cty).replace('\\', '\\\\').replace('\"', '\\\"')
+                                        out.append(' ' * (indent + 9) + f'printf("{pf}", {fld_expr});')
+                                        data_idx += 1
+                                out.append(' ' * (indent + 9) + 'printf("\\n");')
+                                out.append(' ' * (indent + 6) + '}')
+                                out.append(' ' * (indent + 3) + '}')
+                                out.append(' ' * indent + '}')
+                                return True
         m_ctor = re.match(r'^\[\s*(.*)\s*\]$', items[0])
         if m_ctor:
             items = [x.strip() for x in _split_args_top_level(m_ctor.group(1)) if x.strip()]
@@ -15411,6 +15542,47 @@ def _transpile_unit(
                                 mask_arg = s1
                         # Generic scalar SUM over an array expression, with optional MASK.
                         if dim_no is None:
+                            arg0_rw, arg0_base, arg0_cty, arg0_ok = _rewrite_rank1_derived_component_refs(
+                                arg0,
+                                "i_pr",
+                                vars_map,
+                                real_type,
+                                assumed_extents,
+                            )
+                            if arg0_ok and arg0_base is not None and arg0_cty is not None:
+                                base_v = vars_map.get(arg0_base)
+                                if base_v is not None:
+                                    npr = _dim_product_from_parts(
+                                        _resolved_dim_parts(base_v, arg0_base, assumed_extents),
+                                        vars_map,
+                                        real_type,
+                                        byref_scalars,
+                                        assumed_extents,
+                                    )
+                                    mask_i = "1"
+                                    if mask_arg:
+                                        mask_rw, mask_base, _mask_cty, mask_ok = _rewrite_rank1_derived_component_refs(
+                                            mask_arg,
+                                            "i_pr",
+                                            vars_map,
+                                            real_type,
+                                            assumed_extents,
+                                        )
+                                        if mask_ok and mask_base not in {None, arg0_base}:
+                                            mask_rw = mask_arg
+                                        mask_i = mask_rw
+                                    cexpr_i = _convert_expr(arg0_rw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                    cmask_i = _convert_expr(mask_i, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                    sum_cty = "int" if arg0_cty == "logical" else arg0_cty
+                                    efmt = "%d" if sum_cty == "int" else "%g"
+                                    out.append(" " * indent + "{")
+                                    out.append(" " * (indent + 3) + f"{sum_cty} __sum = 0;")
+                                    out.append(" " * (indent + 3) + f"for (int i_pr = 0; i_pr < {npr}; ++i_pr) {{")
+                                    out.append(" " * (indent + 6) + f"if ({cmask_i}) __sum += {cexpr_i};")
+                                    out.append(" " * (indent + 3) + "}")
+                                    out.append(" " * (indent + 3) + f'printf("{efmt}\\n", __sum);')
+                                    out.append(" " * indent + "}")
+                                    continue
                             arr_tokens_0 = [t for t in sorted({t.lower() for t in re.findall(r"\b[a-z_]\w*\b", _strip_comment(arg0), flags=re.IGNORECASE)}) if t in vars_map and vars_map[t].is_array]
                             arr_tokens_m = []
                             if mask_arg:
@@ -17055,6 +17227,48 @@ def _transpile_unit(
                                 else:
                                     mask_arg = s1
                             if dim_no is None:
+                                arg0_rw, arg0_base, arg0_cty, arg0_ok = _rewrite_rank1_derived_component_refs(
+                                    arg0,
+                                    "i_wr",
+                                    vars_map,
+                                    real_type,
+                                    assumed_extents,
+                                )
+                                if arg0_ok and arg0_base is not None and arg0_cty is not None:
+                                    base_v = vars_map.get(arg0_base)
+                                    if base_v is not None:
+                                        npr = _dim_product_from_parts(
+                                            _resolved_dim_parts(base_v, arg0_base, assumed_extents),
+                                            vars_map,
+                                            real_type,
+                                            byref_scalars,
+                                            assumed_extents,
+                                        )
+                                        mask_i = "1"
+                                        if mask_arg:
+                                            mask_rw, mask_base, _mask_cty, mask_ok = _rewrite_rank1_derived_component_refs(
+                                                mask_arg,
+                                                "i_wr",
+                                                vars_map,
+                                                real_type,
+                                                assumed_extents,
+                                            )
+                                            if mask_ok and mask_base not in {None, arg0_base}:
+                                                mask_rw = mask_arg
+                                            mask_i = mask_rw
+                                        cexpr_i = _convert_expr(arg0_rw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                        cmask_i = _convert_expr(mask_i, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                        sum_cty = "int" if arg0_cty == "logical" else arg0_cty
+                                        efmt = "%d" if sum_cty == "int" else "%g"
+                                        init_expr = "0" if sum_cty == "int" else "0"
+                                        out.append(" " * indent + "{")
+                                        out.append(" " * (indent + 3) + f"{sum_cty} __sum = {init_expr};")
+                                        out.append(" " * (indent + 3) + f"for (int i_wr = 0; i_wr < {npr}; ++i_wr) {{")
+                                        out.append(" " * (indent + 6) + f"if ({cmask_i}) __sum += {cexpr_i};")
+                                        out.append(" " * (indent + 3) + "}")
+                                        out.append(" " * (indent + 3) + f'printf("{efmt}\\n", __sum);')
+                                        out.append(" " * indent + "}")
+                                        continue
                                 arr_tokens_0 = [t for t in sorted({t.lower() for t in re.findall(r"\b[a-z_]\w*\b", _strip_comment(arg0), flags=re.IGNORECASE)}) if t in vars_map and vars_map[t].is_array]
                                 arr_tokens_m = []
                                 if mask_arg:
