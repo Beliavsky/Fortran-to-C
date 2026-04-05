@@ -1822,6 +1822,58 @@ def _emit_formatted_1d_array_output(
     else:
         npr = _dim_product_expr(arr_var.dim or '1', vars_map, real_type, byref_scalars, assumed_extents)
     ctype = (arr_var.ctype or real_type).lower()
+    if ctype in _ACTIVE_DERIVED_TYPES and ctype not in _ACTIVE_TYPE_BOUND_WRITE_BINDINGS:
+        flat_fields: List[tuple[str, str]] = []
+        for fld_name, fld_spec in _ACTIVE_DERIVED_TYPES.get(ctype, []):
+            fld_base = (_derived_field_base_ctype(fld_spec) or real_type).lower()
+            fld_rank = _derived_field_rank(fld_spec)
+            if fld_rank == 0:
+                flat_fields.append((f"{arr_name}[__idx_dt].{fld_name}", fld_base))
+                continue
+            if fld_rank == 1:
+                fld_dims = _derived_field_dim_parts(fld_spec)
+                if len(fld_dims) != 1:
+                    return False
+                fld_n = _eval_int_expr(fld_dims[0])
+                if fld_n is None:
+                    return False
+                for j in range(fld_n):
+                    flat_fields.append((f"{arr_name}[__idx_dt].{fld_name}[{j}]", fld_base))
+                continue
+            return False
+        if not flat_fields:
+            return False
+        nflat = len(flat_fields)
+        out.append(' ' * indent + '{')
+        out.append(' ' * (indent + 3) + 'int __idx_dt = 0;')
+        out.append(' ' * (indent + 3) + 'int __fld_dt = 0;')
+        out.append(' ' * (indent + 3) + f'while (__idx_dt < {npr}) {{')
+        for tok in toks:
+            kind = tok.get('kind')
+            if kind == 'space':
+                nsp = int(tok.get('count', 1))
+                lit = (' ' * nsp).replace('\\', '\\\\').replace('\"', '\\\"')
+                out.append(' ' * (indent + 6) + f'printf("%s", "{lit}");')
+            elif kind == 'newline':
+                nlb = int(tok.get('count', 1))
+                for _ in range(nlb):
+                    out.append(' ' * (indent + 6) + 'printf("\\n");')
+            elif kind == 'literal':
+                lit = str(tok.get('text', '')).replace('\\', '\\\\').replace('\"', '\\\"')
+                out.append(' ' * (indent + 6) + f'printf("%s", "{lit}");')
+            elif kind == 'data':
+                out.append(' ' * (indent + 6) + f'if (__idx_dt < {npr}) {{')
+                for flat_i, (fld_expr, fld_cty) in enumerate(flat_fields):
+                    pf = _printf_fmt_for_basic_format_token(tok, fld_cty).replace('\\', '\\\\').replace('\"', '\\\"')
+                    prefix = 'if' if flat_i == 0 else 'else if'
+                    out.append(' ' * (indent + 9) + f'{prefix} (__fld_dt == {flat_i}) printf("{pf}", {fld_expr});')
+                out.append(' ' * (indent + 9) + f'__fld_dt += 1;')
+                out.append(' ' * (indent + 9) + f'if (__fld_dt >= {nflat}) {{ __fld_dt = 0; __idx_dt += 1; }}')
+                out.append(' ' * (indent + 6) + '}')
+        out.append(' ' * (indent + 6) + 'printf("\\n");')
+        out.append(' ' * (indent + 3) + '}')
+        out.append(' ' * indent + '}')
+        return True
     out.append(' ' * indent + '{')
     out.append(' ' * (indent + 3) + 'int __idx_fmt = 0;')
     out.append(' ' * (indent + 3) + f'while (__idx_fmt < {npr}) {{')
