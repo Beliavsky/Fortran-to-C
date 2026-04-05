@@ -7,7 +7,7 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 import fortran_scan as fscan
 from xf2c_derived import _local_derived_type_index_ranges, _index_in_ranges, _parse_local_derived_types, emit_local_derived_type_typedefs
@@ -20717,6 +20717,52 @@ def _enclosing_module_name_for_unit(unit: Dict[str, object]) -> Optional[str]:
     return stack[-1] if stack else None
 
 
+def _unit_same_file_proc_deps(
+    unit: Dict[str, object],
+    known_proc_names: Set[str],
+    generic_interfaces: Dict[str, List[str]],
+) -> Set[str]:
+    deps: Set[str] = set()
+    body = [str(s) for s in unit.get("body_lines", [])]
+    local_known = {nm.lower() for nm in known_proc_names}
+    generic_map = {k.lower(): [x.lower() for x in v] for k, v in generic_interfaces.items()}
+    intrinsics = {
+        "abs", "acos", "adjustl", "adjustr", "aimag", "aint", "all", "allocated", "anint", "any",
+        "asin", "atan", "atan2", "ceiling", "char", "cmplx", "conjg", "cos", "cosh", "count",
+        "dble", "digits", "dim", "dot_product", "dprod", "epsilon", "exp", "exponent", "findloc",
+        "floor", "huge", "iabs", "iachar", "ichar", "index", "int", "kind", "len", "len_trim",
+        "lbound", "log", "log10", "matmul", "max", "maxloc", "maxval", "merge", "min", "minloc",
+        "minval", "mod", "modulo", "nint", "norm2", "pack", "precision", "present", "product",
+        "radix", "range", "real", "repeat", "reshape", "scan", "selected_int_kind",
+        "selected_real_kind", "shape", "sign", "sin", "sinh", "size", "spacing", "spread", "sqrt",
+        "storage_size", "sum", "tan", "tanh", "tiny", "transfer", "transpose", "trim", "ubound",
+        "unpack", "verify",
+    }
+    for stmt in body:
+        code = _strip_comment(stmt).strip()
+        if not code:
+            continue
+        m_call = re.match(r"^call\s+([a-z_]\w*)\b", code, re.IGNORECASE)
+        if m_call:
+            nm = m_call.group(1).lower()
+            if nm in generic_map:
+                deps.update(x for x in generic_map[nm] if x in local_known)
+            elif nm in local_known:
+                deps.add(nm)
+        for m in re.finditer(r"\b([a-z_]\w*)\s*\(", code, re.IGNORECASE):
+            nm = m.group(1).lower()
+            if nm in intrinsics:
+                continue
+            if nm in generic_map:
+                deps.update(x for x in generic_map[nm] if x in local_known)
+            elif nm in local_known:
+                deps.add(nm)
+    unit_name = str(unit.get("name", "")).lower()
+    if unit_name:
+        deps.discard(unit_name)
+    return deps
+
+
 def _imported_module_decls_for_unit(
     unit: Dict[str, object],
     units: List[Dict[str, object]],
@@ -21118,6 +21164,8 @@ def transpile_fortran_to_c(
     annotate: bool = False,
     max_errors: int = 20,
     std: str = "",
+    partial: bool = False,
+    partial_report: Optional[List[str]] = None,
 ) -> str:
     bind_c_procs = scan_bind_c_procedures(text)
     bind_c_name_map: Dict[str, str] = {}
@@ -21468,6 +21516,98 @@ def transpile_fortran_to_c(
     _ACTIVE_C_PROC_NAMES.update(bind_c_qname_map)
     _ACTIVE_CURRENT_MODULE = None
 
+    kept_unit_flags = [True] * len(units)
+    skipped_partial_reasons: Dict[str, str] = {}
+    if partial:
+        local_proc_names = {
+            str(u.get("name", "")).lower()
+            for u in units
+            if u.get("kind") in {"function", "subroutine"}
+        }
+        probe_success = [True] * len(units)
+        probe_errors: Dict[int, str] = {}
+        for idx, (u, vmap) in enumerate(zip(units, decl_maps)):
+            try:
+                _ACTIVE_CURRENT_MODULE = _enclosing_module_name_for_unit(u)
+                _transpile_unit(
+                    u,
+                    real_type,
+                    kind_ctype_map,
+                    proc_arg_modes,
+                    proc_arg_optional,
+                    proc_arg_ctypes,
+                    proc_arg_is_array,
+                    proc_arg_array_byref,
+                    proc_arg_assumed_ranks,
+                    proc_arg_extent_names,
+                    proc_arg_names,
+                    array_result_funcs,
+                    vmap,
+                    one_line=one_line,
+                    annotate=annotate,
+                )
+            except Exception as exc:
+                probe_success[idx] = False
+                probe_errors[idx] = f"{type(exc).__name__}: {exc}"
+            finally:
+                _ACTIVE_CURRENT_MODULE = None
+        kept_proc_names = {
+            str(u.get("name", "")).lower()
+            for idx, u in enumerate(units)
+            if u.get("kind") in {"function", "subroutine"} and probe_success[idx]
+        }
+        changed = True
+        while changed:
+            changed = False
+            for idx, u in enumerate(units):
+                if u.get("kind") not in {"function", "subroutine"} or not probe_success[idx]:
+                    continue
+                nm = str(u.get("name", "")).lower()
+                if nm not in kept_proc_names:
+                    continue
+                deps = _unit_same_file_proc_deps(u, local_proc_names, generic_interfaces)
+                missing = sorted(d for d in deps if d not in kept_proc_names)
+                if missing:
+                    kept_proc_names.remove(nm)
+                    skipped_partial_reasons[nm] = f"depends on skipped procedures: {', '.join(missing)}"
+                    changed = True
+        for idx, u in enumerate(units):
+            kind = str(u.get("kind", "")).lower()
+            nm = str(u.get("name", "")).lower()
+            if kind in {"function", "subroutine"}:
+                kept_unit_flags[idx] = probe_success[idx] and (nm in kept_proc_names)
+                if not kept_unit_flags[idx] and nm not in skipped_partial_reasons:
+                    skipped_partial_reasons[nm] = probe_errors.get(idx, "translation failed")
+            elif kind == "program":
+                deps = _unit_same_file_proc_deps(u, local_proc_names, generic_interfaces)
+                missing = sorted(d for d in deps if d not in kept_proc_names)
+                kept_unit_flags[idx] = probe_success[idx] and (not missing)
+                if not kept_unit_flags[idx]:
+                    skipped_partial_reasons[nm or "__program__"] = (
+                        f"depends on skipped procedures: {', '.join(missing)}"
+                        if missing else probe_errors.get(idx, "translation failed")
+                    )
+            else:
+                kept_unit_flags[idx] = probe_success[idx]
+        if partial_report is not None:
+            kept_names = [
+                str(u.get("name", "")).lower()
+                for idx, u in enumerate(units)
+                if kept_unit_flags[idx] and u.get("kind") in {"function", "subroutine"}
+            ]
+            total_proc_count = sum(1 for u in units if u.get("kind") in {"function", "subroutine"})
+            skipped_names = sorted(skipped_partial_reasons)
+            partial_report.append(
+                f"transpiler kept {len(kept_names)} procedures out of {total_proc_count} in source, skipped {len(skipped_names)}"
+            )
+            if kept_names:
+                partial_report.append("kept names: " + ", ".join(kept_names))
+            for nm in skipped_names:
+                partial_report.append(f"{nm}: {skipped_partial_reasons[nm]}")
+
+    kept_units = [u for idx, u in enumerate(units) if kept_unit_flags[idx]]
+    kept_decl_maps = [v for idx, v in enumerate(decl_maps) if kept_unit_flags[idx]]
+
     result_extent_declared = False
     for fn_name, rv in proc_results.items():
         if "::" in fn_name:
@@ -21478,7 +21618,7 @@ def transpile_fortran_to_c(
             out.append(f"static int {en} = 0;")
         result_extent_declared = True
     dummy_array_extent_declared = False
-    for u, vmap in zip(units, decl_maps):
+    for u, vmap in zip(kept_units, kept_decl_maps):
         if u.get("kind") not in {"function", "subroutine"}:
             continue
         proc_name = str(u.get("name", "")).lower()
@@ -21496,7 +21636,7 @@ def transpile_fortran_to_c(
         out.append("")
 
     # Emit forward declarations so calls compile even when definitions appear later.
-    for u, vmap in zip(units, decl_maps):
+    for u, vmap in zip(kept_units, kept_decl_maps):
         if str(u.get("name", "")).lower() in _SHARED_RUNTIME_PROCS:
             continue
         unit_mod = _enclosing_module_name_for_unit(u)
@@ -21536,10 +21676,10 @@ def transpile_fortran_to_c(
                 args.append(_emit_decl(_arg_c_name(str(a), av), av, vmap, real_type, False, as_arg=True))
             cmt = _as_c_inline_comment(_first_unit_doc_comment(u))
             out.append(f"void {_c_proc_name(str(u['name']), unit_mod)}({', '.join(args)});{cmt}")
-    if any(u.get("kind") in {"function", "subroutine"} for u in units):
+    if any(u.get("kind") in {"function", "subroutine"} for u in kept_units):
         out.append("")
 
-    for u, vmap in zip(units, decl_maps):
+    for u, vmap in zip(kept_units, kept_decl_maps):
         if str(u.get("name", "")).lower() in _SHARED_RUNTIME_PROCS:
             continue
         _ACTIVE_CURRENT_MODULE = _enclosing_module_name_for_unit(u)
@@ -21564,7 +21704,9 @@ def transpile_fortran_to_c(
         )
         _ACTIVE_CURRENT_MODULE = None
     out = _inject_runtime_helpers(out)
-    if not units:
+    if partial and any(u.get("kind") == "program" for u in units) and not any(u.get("kind") == "program" for u in kept_units):
+        out.extend(["int main(void) {", "   return 0;", "}"])
+    elif not kept_units:
         out.extend(["int main(void) {", "   return 0;", "}"])
     return "\n".join(out).rstrip() + "\n"
 
