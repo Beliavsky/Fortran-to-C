@@ -33,6 +33,9 @@ XFREE_CANDIDATES = [
 XCOMMON_CANDIDATES = [
     PARENT_ROOT / "xcommon.py",
 ]
+XSALVAGE_C_CANDIDATES = [
+    PARENT_ROOT / "xsalvage_c.py",
+]
 INTRINSIC_MODULES = {
     "iso_fortran_env",
     "iso_c_binding",
@@ -100,6 +103,51 @@ def _load_xcommon_rewrite_text():
 
 
 _XCOMMON_REWRITE_TEXT = _load_xcommon_rewrite_text()
+
+
+def _find_xsalvage_c_path() -> Optional[Path]:
+    for path in XSALVAGE_C_CANDIDATES:
+        if path.exists():
+            return path
+    return None
+
+
+_XSALVAGE_C_PATH = _find_xsalvage_c_path()
+
+
+def _salvage_partial_c_output(out_path: Path, include_dir: Path) -> Tuple[bool, List[str]]:
+    if _XSALVAGE_C_PATH is None:
+        return False, []
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(_XSALVAGE_C_PATH),
+            str(out_path),
+            f"--cc-arg=-I{include_dir}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    salvaged_path = out_path.with_name(out_path.stem + "_salvaged.c")
+    report_path = out_path.with_name(out_path.stem + "_salvaged_removed.txt")
+    removed: List[str] = []
+    if report_path.exists():
+        text = report_path.read_text(encoding="utf-8", errors="ignore")
+        in_removed = False
+        for raw in text.splitlines():
+            line = raw.strip()
+            if line == "removed_functions:":
+                in_removed = True
+                continue
+            if in_removed:
+                if not line or line == "last_stderr:" or ":" in line or "|" in line or " " in line:
+                    continue
+                removed.append(line)
+    if proc.returncode == 0 and salvaged_path.exists():
+        out_path.write_text(salvaged_path.read_text(encoding="utf-8"), encoding="utf-8")
+        return True, removed
+    return False, removed
 
 
 def _unique_free_form_path(src_path: Path) -> Path:
@@ -467,6 +515,7 @@ def main() -> int:
     ap.add_argument("--compile-both-c", action="store_true", help="Compile original Fortran and generated C with -c only (no link).")
     ap.add_argument("--one-line", action="store_true", help="Collapse simple one-statement for/if blocks to one line.")
     ap.add_argument("--annotate", action="store_true", help="Insert C comments with original Fortran statements before translated code.")
+    ap.add_argument("--partial", action="store_true", help="Keep only procedures whose translation succeeds and whose same-file dependencies also succeed.")
     pp_group = ap.add_mutually_exclusive_group()
     pp_group.add_argument("--postprocess", action="store_true", help="Run conservative C readability cleanup before writing/compiling (default behavior).")
     pp_group.add_argument("--raw", action="store_true", help="Write raw transpiler output without C postprocessing.")
@@ -755,6 +804,7 @@ def main() -> int:
 
         try:
             t_transpile = time.perf_counter()
+            partial_report: List[str] = []
             c_src = transpile_fortran_to_c(
                 src_text,
                 one_line=args.one_line,
@@ -762,6 +812,8 @@ def main() -> int:
                 annotate=args.annotate,
                 max_errors=args.max_errors,
                 std=args.std,
+                partial=args.partial,
+                partial_report=partial_report,
             )
             if do_postprocess:
                 c_src = postprocess_c_text(c_src)
@@ -783,10 +835,23 @@ def main() -> int:
             continue
         out_path = _out_path_for(src_path, multi_mode=(len(src_paths) > 1 or args.mode_each))
         out_path.write_text(c_src, encoding="utf-8")
+        salvaged_removed: List[str] = []
+        if args.partial:
+            salvaged_ok, salvaged_removed = _salvage_partial_c_output(out_path, REPO_ROOT)
+            if salvaged_ok:
+                c_src = out_path.read_text(encoding="utf-8", errors="ignore")
         f90_loc = _count_fortran_code_lines(src_text)
         c_loc = _count_c_code_lines(c_src)
         print("")
         print(f"Wrote {out_path} ({c_loc} C lines from {f90_loc} Fortran lines)")
+        if args.partial and partial_report:
+            print("Partial report:")
+            for line in partial_report:
+                print(line)
+        if args.partial and salvaged_removed:
+            print("Salvage removed functions:")
+            for name in salvaged_removed:
+                print(name)
         row["c_source"] = str(out_path)
         if not has_program_unit:
             header_path = out_path.with_suffix(".h")
