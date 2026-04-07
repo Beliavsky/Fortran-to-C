@@ -12135,7 +12135,8 @@ def _transpile_unit(
                         if len(shp_c) == rank:
                             n_total = _dim_product_from_parts(shp_c, vars_map, real_type, byref_scalars, assumed_extents)
                         if (av.ctype or "").lower() == "char *":
-                            n0 = _alloc_len_name(an)
+                            ext_names_free = _alloc_extent_names(an, rank)
+                            n0 = " * ".join(ext_names_free)
                             out.append(" " * indent + f"if ({an}) free_str_array({an}, {n0});")
                             out.append(" " * indent + f"{an} = (char**) malloc(sizeof(char*) * ({n_total}));")
                             out.append(" " * indent + f"if (!{an} && ({n_total}) > 0) {fail_stmt}")
@@ -12160,7 +12161,8 @@ def _transpile_unit(
                     ]
                     n_total = _dim_product_from_parts(shp_c, vars_map, real_type, byref_scalars, assumed_extents)
                     if (av.ctype or "").lower() == "char *":
-                        n0 = _alloc_len_name(an)
+                        ext_names_free = _alloc_extent_names(an, rank)
+                        n0 = " * ".join(ext_names_free)
                         out.append(" " * indent + f"if ({an}) free_str_array({an}, {n0});")
                         out.append(" " * indent + f"{an} = (char**) malloc(sizeof(char*) * ({n_total}));")
                         out.append(" " * indent + f"if (!{an} && ({n_total}) > 0) {fail_stmt}")
@@ -18607,7 +18609,10 @@ def _transpile_unit(
                     else:
                         rhs = _convert_expr(rhs_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                     out.append(" " * indent + f"for (int p_fill = 0; p_fill < {ncol}; ++p_fill) {{")
-                    out.append(" " * (indent + 3) + f"{lhs_nm_sec}[(({row}) - 1) + ({d1}) * p_fill] = {rhs};")
+                    if (lv_sec.ctype or "").lower() == "char *":
+                        out.append(" " * (indent + 3) + f"assign_str_alloc(&{lhs_nm_sec}[(({row}) - 1) + ({d1}) * p_fill], {rhs});")
+                    else:
+                        out.append(" " * (indent + 3) + f"{lhs_nm_sec}[(({row}) - 1) + ({d1}) * p_fill] = {rhs};")
                     out.append(" " * indent + "}")
                     continue
             m_lhs_col = re.match(r"^([a-z_]\w*)\s*\(\s*:\s*,\s*([^,:()]*)\s*\)$", lhs_raw, re.IGNORECASE)
@@ -18615,7 +18620,16 @@ def _transpile_unit(
                 lhs_nm_sec = m_lhs_col.group(1).lower()
                 lv_sec = vars_map.get(lhs_nm_sec)
                 if lv_sec is not None and lv_sec.is_array and len(_dim_parts(lv_sec.dim)) == 2:
-                    dparts2 = _dim_parts(lv_sec.dim)
+                    dparts2 = _resolved_dim_parts(lv_sec, lhs_nm_sec, assumed_extents)
+                    if any(_dim_part_is_assumed_shape(p) for p in dparts2):
+                        if lhs_nm_sec in proc_args:
+                            ext_names_sec = _dummy_array_extent_names(unit_name_l, lhs_nm_sec, len(dparts2))
+                        else:
+                            ext_names_sec = _alloc_extent_names(lhs_nm_sec, len(dparts2))
+                        dparts2 = [
+                            (ext_names_sec[k] if k < len(ext_names_sec) else p) if _dim_part_is_assumed_shape(p) else p
+                            for k, p in enumerate(dparts2)
+                        ]
                     col = _convert_expr((m_lhs_col.group(2) or "").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                     nrow = _convert_expr(dparts2[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                     d1 = _convert_expr(dparts2[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
@@ -18792,7 +18806,10 @@ def _transpile_unit(
                                     continue
                             rhs = _convert_expr(rhs_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                     out.append(" " * indent + f"for (int p_fill = 0; p_fill < {nrow}; ++p_fill) {{")
-                    out.append(" " * (indent + 3) + f"{lhs_nm_sec}[p_fill + ({d1}) * ((({col}) - 1))] = {rhs};")
+                    if (lv_sec.ctype or "").lower() == "char *":
+                        out.append(" " * (indent + 3) + f"assign_str_alloc(&{lhs_nm_sec}[p_fill + ({d1}) * ((({col}) - 1))], {rhs});")
+                    else:
+                        out.append(" " * (indent + 3) + f"{lhs_nm_sec}[p_fill + ({d1}) * ((({col}) - 1))] = {rhs};")
                     out.append(" " * indent + "}")
                     continue
             m_lhs_rect_sec = re.match(
@@ -21110,7 +21127,10 @@ def _transpile_unit(
         for nm, v in vars_map.items():
             if v.is_array and ((v.is_allocatable) or (unit["kind"] == "program" and _main_fixed_array_uses_heap(v))):
                 if (v.ctype or "").lower() == "char *" and v.is_allocatable:
-                    out.append(" " * indent + f"free_str_array({nm}, {_alloc_len_name(nm)});")
+                    rank_nm = max(1, len(_dim_parts(v.dim)))
+                    ext_names_free = _alloc_extent_names(nm, rank_nm)
+                    n0_free = " * ".join(ext_names_free)
+                    out.append(" " * indent + f"free_str_array({nm}, {n0_free});")
                 else:
                     out.append(" " * indent + f"free({nm});")
         has_terminal_return = False
