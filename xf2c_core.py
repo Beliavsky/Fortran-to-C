@@ -8255,7 +8255,7 @@ def _convert_expr(
             hi_raw = m_sub_arr.group(4).strip()
             if hi_raw:
                 hi = _convert_expr(hi_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-            elif vv.char_len:
+            elif vv.char_len and vv.char_len.strip() != "*":
                 hi = _simplify_int_expr_text(vv.char_len)
             else:
                 hi = f"((int) strlen({nm}[(({idx}) - 1)]))"
@@ -8269,7 +8269,7 @@ def _convert_expr(
             hi_raw = m_sub.group(3).strip()
             if hi_raw:
                 hi = _convert_expr(hi_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-            elif vv.char_len:
+            elif vv.char_len and vv.char_len.strip() != "*":
                 hi = _simplify_int_expr_text(vv.char_len)
             else:
                 hi = f"((int) strlen({nm}))"
@@ -8284,7 +8284,7 @@ def _convert_expr(
             lo = _convert_expr(lo_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             if hi_raw:
                 hi = _convert_expr(hi_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-            elif vv.char_len:
+            elif vv.char_len and vv.char_len.strip() != "*":
                 hi = _simplify_int_expr_text(vv.char_len)
             else:
                 hi = f"((int) strlen({nm}))"
