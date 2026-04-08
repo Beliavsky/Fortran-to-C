@@ -5745,6 +5745,15 @@ def _section_shape_exprs(
     return out
 
 
+# Intrinsics that reduce an array to a scalar — NOT elemental.
+# Used by _rewrite_rank1_view_expr and _rewrite_section_views to avoid expanding
+# array sections inside these calls element-wise.
+_SCALAR_REDUCTION_INTRINSICS: frozenset[str] = frozenset({
+    "all", "any", "count", "sum", "product", "minval", "maxval",
+    "size", "maxloc", "minloc", "dot_product", "norm2",
+})
+
+
 def _rank1_view_term(
     expr: str,
     idx_name: str,
@@ -5931,6 +5940,11 @@ def _rewrite_rank1_view_expr(
 
     def _rw(name: str, inner: str) -> Optional[str]:
         nonlocal base_extent, base_ctype
+        # Scalar-reducing intrinsics return a scalar even when their argument is an array.
+        # Convert the whole call to C now so that _rewrite_named_calls does NOT recurse into
+        # the inner argument and incorrectly expand array sections element-wise.
+        if name.lower() in _SCALAR_REDUCTION_INTRINSICS:
+            return _convert_expr(f"{name}({inner})", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
         term = _rank1_view_term(
             f"{name}({inner})",
             idx_name,
@@ -6034,6 +6048,22 @@ def _rewrite_rank1_view_expr(
                                 break
                         p2 += 1
                     if depth2 == 0 and p2 < len(text):
+                        fname2 = text[i2:j2].lower()
+                        if fname2 in _SCALAR_REDUCTION_INTRINSICS:
+                            # Don't expand array sections inside a scalar reduction.
+                            # Convert the whole call to a scalar C expression instead.
+                            whole_call2 = text[i2:p2 + 1]
+                            scalar_c2 = _convert_expr(
+                                whole_call2,
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
+                            out_parts2.append(scalar_c2)
+                            i2 = p2 + 1
+                            continue
                         inner2 = _rewrite_section_views(text[k2 + 1:p2])
                         cand2 = f"{text[i2:j2]}({inner2})"
                         term2 = _rank1_view_term(
@@ -6116,6 +6146,10 @@ def _rewrite_rank1_view_expr(
             break
         prev_expr_rw = expr_rw
         expr_rw = sec_pat.sub(_sec_repl, expr_rw)
+
+    _m_top_scalar = _match_whole_name_call(expr_rw.strip())
+    if _m_top_scalar and _m_top_scalar[0].lower() in _SCALAR_REDUCTION_INTRINSICS and base_extent is None:
+        return None
 
     rank1_names = [
         name
@@ -8245,6 +8279,48 @@ def _convert_expr(
         return f"({nm}){{{', '.join(cargs)}}}"
 
     out = _rewrite_named_calls(out, _rewrite_derived_ctor)
+
+    # Handle string equality/inequality comparisons before substring matching
+    # can misparse expressions like  text(lo:hi) == trim(string).
+    # Only apply when == or /= is the sole top-level comparison (no .or./.and.).
+    _has_logical_top = _find_top_level_binary_operator(
+        out, [".or.", ".and.", ".not.", ".eqv.", ".neqv.", "||", "&&"]
+    )
+    if _has_logical_top is None:
+        _str_func_prefix = re.compile(
+            r"^(trim|adjustl|adjustr|trim_s|adjustl_s|adjustr_s|substr_s)\s*\(", re.IGNORECASE
+        )
+        def _expr_is_string(s: str) -> bool:
+            s = s.strip()
+            if _is_fortran_string_literal(s):
+                return True
+            if _str_func_prefix.match(s):
+                return True
+            m_id = re.match(r"^([a-z_]\w*)\s*$", s, re.IGNORECASE)
+            if m_id:
+                vv = vars_map.get(m_id.group(1).lower())
+                if vv is not None and (vv.ctype or "").lower() == "char *":
+                    return True
+            m_ss = re.match(r"^([a-z_]\w*)\s*\(", s, re.IGNORECASE)
+            if m_ss:
+                vv = vars_map.get(m_ss.group(1).lower())
+                if vv is not None and (vv.ctype or "").lower() == "char *":
+                    return True
+            return False
+
+        for _cmp_op, _c_op in [("==", "=="), ("/=", "!=")]:
+            _hit = _find_top_level_binary_operator(out, [_cmp_op])
+            if _hit is None:
+                continue
+            _pos, _matched = _hit
+            _lhs_raw = out[:_pos].strip()
+            _rhs_raw = out[_pos + len(_matched):].strip()
+            if _expr_is_string(_lhs_raw) or _expr_is_string(_rhs_raw):
+                _lhs_c = _convert_expr(_lhs_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                _rhs_c = _convert_expr(_rhs_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                return f"(strcmp({_lhs_c}, {_rhs_c}) {_c_op} 0)"
+            break
+
     m_sub_arr = re.match(r'^([a-z_]\w*)\s*\((.+)\)\s*\((.+):(.*)\)$', out, re.IGNORECASE)
     if m_sub_arr:
         nm = m_sub_arr.group(1).lower()
@@ -18769,7 +18845,9 @@ def _transpile_unit(
                     )
                     rhs_has_scalar_sum = _extract_single_scalar_sum_call_expr(rhs_raw) is not None
                     rhs_has_array_result_call = _extract_single_array_result_call_expr(rhs_raw, vars_map, real_type) is not None
-                    if rhs_view is not None and (not rhs_has_scalar_sum) and (not rhs_has_array_result_call):
+                    # rhs_view correctly handles scalar sums via the _SCALAR_REDUCTION_INTRINSICS
+                    # guard in _rw, so no need to exclude rhs_has_scalar_sum here.
+                    if rhs_view is not None and (not rhs_has_array_result_call):
                         rhs, _, _ = rhs_view
                     else:
                         sum_red_sec = _extract_rank_reducing_sum(rhs_raw)
