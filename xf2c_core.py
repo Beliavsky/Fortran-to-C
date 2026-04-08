@@ -4368,6 +4368,112 @@ def _replace_pow(expr: str) -> str:
             break
         if changed_bal:
             continue
+
+    # Scan-based pass: handle remaining ** with arbitrarily-nested operands.
+    def _scan_fwd(s: str, i: int) -> int:
+        """Return exclusive end of operand starting at i, or -1."""
+        while i < len(s) and s[i].isspace():
+            i += 1
+        if i >= len(s):
+            return -1
+        if s[i] == "(":
+            depth = 0
+            while i < len(s):
+                if s[i] == "(":
+                    depth += 1
+                elif s[i] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        return i + 1
+                i += 1
+            return -1
+        if s[i].isdigit() or s[i] == ".":
+            while i < len(s) and (s[i].isdigit() or s[i] in ".eEdD+-"):
+                i += 1
+            return i
+        if s[i].isalpha() or s[i] == "_":
+            while i < len(s) and (s[i].isalnum() or s[i] == "_"):
+                i += 1
+            if i < len(s) and s[i] == "(":
+                depth = 0
+                while i < len(s):
+                    if s[i] == "(":
+                        depth += 1
+                    elif s[i] == ")":
+                        depth -= 1
+                        if depth == 0:
+                            return i + 1
+                    i += 1
+                return -1
+            return i
+        return -1
+
+    def _scan_bwd(s: str, i: int) -> int:
+        """Return inclusive start of operand ending at i, or -1."""
+        while i >= 0 and s[i].isspace():
+            i -= 1
+        if i < 0:
+            return -1
+        if s[i] == ")":
+            depth = 0
+            while i >= 0:
+                if s[i] == ")":
+                    depth += 1
+                elif s[i] == "(":
+                    depth -= 1
+                    if depth == 0:
+                        return i
+                i -= 1
+            return -1
+        if s[i].isdigit() or s[i] == ".":
+            while i >= 0 and (s[i].isdigit() or s[i] in ".eEdD"):
+                i -= 1
+            return i + 1
+        if s[i].isalnum() or s[i] == "_":
+            while i >= 0 and (s[i].isalnum() or s[i] == "_"):
+                i -= 1
+            return i + 1
+        return -1
+
+    changed_scan = True
+    while changed_scan:
+        changed_scan = False
+        p = 0
+        while p < len(out) - 1:
+            if out[p] != "*" or out[p + 1] != "*":
+                p += 1
+                continue
+            # Found ** at p
+            expo_start_raw = p + 2
+            expo_end = _scan_fwd(out, expo_start_raw)
+            if expo_end == -1:
+                p += 1
+                continue
+            base_end_raw = p - 1
+            base_start = _scan_bwd(out, base_end_raw)
+            if base_start == -1:
+                p += 1
+                continue
+            base = out[base_start : p].rstrip()
+            expo = out[expo_start_raw : expo_end].strip()
+            try:
+                exp_val = int(expo.strip("() "))
+                if str(int(expo.strip("() "))) == expo.strip("() "):
+                    if exp_val == 0:
+                        repl = "1"
+                    elif exp_val == 1:
+                        repl = f"({base})"
+                    elif 2 <= exp_val <= 8:
+                        repl = "(" + " * ".join([f"({base})"] * exp_val) + ")"
+                    else:
+                        repl = f"pow({base}, {exp_val})"
+                else:
+                    raise ValueError
+            except (ValueError, TypeError):
+                repl = f"pow({base}, {expo})"
+            out = out[:base_start] + repl + out[expo_end:]
+            changed_scan = True
+            break
     return out
 
 def _split_args_top_level(text: str) -> List[str]:
@@ -8192,10 +8298,20 @@ def _convert_expr(
     out = _rewrite_assumed_shape_calls(
         out, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names
     )
-    out = re.sub(r'(?i)\b([a-z_]\w*)\s*==\s*("[^"]*")', r"strcmp(\1, \2) == 0", out)
-    out = re.sub(r'(?i)\b([a-z_]\w*)\s*!=\s*("[^"]*")', r"strcmp(\1, \2) != 0", out)
-    out = re.sub(r'(?i)(substr_s\([^)]*\)|trim_s\([^)]*\)|adjustl_s\([^)]*\)|adjustr_s\([^)]*\))\s*==\s*("[^"]*")', r"strcmp(\1, \2) == 0", out)
-    out = re.sub(r'(?i)(substr_s\([^)]*\)|trim_s\([^)]*\)|adjustl_s\([^)]*\)|adjustr_s\([^)]*\))\s*!=\s*("[^"]*")', r"strcmp(\1, \2) != 0", out)
+    def _strcmp_repl(op: str):
+        def _repl(m: re.Match) -> str:
+            cstr = _c_string_literal(_unquote_fortran_string_literal(m.group(2)))
+            return f"strcmp({m.group(1)}, {cstr}) {op} 0"
+        return _repl
+    out = re.sub(r'(?i)\b([a-z_]\w*)\s*==\s*("[^"]*")', _strcmp_repl("=="), out)
+    out = re.sub(r'(?i)\b([a-z_]\w*)\s*!=\s*("[^"]*")', _strcmp_repl("!="), out)
+    def _strcmp_repl2(op: str):
+        def _repl(m: re.Match) -> str:
+            cstr = _c_string_literal(_unquote_fortran_string_literal(m.group(2)))
+            return f"strcmp({m.group(1)}, {cstr}) {op} 0"
+        return _repl
+    out = re.sub(r'(?i)(substr_s\([^)]*\)|trim_s\([^)]*\)|adjustl_s\([^)]*\)|adjustr_s\([^)]*\))\s*==\s*("[^"]*")', _strcmp_repl2("=="), out)
+    out = re.sub(r'(?i)(substr_s\([^)]*\)|trim_s\([^)]*\)|adjustl_s\([^)]*\)|adjustr_s\([^)]*\))\s*!=\s*("[^"]*")', _strcmp_repl2("!="), out)
 
     def _whole_array_helper_name(prefix: str, v: Var, rank: int) -> str:
         cty = (v.ctype or real_type).lower()
