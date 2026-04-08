@@ -18424,11 +18424,24 @@ def _transpile_unit(
                                         _emit_order_loop(0, indent + 3)
                                         out.append(" " * indent + "}")
                                     else:
-                                        for k in range(src_n):
-                                            cv = _convert_expr(src_items[k], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-                                            out.append(" " * indent + f"if ({k} < ({n_total})) {lhs_nm_r}[{k}] = {cv};")
+                                        has_implied_do = any(
+                                            _parse_implied_do_item(it) is not None
+                                            for it in src_items
+                                        )
+                                        if has_implied_do:
+                                            # Source contains implied-do(s): delegate to the
+                                            # constructor-fill helper which emits proper C loops.
+                                            _emit_whole_array_constructor_assignments(
+                                                out, indent, lhs_nm_r, lv_r, src_items,
+                                                vars_map, real_type, byref_scalars,
+                                                assumed_extents, proc_arg_extent_names,
+                                            )
+                                        else:
+                                            for k in range(src_n):
+                                                cv = _convert_expr(src_items[k], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                                out.append(" " * indent + f"if ({k} < ({n_total})) {lhs_nm_r}[{k}] = {cv};")
                                         pad_n = len(pad_items)
-                                        if pad_n > 0:
+                                        if pad_n > 0 and not has_implied_do:
                                             for pk, pit in enumerate(pad_items):
                                                 cp = _convert_expr(pit, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                                                 out.append(" " * indent + f"{lv_r.ctype} __pad_{pk} = {cp};")
@@ -18442,11 +18455,11 @@ def _transpile_unit(
                                                 out.append(" " * (indent + 3) + "default: break;")
                                                 out.append(" " * (indent + 3) + "}")
                                                 out.append(" " * indent + "}")
-                                        elif src_n < 64:
+                                        elif not has_implied_do and src_n < 64:
                                             out.append(" " * indent + f"for (int i_fill = {src_n}; i_fill < ({n_total}); ++i_fill) {{")
                                             out.append(" " * (indent + 3) + f"{lhs_nm_r}[i_fill] = {lhs_nm_r}[i_fill % {src_n}];")
                                             out.append(" " * indent + "}")
-                                        else:
+                                        elif not has_implied_do:
                                             out.append(" " * indent + f"for (int i_fill = {src_n}; i_fill < ({n_total}); ++i_fill) {lhs_nm_r}[i_fill] = {lhs_nm_r}[i_fill % {src_n}];")
                                 continue
             # Whole allocatable 1D assignment from section expression:
@@ -19233,6 +19246,140 @@ def _transpile_unit(
                     out.append(" " * (indent + 3) + "}")
                     out.append(" " * indent + "}")
                     continue
+            # General 3-D section assignment: name(s0, s1, s2) = rhs_name
+            # Each s_k may be a scalar or a range (lo:hi:stride, any part optional).
+            # rhs_name must be a bare identifier whose rank equals the number of range subscripts.
+            _m3d_gen = re.match(r"^([a-z_]\w*)\s*\((.+)\)\s*$", lhs_raw.strip(), re.IGNORECASE | re.DOTALL)
+            if _m3d_gen:
+                _3d_lhs_nm = _m3d_gen.group(1)
+                _3d_lv = vars_map.get(_3d_lhs_nm.lower())
+                _3d_rhs_nm = rhs_raw.strip()
+                _3d_rv = vars_map.get(_3d_rhs_nm.lower())
+                _3d_subs = _split_args_top_level(_m3d_gen.group(2))
+                if (
+                    _3d_lv is not None and _3d_lv.is_array
+                    and len(_dim_parts(_3d_lv.dim)) == 3
+                    and len(_3d_subs) == 3
+                    and any(":" in _s for _s in _3d_subs)
+                    and _3d_rv is not None and _3d_rv.is_array
+                    and re.match(r"^[a-z_]\w*$", _3d_rhs_nm, re.IGNORECASE)
+                ):
+                    # Parse each subscript: ('scalar', val) or ('range', lo, hi, stride)
+                    _3d_parsed = []
+                    for _s3 in _3d_subs:
+                        _pts = _split_colon_top_level(_s3.strip())
+                        if ":" not in _s3:
+                            _3d_parsed.append(("scalar", _pts[0].strip()))
+                        else:
+                            _3d_parsed.append((
+                                "range",
+                                _pts[0].strip() if len(_pts) > 0 else "",
+                                _pts[1].strip() if len(_pts) > 1 else "",
+                                _pts[2].strip() if len(_pts) > 2 else "",
+                            ))
+                    _3d_n_range = sum(1 for t in _3d_parsed if t[0] == "range")
+                    if len(_dim_parts(_3d_rv.dim)) == _3d_n_range:
+                        # Resolve assumed-shape for LHS
+                        _3d_lhs_dp = _resolved_dim_parts(_3d_lv, _3d_lhs_nm.lower(), assumed_extents)
+                        if any(_dim_part_is_assumed_shape(_p) for _p in _3d_lhs_dp):
+                            _3d_lhs_en = (
+                                _dummy_array_extent_names(unit_name_l, _3d_lhs_nm.lower(), 3)
+                                if _3d_lhs_nm.lower() in proc_args
+                                else _alloc_extent_names(_3d_lhs_nm.lower(), 3)
+                            )
+                            _3d_lhs_dp = [
+                                (_3d_lhs_en[_k] if _k < len(_3d_lhs_en) else _p) if _dim_part_is_assumed_shape(_p) else _p
+                                for _k, _p in enumerate(_3d_lhs_dp)
+                            ]
+                        # Resolve assumed-shape for RHS
+                        _3d_rhs_dp = _resolved_dim_parts(_3d_rv, _3d_rhs_nm.lower(), assumed_extents)
+                        if any(_dim_part_is_assumed_shape(_p) for _p in _3d_rhs_dp):
+                            _3d_rhs_en = (
+                                _dummy_array_extent_names(unit_name_l, _3d_rhs_nm.lower(), _3d_n_range)
+                                if _3d_rhs_nm.lower() in proc_args
+                                else _alloc_extent_names(_3d_rhs_nm.lower(), _3d_n_range)
+                            )
+                            _3d_rhs_dp = [
+                                (_3d_rhs_en[_k] if _k < len(_3d_rhs_en) else _p) if _dim_part_is_assumed_shape(_p) else _p
+                                for _k, _p in enumerate(_3d_rhs_dp)
+                            ]
+                        # Per-dimension extents and lower bounds for LHS
+                        _3d_lext = [_dim_extent_expr(_p, vars_map, real_type, byref_scalars, assumed_extents) for _p in _3d_lhs_dp]
+                        _3d_llb  = [_dim_lb_expr(_p, vars_map, real_type, byref_scalars, assumed_extents) for _p in _3d_lhs_dp]
+                        _3d_rext = [_dim_extent_expr(_p, vars_map, real_type, byref_scalars, assumed_extents) for _p in _3d_rhs_dp]
+                        # LHS linear strides (column-major)
+                        _3d_ls = ["1", _3d_lext[0], f"({_3d_lext[0]}) * ({_3d_lext[1]})"]
+                        # RHS linear strides
+                        _3d_rs: List[str] = []
+                        _3d_rs_acc = "1"
+                        for _ri2 in range(_3d_n_range):
+                            _3d_rs.append(_3d_rs_acc)
+                            _3d_rs_acc = f"({_3d_rs_acc}) * ({_3d_rext[_ri2]})"
+                        # Build per-dimension info
+                        _3d_loop_info: List[tuple] = []  # (dim_k, loop_var, count, start_c, sec_stride, rhs_rank_idx)
+                        _3d_scalar_off: dict = {}         # dim_k -> 0-based C offset
+                        _3d_rhs_ri = 0
+                        for _k3, _sub3 in enumerate(_3d_parsed):
+                            _lb3 = _3d_llb[_k3]
+                            _ext3 = _3d_lext[_k3]
+                            if _sub3[0] == "scalar":
+                                _sv3c = _convert_expr(_sub3[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                _3d_scalar_off[_k3] = f"({_sv3c}) - ({_lb3})"
+                            else:
+                                _lo3, _hi3, _st3 = _sub3[1], _sub3[2], _sub3[3]
+                                _lo3c = _convert_expr(_lo3, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names) if _lo3 else ""
+                                _hi3c = _convert_expr(_hi3, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names) if _hi3 else ""
+                                _st3c = _convert_expr(_st3, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names) if _st3 else "1"
+                                # 0-based start within LHS dimension
+                                _start3 = f"({_lo3c}) - ({_lb3})" if _lo3c else "0"
+                                # count of elements
+                                if _lo3c and _hi3c:
+                                    _count3 = _simplify_int_expr_text(f"((({_hi3c}) - ({_lo3c})) / ({_st3c})) + 1")
+                                elif _hi3c:
+                                    # :hi → lo = lb
+                                    _count3 = _simplify_int_expr_text(f"((({_hi3c}) - ({_lb3})) / ({_st3c})) + 1")
+                                elif _lo3c:
+                                    # lo: → hi = lb + ext - 1
+                                    _count3 = _simplify_int_expr_text(f"(({_ext3}) - (({_lo3c}) - ({_lb3})) - 1) / ({_st3c}) + 1") if _st3c != "1" else _simplify_int_expr_text(f"({_ext3}) - (({_lo3c}) - ({_lb3}))")
+                                else:
+                                    # : → full
+                                    _count3 = _ext3
+                                _lv3n = f"i{_k3}_fill"
+                                _3d_loop_info.append((_k3, _lv3n, _count3, _start3, _st3c, _3d_rhs_ri))
+                                _3d_rhs_ri += 1
+                        # Build LHS linear index expression
+                        _3d_lhs_idx_terms: List[str] = []
+                        for _k3 in range(3):
+                            _stride3 = _3d_ls[_k3]
+                            if _k3 in _3d_scalar_off:
+                                _3d_lhs_idx_terms.append(f"({_3d_scalar_off[_k3]}) * ({_stride3})")
+                            else:
+                                _linfo = next(_li for _li in _3d_loop_info if _li[0] == _k3)
+                                _lv3n2, _start3, _sec_st = _linfo[1], _linfo[3], _linfo[4]
+                                if _sec_st == "1" and _start3 == "0":
+                                    _3d_lhs_idx_terms.append(f"({_lv3n2}) * ({_stride3})")
+                                elif _sec_st == "1":
+                                    _3d_lhs_idx_terms.append(f"(({_start3}) + {_lv3n2}) * ({_stride3})")
+                                else:
+                                    _3d_lhs_idx_terms.append(f"(({_start3}) + ({_lv3n2}) * ({_sec_st})) * ({_stride3})")
+                        _3d_lhs_cidx = _simplify_int_expr_text(" + ".join(_3d_lhs_idx_terms))
+                        # Build RHS linear index expression
+                        _3d_rhs_idx_terms: List[str] = []
+                        for _k3, _lv3n, _cnt3, _start3, _sec_st, _ri3 in _3d_loop_info:
+                            _3d_rhs_idx_terms.append(f"({_lv3n}) * ({_3d_rs[_ri3]})")
+                        _3d_rhs_cidx = _simplify_int_expr_text(" + ".join(_3d_rhs_idx_terms)) if _3d_rhs_idx_terms else "0"
+                        # Shape checks
+                        for _k3, _lv3n, _cnt3, _start3, _sec_st, _ri3 in _3d_loop_info:
+                            out.append(" " * indent + f'if (({_cnt3}) != ({_3d_rext[_ri3]})) {{ fprintf(stderr, "shape mismatch in 3D section assignment dim {_k3+1}\\n"); exit(1); }}')
+                        # Emit nested loops (outermost = last range dim, innermost = first range dim)
+                        _3d_ordered = list(reversed(_3d_loop_info))
+                        for _depth3, (_k3, _lv3n, _cnt3, _start3, _sec_st, _ri3) in enumerate(_3d_ordered):
+                            out.append(" " * (indent + _depth3 * 3) + f"for (int {_lv3n} = 0; {_lv3n} < {_cnt3}; ++{_lv3n}) {{")
+                        _inner3 = indent + len(_3d_loop_info) * 3
+                        out.append(" " * _inner3 + f"{_3d_lhs_nm.lower()}[{_3d_lhs_cidx}] = {_3d_rhs_nm.lower()}[{_3d_rhs_cidx}];")
+                        for _depth3 in range(len(_3d_loop_info) - 1, -1, -1):
+                            out.append(" " * (indent + _depth3 * 3) + "}")
+                        continue
             if m_lhs_rect_sec:
                 lhs_nm_sec = m_lhs_rect_sec.group(1).lower()
                 lv_sec = vars_map.get(lhs_nm_sec)
