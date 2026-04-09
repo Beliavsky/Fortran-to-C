@@ -456,6 +456,22 @@ def _infer_actual_signature(expr: str, vars_map: Dict[str, Var], real_type: str)
     m_call = re.fullmatch(r"([a-z_]\w*)\s*\((.*)\)", s, re.IGNORECASE)
     if m_call and m_call.group(1).lower() == "size":
         return ("int", False, 0)
+    if m_call:
+        call_nm = m_call.group(1).lower()
+        if call_nm == "pack":
+            raw_args_pack = [x.strip() for x in _split_args_top_level(m_call.group(2)) if x.strip()]
+            if raw_args_pack:
+                src_cty, src_is_array, _src_rank = _infer_actual_signature(raw_args_pack[0], vars_map, real_type)
+                if src_is_array:
+                    return (src_cty, True, 1)
+        raw_args = [x.strip() for x in _split_args_top_level(m_call.group(2)) if x.strip()]
+        callee = _resolve_generic_proc_name(m_call.group(1), raw_args, vars_map, real_type)
+        rv = _proc_result_var(callee)
+        if rv is not None:
+            rank = len(_dim_parts(rv.dim)) if rv.is_array else 0
+            if rv.is_logical:
+                return ("logical", bool(rv.is_array), rank)
+            return ((rv.ctype or real_type).lower(), bool(rv.is_array), rank)
     expr_tokens = {t.lower() for t in re.findall(r"\b[a-z_]\w*\b", s, flags=re.IGNORECASE)}
     expr_arrays = [tok for tok in sorted(expr_tokens) if tok in vars_map and vars_map[tok].is_array]
     if expr_arrays and not any(re.search(rf"\b{re.escape(an)}\s*\(", s, flags=re.IGNORECASE) for an in expr_arrays):
@@ -470,24 +486,6 @@ def _infer_actual_signature(expr: str, vars_map: Dict[str, Var], real_type: str)
                 for an in expr_arrays
             ):
                 return (first_cty, True, first_rank)
-    if m_call:
-        call_nm = m_call.group(1).lower()
-        if call_nm == "size":
-            return ("int", False, 0)
-        if m_call.group(1).lower() == "pack":
-            raw_args_pack = [x.strip() for x in _split_args_top_level(m_call.group(2)) if x.strip()]
-            if raw_args_pack:
-                src_cty, src_is_array, _src_rank = _infer_actual_signature(raw_args_pack[0], vars_map, real_type)
-                if src_is_array:
-                    return (src_cty, True, 1)
-        raw_args = [x.strip() for x in _split_args_top_level(m_call.group(2)) if x.strip()]
-        callee = _resolve_generic_proc_name(m_call.group(1), raw_args, vars_map, real_type)
-        rv = _proc_result_var(callee)
-        if rv is not None:
-            rank = len(_dim_parts(rv.dim)) if rv.is_array else 0
-            if rv.is_logical:
-                return ("logical", bool(rv.is_array), rank)
-            return ((rv.ctype or real_type).lower(), bool(rv.is_array), rank)
     cty = _format_item_ctype(s, vars_map, real_type)
     return (cty, False, 0)
 
@@ -21162,6 +21160,24 @@ def _transpile_unit(
                                                 callee_nested,
                                             )
                                         )
+                                        cargs.append(
+                                            _convert_expr(
+                                                a,
+                                                vars_map,
+                                                real_type,
+                                                byref_scalars,
+                                                assumed_extents,
+                                                proc_arg_extent_names,
+                                            )
+                                        )
+                                        continue
+                                if exts and len(exts) >= 2 and nested_arr_call is not None:
+                                    _rw_nested, callee_nested, rv_nested, raw_args_nested = nested_arr_call
+                                    nested_rank = max(1, len(_dim_parts(rv_nested.dim)))
+                                    if rv_nested.is_array and nested_rank == len(exts):
+                                        raw_args_nested = _normalize_actual_args(callee_nested, raw_args_nested, proc_arg_names)
+                                        for ren_nested in _result_extent_names(callee_nested, nested_rank):
+                                            cargs.append(ren_nested)
                                         cargs.append(
                                             _convert_expr(
                                                 a,
