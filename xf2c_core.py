@@ -453,6 +453,9 @@ def _infer_actual_signature(expr: str, vars_map: Dict[str, Var], real_type: str)
                 if vv.is_logical:
                     return ("logical", True, rank)
                 return (((vv.ctype or real_type).lower()), True, rank)
+    m_call = re.fullmatch(r"([a-z_]\w*)\s*\((.*)\)", s, re.IGNORECASE)
+    if m_call and m_call.group(1).lower() == "size":
+        return ("int", False, 0)
     expr_tokens = {t.lower() for t in re.findall(r"\b[a-z_]\w*\b", s, flags=re.IGNORECASE)}
     expr_arrays = [tok for tok in sorted(expr_tokens) if tok in vars_map and vars_map[tok].is_array]
     if expr_arrays and not any(re.search(rf"\b{re.escape(an)}\s*\(", s, flags=re.IGNORECASE) for an in expr_arrays):
@@ -467,8 +470,10 @@ def _infer_actual_signature(expr: str, vars_map: Dict[str, Var], real_type: str)
                 for an in expr_arrays
             ):
                 return (first_cty, True, first_rank)
-    m_call = re.fullmatch(r"([a-z_]\w*)\s*\((.*)\)", s, re.IGNORECASE)
     if m_call:
+        call_nm = m_call.group(1).lower()
+        if call_nm == "size":
+            return ("int", False, 0)
         if m_call.group(1).lower() == "pack":
             raw_args_pack = [x.strip() for x in _split_args_top_level(m_call.group(2)) if x.strip()]
             if raw_args_pack:
@@ -653,7 +658,10 @@ def _resolve_generic_proc_name(
         if ok:
             scored_matches.append((score, cand))
     if not scored_matches:
-        return nm
+        arity_matches = [cand for cand in cands if len(_ACTIVE_PROC_ARG_CTYPES.get(cand, [])) == len(args)]
+        if len(arity_matches) == 1:
+            return arity_matches[0]
+        return cands[0] if len(cands) == 1 else nm
     best = max(score for score, _ in scored_matches)
     winners = [cand for score, cand in scored_matches if score == best]
     if len(winners) == 1:
@@ -5796,6 +5804,14 @@ def _infer_array_dim_from_init(dim: Optional[str], init: Optional[str]) -> Optio
 
 
 def _convert_array_initializer(init: str, vars_map: Dict[str, Var], real_type: str) -> str:
+    m_reshape = re.match(r"(?is)^\s*reshape\s*\((.*)\)\s*$", init.strip(), re.IGNORECASE)
+    if m_reshape:
+        args = [x.strip() for x in _split_args_top_level(m_reshape.group(1)) if x.strip()]
+        if args:
+            src_items = _array_constructor_items(args[0])
+            if src_items is not None:
+                citems = [_convert_expr(it, vars_map, real_type) for it in src_items]
+                return "{" + ", ".join(citems) + "}"
     items = _array_constructor_items(init)
     if items is None:
         return _convert_expr(init, vars_map, real_type)
@@ -7280,6 +7296,9 @@ def _array_result_copy_length_expr(
         counts: List[str] = []
         for dim_i, idx_txt in enumerate(idx_parts):
             if ":" in idx_txt:
+                if idx_txt.strip() == ":":
+                    counts.append(_dim_extent_expr(dps[dim_i], vars_map, real_type, byref_scalars, assumed_extents))
+                    continue
                 sp = _split_colon_top_level(idx_txt.strip())
                 base_lo = _dim_lb_expr(dps[dim_i], vars_map, real_type, byref_scalars, assumed_extents)
                 base_ext = _dim_extent_expr(dps[dim_i], vars_map, real_type, byref_scalars, assumed_extents)
@@ -7299,6 +7318,10 @@ def _array_result_copy_length_expr(
     for formal_i, formal_nm in enumerate(formal_names):
         if formal_i < len(raw_args):
             actual_txt = raw_args[formal_i]
+            if re.fullmatch(rf"\s*size\s*\(\s*{re.escape(formal_nm)}\s*\)\s*", dim, re.IGNORECASE):
+                sec_sz = _section_size_expr(actual_txt)
+                if sec_sz is not None:
+                    return sec_sz
             dim = re.sub(rf"\b{re.escape(formal_nm)}\b", f"({actual_txt})", dim, flags=re.IGNORECASE)
     def _rw_size(name: str, inner: str) -> Optional[str]:
         if name.lower() != "size":
@@ -19443,12 +19466,58 @@ def _transpile_unit(
                     d1 = _convert_expr(dparts2[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                     ctor_items = _array_constructor_items(rhs_raw)
                     if ctor_items is not None:
-                        ctor_vals = [
-                            _convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        ctor_count = " + ".join(
+                            _array_constructor_item_count_expr(
+                                it,
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
                             for it in ctor_items
-                        ]
-                        for k, cv in enumerate(ctor_vals):
-                            out.append(" " * indent + f"{lhs_nm_sec}[{k} + ({d1}) * ((({col}) - 1))] = {cv};")
+                            if it.strip()
+                        ) or "0"
+                        tmp_ctor = "__rhs_ctor_col"
+                        tmp_var = Var(
+                            lv_sec.ctype or real_type,
+                            is_array=True,
+                            dim=nrow,
+                            char_len=lv_sec.char_len,
+                            is_allocatable=((lv_sec.ctype or "").lower() == "char *"),
+                        )
+                        out.append(" " * indent + "{")
+                        out.append(" " * (indent + 3) + f"int __rhs_ctor_n = {ctor_count};")
+                        out.append(" " * (indent + 3) + f'if (__rhs_ctor_n != ({nrow})) {{ fprintf(stderr, "shape mismatch in whole column constructor assignment\\n"); exit(1); }}')
+                        if (lv_sec.ctype or "").lower() == "char *":
+                            out.append(" " * (indent + 3) + f"char **{tmp_ctor} = (char**) calloc((size_t)__rhs_ctor_n, sizeof(char*));")
+                        else:
+                            out.append(" " * (indent + 3) + f"{lv_sec.ctype or real_type} *{tmp_ctor} = ({lv_sec.ctype or real_type}*) malloc(sizeof({lv_sec.ctype or real_type}) * __rhs_ctor_n);")
+                        out.append(" " * (indent + 3) + f"if (!{tmp_ctor} && __rhs_ctor_n > 0) {fail_stmt}")
+                        _emit_whole_array_constructor_assignments(
+                            out,
+                            indent + 3,
+                            tmp_ctor,
+                            tmp_var,
+                            ctor_items,
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                            use_heap_string_slots=((lv_sec.ctype or "").lower() == "char *"),
+                        )
+                        out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < {nrow}; ++p_fill) {{")
+                        if (lv_sec.ctype or "").lower() == "char *":
+                            out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_sec}[p_fill + ({d1}) * ((({col}) - 1))], {tmp_ctor}[p_fill]);")
+                        else:
+                            out.append(" " * (indent + 6) + f"{lhs_nm_sec}[p_fill + ({d1}) * ((({col}) - 1))] = {tmp_ctor}[p_fill];")
+                        out.append(" " * (indent + 3) + "}")
+                        if (lv_sec.ctype or "").lower() == "char *":
+                            out.append(" " * (indent + 3) + f"if ({tmp_ctor}) free_str_array({tmp_ctor}, __rhs_ctor_n);")
+                        else:
+                            out.append(" " * (indent + 3) + f"free({tmp_ctor});")
+                        out.append(" " * indent + "}")
                         continue
                     rhs_view = _rewrite_rank1_view_expr(
                         rhs_raw,
@@ -20176,6 +20245,74 @@ def _transpile_unit(
                         out.append(" " * (indent + 3) + f"{lhs_nm_sec}[{lhs_idx}] = {rhs};")
                         out.append(" " * indent + "}")
                         continue
+                    call_info_col = _array_result_call_info(rhs_raw, vars_map, real_type, preferred_rank=1)
+                    if call_info_col is not None:
+                        callee_col, av_col, _ = call_info_col
+                        m_call_col = re.match(r"^([a-z_]\w*)\s*\((.*)\)\s*$", rhs_raw.strip(), re.IGNORECASE)
+                        raw_args_col = _split_args_top_level(m_call_col.group(2).strip()) if m_call_col and m_call_col.group(2).strip() else []
+                        raw_args_col = _normalize_actual_args(callee_col, raw_args_col, proc_arg_names)
+                        cargs_col: List[str] = []
+                        extent_lists_col = proc_arg_extent_names.get(callee_col, [])
+                        ctypes_col = proc_arg_ctypes.get(callee_col, [])
+                        opts_col = proc_arg_optional.get(callee_col, [])
+                        modes_col = proc_arg_modes.get(callee_col, [])
+                        is_arrs_col = proc_arg_is_array.get(callee_col, [])
+                        n_expected_col = max(len(extent_lists_col), len(ctypes_col), len(opts_col), len(modes_col), len(is_arrs_col), len(raw_args_col))
+                        for k_col in range(n_expected_col):
+                            exts_col = extent_lists_col[k_col] if k_col < len(extent_lists_col) else []
+                            if k_col >= len(raw_args_col):
+                                cargs_col.extend(["0"] * len(exts_col))
+                                cargs_col.append("NULL" if (k_col < len(opts_col) and opts_col[k_col]) else "0")
+                                continue
+                            a_col = raw_args_col[k_col]
+                            extent_args_col, carg_col = _expand_assumed_shape_actual_arg(
+                                a_col,
+                                exts_col,
+                                vars_map,
+                                real_type,
+                                ctypes_col[k_col] if k_col < len(ctypes_col) else None,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
+                            cargs_col.extend(extent_args_col)
+                            mode_col = modes_col[k_col] if k_col < len(modes_col) else "value"
+                            arrk_col = is_arrs_col[k_col] if k_col < len(is_arrs_col) else False
+                            cty_col = _c_ctype_for_dummy(ctypes_col[k_col] if k_col < len(ctypes_col) else real_type, real_type)
+                            if mode_col == "value":
+                                cargs_col.append(carg_col)
+                            else:
+                                if exts_col:
+                                    cargs_col.append(carg_col)
+                                    continue
+                                m_id_col = re.match(r"^\s*([a-z_]\w*)\s*$", a_col, re.IGNORECASE)
+                                if m_id_col:
+                                    nm_col = m_id_col.group(1).lower()
+                                    vv_col = vars_map.get(nm_col)
+                                    if vv_col is not None:
+                                        cargs_col.append(_pass_byref_actual_name(nm_col, vv_col, byref_scalars))
+                                        continue
+                                cargs_col.append(_addressable_actual_expr(carg_col, cty_col, (k_col < len(opts_col) and opts_col[k_col]), arrk_col))
+                        out_len_col = _array_result_copy_length_expr(
+                            callee_col,
+                            av_col,
+                            raw_args_col,
+                            proc_arg_names,
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                            callee_col,
+                        )
+                        out.append(" " * indent + "{")
+                        out.append(" " * (indent + 3) + f"{av_col.ctype} *__rhs_tmp = {callee_col}({', '.join(cargs_col)});")
+                        out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < {out_len_col}; ++p_fill) {{")
+                        out.append(" " * (indent + 6) + f"{lhs_nm_sec}[{lhs_idx}] = __rhs_tmp[p_fill];")
+                        out.append(" " * (indent + 3) + "}")
+                        out.append(" " * (indent + 3) + "free(__rhs_tmp);")
+                        out.append(" " * indent + "}")
+                        continue
                     rhs = _convert_expr(
                         rhs_raw,
                         vars_map,
@@ -20237,6 +20374,138 @@ def _transpile_unit(
                     lo = _convert_expr(sp[0] or base_lo, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                     hi = _convert_expr(sp[1] or base_hi, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                     st = _convert_expr(sp[2] or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    lhs_idx = _fortran_sub_to_linear(
+                        [f"(({lo}) + (p_fill * ({st})))", col_expr],
+                        dparts2,
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                    )
+                    ctor_items_col = _array_constructor_items(rhs_raw)
+                    if ctor_items_col is not None:
+                        sec_count_col = _section_count_expr(lo, hi, st)
+                        ctor_count_col = " + ".join(
+                            _array_constructor_item_count_expr(
+                                it,
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
+                            for it in ctor_items_col
+                            if it.strip()
+                        ) or "0"
+                        tmp_ctor_col = "__rhs_ctor_col"
+                        tmp_var_col = Var(
+                            lv_sec.ctype or real_type,
+                            is_array=True,
+                            dim=sec_count_col,
+                            char_len=lv_sec.char_len,
+                            is_allocatable=((lv_sec.ctype or "").lower() == "char *"),
+                        )
+                        out.append(" " * indent + "{")
+                        out.append(" " * (indent + 3) + f"int __rhs_ctor_n = {ctor_count_col};")
+                        out.append(" " * (indent + 3) + f'if (__rhs_ctor_n != ({sec_count_col})) {{ fprintf(stderr, "shape mismatch in column section constructor assignment\\n"); exit(1); }}')
+                        if (lv_sec.ctype or "").lower() == "char *":
+                            out.append(" " * (indent + 3) + f"char **{tmp_ctor_col} = (char**) calloc((size_t)__rhs_ctor_n, sizeof(char*));")
+                        else:
+                            out.append(" " * (indent + 3) + f"{lv_sec.ctype or real_type} *{tmp_ctor_col} = ({lv_sec.ctype or real_type}*) malloc(sizeof({lv_sec.ctype or real_type}) * __rhs_ctor_n);")
+                        out.append(" " * (indent + 3) + f"if (!{tmp_ctor_col} && __rhs_ctor_n > 0) {fail_stmt}")
+                        _emit_whole_array_constructor_assignments(
+                            out,
+                            indent + 3,
+                            tmp_ctor_col,
+                            tmp_var_col,
+                            ctor_items_col,
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                            use_heap_string_slots=((lv_sec.ctype or "").lower() == "char *"),
+                        )
+                        out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < {sec_count_col}; ++p_fill) {{")
+                        if (lv_sec.ctype or "").lower() == "char *":
+                            out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_sec}[{lhs_idx}], {tmp_ctor_col}[p_fill]);")
+                        else:
+                            out.append(" " * (indent + 6) + f"{lhs_nm_sec}[{lhs_idx}] = {tmp_ctor_col}[p_fill];")
+                        out.append(" " * (indent + 3) + "}")
+                        if (lv_sec.ctype or "").lower() == "char *":
+                            out.append(" " * (indent + 3) + f"if ({tmp_ctor_col}) free_str_array({tmp_ctor_col}, __rhs_ctor_n);")
+                        else:
+                            out.append(" " * (indent + 3) + f"free({tmp_ctor_col});")
+                        out.append(" " * indent + "}")
+                        continue
+                    call_info_col = _array_result_call_info(rhs_raw, vars_map, real_type, preferred_rank=1)
+                    if call_info_col is not None:
+                        callee_col, av_col, _ = call_info_col
+                        m_call_col = re.match(r"^([a-z_]\w*)\s*\((.*)\)\s*$", rhs_raw.strip(), re.IGNORECASE)
+                        raw_args_col = _split_args_top_level(m_call_col.group(2).strip()) if m_call_col and m_call_col.group(2).strip() else []
+                        raw_args_col = _normalize_actual_args(callee_col, raw_args_col, proc_arg_names)
+                        cargs_col: List[str] = []
+                        extent_lists_col = proc_arg_extent_names.get(callee_col, [])
+                        ctypes_col = proc_arg_ctypes.get(callee_col, [])
+                        opts_col = proc_arg_optional.get(callee_col, [])
+                        modes_col = proc_arg_modes.get(callee_col, [])
+                        is_arrs_col = proc_arg_is_array.get(callee_col, [])
+                        n_expected_col = max(len(extent_lists_col), len(ctypes_col), len(opts_col), len(modes_col), len(is_arrs_col), len(raw_args_col))
+                        for k_col in range(n_expected_col):
+                            exts_col = extent_lists_col[k_col] if k_col < len(extent_lists_col) else []
+                            if k_col >= len(raw_args_col):
+                                cargs_col.extend(["0"] * len(exts_col))
+                                cargs_col.append("NULL" if (k_col < len(opts_col) and opts_col[k_col]) else "0")
+                                continue
+                            a_col = raw_args_col[k_col]
+                            extent_args_col, carg_col = _expand_assumed_shape_actual_arg(
+                                a_col,
+                                exts_col,
+                                vars_map,
+                                real_type,
+                                ctypes_col[k_col] if k_col < len(ctypes_col) else None,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
+                            cargs_col.extend(extent_args_col)
+                            mode_col = modes_col[k_col] if k_col < len(modes_col) else "value"
+                            arrk_col = is_arrs_col[k_col] if k_col < len(is_arrs_col) else False
+                            cty_col = _c_ctype_for_dummy(ctypes_col[k_col] if k_col < len(ctypes_col) else real_type, real_type)
+                            if mode_col == "value":
+                                cargs_col.append(carg_col)
+                            else:
+                                if exts_col:
+                                    cargs_col.append(carg_col)
+                                    continue
+                                m_id_col = re.match(r"^\s*([a-z_]\w*)\s*$", a_col, re.IGNORECASE)
+                                if m_id_col:
+                                    nm_col = m_id_col.group(1).lower()
+                                    vv_col = vars_map.get(nm_col)
+                                    if vv_col is not None:
+                                        cargs_col.append(_pass_byref_actual_name(nm_col, vv_col, byref_scalars))
+                                        continue
+                                cargs_col.append(_addressable_actual_expr(carg_col, cty_col, (k_col < len(opts_col) and opts_col[k_col]), arrk_col))
+                        out_len_col = _array_result_copy_length_expr(
+                            callee_col,
+                            av_col,
+                            raw_args_col,
+                            proc_arg_names,
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                            callee_col,
+                        )
+                        out.append(" " * indent + "{")
+                        out.append(" " * (indent + 3) + f"{av_col.ctype} *__rhs_tmp = {callee_col}({', '.join(cargs_col)});")
+                        out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < {out_len_col}; ++p_fill) {{")
+                        out.append(" " * (indent + 6) + f"{lhs_nm_sec}[{lhs_idx}] = __rhs_tmp[p_fill];")
+                        out.append(" " * (indent + 3) + "}")
+                        out.append(" " * (indent + 3) + "free(__rhs_tmp);")
+                        out.append(" " * indent + "}")
+                        continue
                     rhs_view = _rewrite_rank1_view_expr(
                         rhs_raw,
                         "p_fill",
@@ -20248,14 +20517,6 @@ def _transpile_unit(
                     )
                     if rhs_view is not None:
                         rhs, _, _ = rhs_view
-                        lhs_idx = _fortran_sub_to_linear(
-                            [f"(({lo}) + (p_fill * ({st})))", col_expr],
-                            dparts2,
-                            vars_map,
-                            real_type,
-                            byref_scalars,
-                            assumed_extents,
-                        )
                         out.append(" " * indent + f"for (int p_fill = 0; p_fill < {_section_count_expr(lo, hi, st)}; ++p_fill) {{")
                         out.append(" " * (indent + 3) + f"{lhs_nm_sec}[{lhs_idx}] = {rhs};")
                         out.append(" " * indent + "}")
@@ -20270,14 +20531,6 @@ def _transpile_unit(
                     )
                     rhs_cty, rhs_is_array, _rhs_rank = _infer_actual_signature(rhs_raw, vars_map, real_type)
                     rhs_decl_cty = rhs_cty or lv_sec.ctype or real_type
-                    lhs_idx = _fortran_sub_to_linear(
-                        [f"(({lo}) + (p_fill * ({st})))", col_expr],
-                        dparts2,
-                        vars_map,
-                        real_type,
-                        byref_scalars,
-                        assumed_extents,
-                    )
                     if not rhs_is_array:
                         out.append(" " * indent + "{")
                         out.append(" " * (indent + 3) + f"{rhs_decl_cty} __rhs_scalar = {rhs};")
@@ -20317,35 +20570,54 @@ def _transpile_unit(
                     )
                     if rhs_view is not None:
                         rhs, rhs_extent, _ = rhs_view
-                        out.append(" " * indent + f"if ({st} > 0) {{")
-                        out.append(" " * (indent + 3) + f"for (int i_fill = {lo}, p_fill = 0; p_fill < ({rhs_extent}); i_fill += {st}, ++p_fill) {{")
-                        if (lv_sec.ctype or "").lower() == "char *":
-                            if lhs_nm_sec == ret_name_c:
-                                out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {rhs});")
-                            elif lv_sec.is_allocatable or _is_assumed_shape(lv_sec.dim):
-                                out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {rhs});")
-                            elif lv_sec.char_len:
-                                out.append(" " * (indent + 6) + f"assign_str({lhs_nm_sec}[i_fill - 1], {_simplify_int_expr_text(lv_sec.char_len)}, {rhs});")
-                            else:
-                                out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {rhs});")
+                        rhs_mentions_lhs = re.search(rf"\b{re.escape(lhs_nm_sec)}\b", _strip_comment(rhs_raw), re.IGNORECASE) is not None
+                        if rhs_mentions_lhs and (lv_sec.ctype or "").lower() != "char *":
+                            tmp_rhs = "__rhs_tmp"
+                            out.append(" " * indent + "{")
+                            out.append(" " * (indent + 3) + f"{lv_sec.ctype or real_type} *{tmp_rhs} = ({lv_sec.ctype or real_type}*) malloc(sizeof({lv_sec.ctype or real_type}) * ({rhs_extent}));")
+                            out.append(" " * (indent + 3) + f"if (!{tmp_rhs} && ({rhs_extent}) > 0) {fail_stmt}")
+                            out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < ({rhs_extent}); ++p_fill) {tmp_rhs}[p_fill] = {rhs};")
+                            out.append(" " * (indent + 3) + f"if ({st} > 0) {{")
+                            out.append(" " * (indent + 6) + f"for (int i_fill = {lo}, p_fill = 0; p_fill < ({rhs_extent}); i_fill += {st}, ++p_fill) {{")
+                            out.append(" " * (indent + 9) + f"{lhs_nm_sec}[i_fill - 1] = {tmp_rhs}[p_fill];")
+                            out.append(" " * (indent + 6) + "}")
+                            out.append(" " * (indent + 3) + "} else {")
+                            out.append(" " * (indent + 6) + f"for (int i_fill = {lo}, p_fill = 0; p_fill < ({rhs_extent}); i_fill += {st}, ++p_fill) {{")
+                            out.append(" " * (indent + 9) + f"{lhs_nm_sec}[i_fill - 1] = {tmp_rhs}[p_fill];")
+                            out.append(" " * (indent + 6) + "}")
+                            out.append(" " * (indent + 3) + "}")
+                            out.append(" " * (indent + 3) + f"free({tmp_rhs});")
+                            out.append(" " * indent + "}")
                         else:
-                            out.append(" " * (indent + 6) + f"{lhs_nm_sec}[i_fill - 1] = {rhs};")
-                        out.append(" " * (indent + 3) + "}")
-                        out.append(" " * indent + "} else {")
-                        out.append(" " * (indent + 3) + f"for (int i_fill = {lo}, p_fill = 0; p_fill < ({rhs_extent}); i_fill += {st}, ++p_fill) {{")
-                        if (lv_sec.ctype or "").lower() == "char *":
-                            if lhs_nm_sec == ret_name_c:
-                                out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {rhs});")
-                            elif lv_sec.is_allocatable or _is_assumed_shape(lv_sec.dim):
-                                out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {rhs});")
-                            elif lv_sec.char_len:
-                                out.append(" " * (indent + 6) + f"assign_str({lhs_nm_sec}[i_fill - 1], {_simplify_int_expr_text(lv_sec.char_len)}, {rhs});")
+                            out.append(" " * indent + f"if ({st} > 0) {{")
+                            out.append(" " * (indent + 3) + f"for (int i_fill = {lo}, p_fill = 0; p_fill < ({rhs_extent}); i_fill += {st}, ++p_fill) {{")
+                            if (lv_sec.ctype or "").lower() == "char *":
+                                if lhs_nm_sec == ret_name_c:
+                                    out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {rhs});")
+                                elif lv_sec.is_allocatable or _is_assumed_shape(lv_sec.dim):
+                                    out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {rhs});")
+                                elif lv_sec.char_len:
+                                    out.append(" " * (indent + 6) + f"assign_str({lhs_nm_sec}[i_fill - 1], {_simplify_int_expr_text(lv_sec.char_len)}, {rhs});")
+                                else:
+                                    out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {rhs});")
                             else:
-                                out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {rhs});")
-                        else:
-                            out.append(" " * (indent + 6) + f"{lhs_nm_sec}[i_fill - 1] = {rhs};")
-                        out.append(" " * (indent + 3) + "}")
-                        out.append(" " * indent + "}")
+                                out.append(" " * (indent + 6) + f"{lhs_nm_sec}[i_fill - 1] = {rhs};")
+                            out.append(" " * (indent + 3) + "}")
+                            out.append(" " * indent + "} else {")
+                            out.append(" " * (indent + 3) + f"for (int i_fill = {lo}, p_fill = 0; p_fill < ({rhs_extent}); i_fill += {st}, ++p_fill) {{")
+                            if (lv_sec.ctype or "").lower() == "char *":
+                                if lhs_nm_sec == ret_name_c:
+                                    out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {rhs});")
+                                elif lv_sec.is_allocatable or _is_assumed_shape(lv_sec.dim):
+                                    out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {rhs});")
+                                elif lv_sec.char_len:
+                                    out.append(" " * (indent + 6) + f"assign_str({lhs_nm_sec}[i_fill - 1], {_simplify_int_expr_text(lv_sec.char_len)}, {rhs});")
+                                else:
+                                    out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {rhs});")
+                            else:
+                                out.append(" " * (indent + 6) + f"{lhs_nm_sec}[i_fill - 1] = {rhs};")
+                            out.append(" " * (indent + 3) + "}")
+                            out.append(" " * indent + "}")
                         continue
                     rhs_scan = _strip_comment(rhs_raw)
                     rhs_tokens = {t.lower() for t in re.findall(r"\b[a-z_]\w*\b", rhs_scan, flags=re.IGNORECASE)}
