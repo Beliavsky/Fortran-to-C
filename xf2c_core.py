@@ -14698,6 +14698,66 @@ def _transpile_unit(
                                             _convert_expr(_a_nk, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                                         )
                                         continue
+                                if _exts_nk and len(_exts_nk) >= 2 and _nested_nk is not None:
+                                    _rw_nn, _callee_nn, _rv_nn, _raw_args_nn = _nested_nk
+                                    _rank_nn = max(1, len(_dim_parts(_rv_nn.dim)))
+                                    if _rv_nn.is_array and _rank_nn == len(_exts_nk):
+                                        _raw_args_nn = _normalize_actual_args(_callee_nn, _raw_args_nn, proc_arg_names)
+                                        _cargs_nn: List[str] = []
+                                        _extent_lists_nn = proc_arg_extent_names.get(_callee_nn, [])
+                                        _ctypes_nn = proc_arg_ctypes.get(_callee_nn, [])
+                                        _opts_nn = proc_arg_optional.get(_callee_nn, [])
+                                        _modes_nn = proc_arg_modes.get(_callee_nn, [])
+                                        _is_arrs_nn = proc_arg_is_array.get(_callee_nn, [])
+                                        if len(_raw_args_nn) > len(_modes_nn):
+                                            _raw_args_nn = _raw_args_nn[: len(_modes_nn)]
+                                        _n_expected_nn = max(len(_modes_nn), len(_opts_nn), len(_ctypes_nn), len(_is_arrs_nn))
+                                        for _j_nn in range(_n_expected_nn):
+                                            _exts_nn = _extent_lists_nn[_j_nn] if _j_nn < len(_extent_lists_nn) else []
+                                            if _j_nn >= len(_raw_args_nn):
+                                                _cargs_nn.extend(["0"] * len(_exts_nn))
+                                                _cargs_nn.append("NULL" if (_j_nn < len(_opts_nn) and _opts_nn[_j_nn]) else "0")
+                                                continue
+                                            _a_nn = _raw_args_nn[_j_nn]
+                                            _extent_args_nn, _carg_nn = _expand_assumed_shape_actual_arg(
+                                                _a_nn,
+                                                _exts_nn,
+                                                vars_map,
+                                                real_type,
+                                                _ctypes_nn[_j_nn] if _j_nn < len(_ctypes_nn) else None,
+                                                byref_scalars,
+                                                assumed_extents,
+                                                proc_arg_extent_names,
+                                            )
+                                            _cargs_nn.extend(_extent_args_nn)
+                                            _mode_nn = _modes_nn[_j_nn] if _j_nn < len(_modes_nn) else "value"
+                                            _arrk_nn = _is_arrs_nn[_j_nn] if _j_nn < len(_is_arrs_nn) else False
+                                            _cty_nn = _c_ctype_for_dummy(_ctypes_nn[_j_nn] if _j_nn < len(_ctypes_nn) else real_type, real_type)
+                                            if _mode_nn == "value":
+                                                _cargs_nn.append(_carg_nn)
+                                            else:
+                                                _m_id_nn = re.match(r"^\s*([a-z_]\w*)\s*$", _a_nn, re.IGNORECASE)
+                                                if _m_id_nn:
+                                                    _nm_nn = _m_id_nn.group(1).lower()
+                                                    _vv_nn = vars_map.get(_nm_nn)
+                                                    if _vv_nn is not None:
+                                                        _cargs_nn.append(_pass_byref_actual_name(_nm_nn, _vv_nn, byref_scalars))
+                                                        continue
+                                                if (_arrk_nn or bool(_exts_nn)) and re.match(r"^\s*\(\([^)]*\[\]\)\{", _carg_nn):
+                                                    _cargs_nn.append(_carg_nn)
+                                                elif _arrk_nn and _carg_nn.lstrip().startswith("&"):
+                                                    _cargs_nn.append(_carg_nn)
+                                                else:
+                                                    _cargs_nn.append(_addressable_actual_expr(_carg_nn, _cty_nn, _j_nn < len(_opts_nn) and _opts_nn[_j_nn], _arrk_nn))
+                                        _tmp_p_nn = f"__tmp_arg_{k}_{_i_nk}"
+                                        pre_call.append(" " * indent + f"{_rv_nn.ctype} *{_tmp_p_nn} = {_c_proc_name(_callee_nn)}({', '.join(_cargs_nn)});")
+                                        for _d_nn, _ren_nn in enumerate(_result_extent_names(_callee_nn, _rank_nn)):
+                                            _tmp_nd_nn = f"__n_arg_{k}_{_i_nk}_{_d_nn + 1}"
+                                            pre_call.append(" " * indent + f"int {_tmp_nd_nn} = {_ren_nn};")
+                                            _cargs_nk.append(_tmp_nd_nn)
+                                        _cargs_nk.append(_tmp_p_nn)
+                                        post_call.append(" " * indent + f"free({_tmp_p_nn});")
+                                        continue
                                 _extent_args_nk, _carg_nk = _expand_assumed_shape_actual_arg(
                                     _a_nk, _exts_nk, vars_map, real_type,
                                     _ctypes_nk[_i_nk] if _i_nk < len(_ctypes_nk) else None,
@@ -21176,18 +21236,59 @@ def _transpile_unit(
                                     nested_rank = max(1, len(_dim_parts(rv_nested.dim)))
                                     if rv_nested.is_array and nested_rank == len(exts):
                                         raw_args_nested = _normalize_actual_args(callee_nested, raw_args_nested, proc_arg_names)
-                                        for ren_nested in _result_extent_names(callee_nested, nested_rank):
-                                            cargs.append(ren_nested)
-                                        cargs.append(
-                                            _convert_expr(
-                                                a,
+                                        extent_lists_nested = proc_arg_extent_names.get(_proc_key_local(callee_nested), [])
+                                        ctypes_nested = proc_arg_ctypes.get(_proc_key_local(callee_nested), [])
+                                        opts_nested = proc_arg_optional.get(_proc_key_local(callee_nested), [])
+                                        modes_nested = proc_arg_modes.get(_proc_key_local(callee_nested), [])
+                                        is_arrs_nested = proc_arg_is_array.get(_proc_key_local(callee_nested), [])
+                                        if len(raw_args_nested) > len(modes_nested):
+                                            raw_args_nested = raw_args_nested[: len(modes_nested)]
+                                        cargs_nested: List[str] = []
+                                        n_expected_nested = max(len(modes_nested), len(opts_nested), len(ctypes_nested), len(is_arrs_nested))
+                                        for j_nested in range(n_expected_nested):
+                                            exts_nested = extent_lists_nested[j_nested] if j_nested < len(extent_lists_nested) else []
+                                            if j_nested >= len(raw_args_nested):
+                                                cargs_nested.extend(["0"] * len(exts_nested))
+                                                cargs_nested.append("NULL" if (j_nested < len(opts_nested) and opts_nested[j_nested]) else "0")
+                                                continue
+                                            a_nested = raw_args_nested[j_nested]
+                                            extent_args_nested, carg_nested = _expand_assumed_shape_actual_arg(
+                                                a_nested,
+                                                exts_nested,
                                                 vars_map,
                                                 real_type,
+                                                ctypes_nested[j_nested] if j_nested < len(ctypes_nested) else None,
                                                 byref_scalars,
                                                 assumed_extents,
                                                 proc_arg_extent_names,
                                             )
-                                        )
+                                            cargs_nested.extend(extent_args_nested)
+                                            mode_nested = modes_nested[j_nested] if j_nested < len(modes_nested) else "value"
+                                            arrk_nested = is_arrs_nested[j_nested] if j_nested < len(is_arrs_nested) else False
+                                            cty_nested = _c_ctype_for_dummy(ctypes_nested[j_nested] if j_nested < len(ctypes_nested) else real_type, real_type)
+                                            if mode_nested == "value":
+                                                cargs_nested.append(carg_nested)
+                                            else:
+                                                m_id_nested = re.match(r"^\s*([a-z_]\w*)\s*$", a_nested, re.IGNORECASE)
+                                                if m_id_nested:
+                                                    nm_nested = m_id_nested.group(1).lower()
+                                                    vv_nested = vars_map.get(nm_nested)
+                                                    if vv_nested is not None:
+                                                        cargs_nested.append(_pass_byref_actual_name(nm_nested, vv_nested, byref_scalars))
+                                                        continue
+                                                if (arrk_nested or bool(exts_nested)) and re.match(r"^\s*\(\([^)]*\[\]\)\{", carg_nested):
+                                                    cargs_nested.append(carg_nested)
+                                                elif arrk_nested and carg_nested.lstrip().startswith("&"):
+                                                    cargs_nested.append(carg_nested)
+                                                else:
+                                                    cargs_nested.append(_addressable_actual_expr(carg_nested, cty_nested, j_nested < len(opts_nested) and opts_nested[j_nested], arrk_nested))
+                                        tmp_nested = f"__rhs_nested_{k}"
+                                        out.append(" " * indent + f"{rv_nested.ctype} *{tmp_nested} = {_c_proc_name(callee_nested)}({', '.join(cargs_nested)});")
+                                        for d_nested, ren_nested in enumerate(_result_extent_names(callee_nested, nested_rank)):
+                                            tmp_dim_nested = f"__rhs_nested_{k}_{d_nested + 1}"
+                                            out.append(" " * indent + f"int {tmp_dim_nested} = {ren_nested};")
+                                            cargs.append(tmp_dim_nested)
+                                        cargs.append(tmp_nested)
                                         continue
                                 extent_args, carg = _expand_assumed_shape_actual_arg(
                                     a,
@@ -21645,6 +21746,67 @@ def _transpile_unit(
                                 if mode_arr == "value":
                                     cargs_arr.append(carg)
                                 else:
+                                    nested_arr_call = _extract_single_array_result_call_expr(a.strip(), vars_map, real_type)
+                                    if exts and len(exts) >= 2 and nested_arr_call is not None:
+                                        _rw_nested, callee_nested, rv_nested, raw_args_nested = nested_arr_call
+                                        nested_rank = max(1, len(_dim_parts(rv_nested.dim)))
+                                        if rv_nested.is_array and nested_rank == len(exts):
+                                            raw_args_nested = _normalize_actual_args(callee_nested, raw_args_nested, proc_arg_names)
+                                            cargs_nested: List[str] = []
+                                            extent_lists_nested = proc_arg_extent_names.get(callee_nested, [])
+                                            ctypes_nested = proc_arg_ctypes.get(callee_nested, [])
+                                            opts_nested = proc_arg_optional.get(callee_nested, [])
+                                            modes_nested = proc_arg_modes.get(callee_nested, [])
+                                            is_arrs_nested = proc_arg_is_array.get(callee_nested, [])
+                                            if len(raw_args_nested) > len(modes_nested):
+                                                raw_args_nested = raw_args_nested[: len(modes_nested)]
+                                            n_expected_nested = max(len(modes_nested), len(opts_nested), len(ctypes_nested), len(is_arrs_nested))
+                                            for j_nested in range(n_expected_nested):
+                                                exts_nested = extent_lists_nested[j_nested] if j_nested < len(extent_lists_nested) else []
+                                                if j_nested >= len(raw_args_nested):
+                                                    cargs_nested.extend(["0"] * len(exts_nested))
+                                                    cargs_nested.append("NULL" if (j_nested < len(opts_nested) and opts_nested[j_nested]) else "0")
+                                                    continue
+                                                a_nested = raw_args_nested[j_nested]
+                                                extent_args_nested, carg_nested = _expand_assumed_shape_actual_arg(
+                                                    a_nested,
+                                                    exts_nested,
+                                                    vars_map,
+                                                    real_type,
+                                                    ctypes_nested[j_nested] if j_nested < len(ctypes_nested) else None,
+                                                    byref_scalars,
+                                                    assumed_extents,
+                                                    proc_arg_extent_names,
+                                                )
+                                                cargs_nested.extend(extent_args_nested)
+                                                mode_nested = modes_nested[j_nested] if j_nested < len(modes_nested) else "value"
+                                                arrk_nested = is_arrs_nested[j_nested] if j_nested < len(is_arrs_nested) else False
+                                                cty_nested = _c_ctype_for_dummy(ctypes_nested[j_nested] if j_nested < len(ctypes_nested) else real_type, real_type)
+                                                if mode_nested == "value":
+                                                    cargs_nested.append(carg_nested)
+                                                else:
+                                                    m_id_nested = re.match(r"^\s*([a-z_]\w*)\s*$", a_nested, re.IGNORECASE)
+                                                    if m_id_nested:
+                                                        nm_nested = m_id_nested.group(1).lower()
+                                                        vv_nested = vars_map.get(nm_nested)
+                                                        if vv_nested is not None:
+                                                            cargs_nested.append(_pass_byref_actual_name(nm_nested, vv_nested, byref_scalars))
+                                                            continue
+                                                    if (arrk_nested or bool(exts_nested)) and re.match(r"^\s*\(\([^)]*\[\]\)\{", carg_nested):
+                                                        cargs_nested.append(carg_nested)
+                                                    elif arrk_nested and carg_nested.lstrip().startswith("&"):
+                                                        cargs_nested.append(carg_nested)
+                                                    else:
+                                                        cargs_nested.append(_addressable_actual_expr(carg_nested, cty_nested, j_nested < len(opts_nested) and opts_nested[j_nested], arrk_nested))
+                                            tmp_nested = f"__rhs_nested_{k}"
+                                            pre_same_shape.append(" " * indent + f"{rv_nested.ctype} *{tmp_nested} = {_c_proc_name(callee_nested)}({', '.join(cargs_nested)});")
+                                            for d_nested, ren_nested in enumerate(_result_extent_names(callee_nested, nested_rank)):
+                                                tmp_dim_nested = f"__rhs_nested_{k}_{d_nested + 1}"
+                                                pre_same_shape.append(" " * indent + f"int {tmp_dim_nested} = {ren_nested};")
+                                                cargs_arr.append(tmp_dim_nested)
+                                            cargs_arr.append(tmp_nested)
+                                            post_same_shape.append(" " * indent + f"free({tmp_nested});")
+                                            continue
                                     if m_id_arr:
                                         nm_arr = m_id_arr.group(1).lower()
                                         vv_arr = vars_map.get(nm_arr)
