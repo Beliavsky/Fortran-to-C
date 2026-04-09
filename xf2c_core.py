@@ -4910,7 +4910,7 @@ def _emit_string_concat_expr(
         out.append(' ' * (indent + 6) + 'printf("%s", __buf);')
     out.append(' ' * (indent + 3) + '}')
     if list_directed_strings:
-        out.append(' ' * (indent + 3) + 'printf("\n");')
+        out.append(' ' * (indent + 3) + 'printf("\\n");')
     out.append(' ' * indent + '}')
     return True
 
@@ -5916,6 +5916,17 @@ def _dim_product_from_parts(
     if not parts:
         return "1"
     conv = [f"({_dim_extent_expr(p, vars_map, real_type, byref_scalars, assumed_extents)})" for p in parts]
+    if len(conv) == 1:
+        return conv[0][1:-1]
+    return "(" + " * ".join(conv) + ")"
+
+
+def _extent_product_from_exprs(parts: List[str]) -> str:
+    if not parts:
+        return "1"
+    conv = [f"({p})" for p in parts if str(p).strip()]
+    if not conv:
+        return "1"
     if len(conv) == 1:
         return conv[0][1:-1]
     return "(" + " * ".join(conv) + ")"
@@ -7350,11 +7361,13 @@ def _array_result_extent_exprs(
     proc_arg_extent_names: Optional[Dict[str, List[List[str]]]] = None,
     callee_key: Optional[str] = None,
 ) -> List[str]:
-    if _is_dynamic_array_result(rv):
-        return _result_extent_names(callee, max(1, len(_dim_parts(rv.dim))))
     dim = rv.dim or "1"
-    formal_names = proc_arg_names.get(callee_key, []) or proc_arg_names.get(callee, [])
     parts = _dim_parts(dim)
+    if _is_dynamic_array_result(rv):
+        has_explicit_dim = any(p.strip() and p.strip() != ":" for p in parts)
+        if not has_explicit_dim:
+            return _result_extent_names(callee, max(1, len(parts)))
+    formal_names = proc_arg_names.get(callee_key, []) or proc_arg_names.get(callee, [])
     out: List[str] = []
     for part in parts:
         part_s = part
@@ -14751,7 +14764,19 @@ def _transpile_unit(
                                                     _cargs_nn.append(_addressable_actual_expr(_carg_nn, _cty_nn, _j_nn < len(_opts_nn) and _opts_nn[_j_nn], _arrk_nn))
                                         _tmp_p_nn = f"__tmp_arg_{k}_{_i_nk}"
                                         pre_call.append(" " * indent + f"{_rv_nn.ctype} *{_tmp_p_nn} = {_c_proc_name(_callee_nn)}({', '.join(_cargs_nn)});")
-                                        for _d_nn, _ren_nn in enumerate(_result_extent_names(_callee_nn, _rank_nn)):
+                                        _nested_extent_exprs_nn = _array_result_extent_exprs(
+                                            _callee_nn,
+                                            _rv_nn,
+                                            _raw_args_nn,
+                                            proc_arg_names,
+                                            vars_map,
+                                            real_type,
+                                            byref_scalars,
+                                            assumed_extents,
+                                            proc_arg_extent_names,
+                                            _proc_key_local(_callee_nn),
+                                        )
+                                        for _d_nn, _ren_nn in enumerate(_nested_extent_exprs_nn):
                                             _tmp_nd_nn = f"__n_arg_{k}_{_i_nk}_{_d_nn + 1}"
                                             pre_call.append(" " * indent + f"int {_tmp_nd_nn} = {_ren_nn};")
                                             _cargs_nk.append(_tmp_nd_nn)
@@ -14785,7 +14810,19 @@ def _transpile_unit(
                                         _cargs_nk.append(_addressable_actual_expr(_carg_nk, _cty_nk, _i_nk < len(_opts_nk) and _opts_nk[_i_nk], _arrk_nk))
                             _tmp_p_nk = f"__tmp_arg_{k}"
                             pre_call.append(" " * indent + f"{_rv_nk.ctype} *{_tmp_p_nk} = {_c_proc_name(_callee_nk)}({', '.join(_cargs_nk)});")
-                            for _d_nk, _ren_nk in enumerate(_result_extent_names(_callee_nk, _rank_nk)):
+                            _nested_extent_exprs_nk = _array_result_extent_exprs(
+                                _callee_nk,
+                                _rv_nk,
+                                _raw_args_nk,
+                                proc_arg_names,
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                                _proc_key_local(_callee_nk),
+                            )
+                            for _d_nk, _ren_nk in enumerate(_nested_extent_exprs_nk):
                                 _tmp_nd_nk = f"__n_arg_{k}_{_d_nk + 1}"
                                 pre_call.append(" " * indent + f"int {_tmp_nd_nk} = {_ren_nk};")
                                 cargs.append(_tmp_nd_nk)
@@ -21284,7 +21321,19 @@ def _transpile_unit(
                                                     cargs_nested.append(_addressable_actual_expr(carg_nested, cty_nested, j_nested < len(opts_nested) and opts_nested[j_nested], arrk_nested))
                                         tmp_nested = f"__rhs_nested_{k}"
                                         out.append(" " * indent + f"{rv_nested.ctype} *{tmp_nested} = {_c_proc_name(callee_nested)}({', '.join(cargs_nested)});")
-                                        for d_nested, ren_nested in enumerate(_result_extent_names(callee_nested, nested_rank)):
+                                        nested_extent_exprs = _array_result_extent_exprs(
+                                            callee_nested,
+                                            rv_nested,
+                                            raw_args_nested,
+                                            proc_arg_names,
+                                            vars_map,
+                                            real_type,
+                                            byref_scalars,
+                                            assumed_extents,
+                                            proc_arg_extent_names,
+                                            _proc_key_local(callee_nested),
+                                        )
+                                        for d_nested, ren_nested in enumerate(nested_extent_exprs):
                                             tmp_dim_nested = f"__rhs_nested_{k}_{d_nested + 1}"
                                             out.append(" " * indent + f"int {tmp_dim_nested} = {ren_nested};")
                                             cargs.append(tmp_dim_nested)
@@ -21321,26 +21370,32 @@ def _transpile_unit(
                                     else:
                                         cargs.append(_addressable_actual_expr(carg, cty_arr, k < len(opts_call) and opts_call[k], arrk_arr))
                             tmp = f"__tmp_{callee}"
-                            dim = _array_result_copy_length_expr(
-                                callee,
-                                rv,
-                                raw_args,
-                                proc_arg_names,
-                                vars_map,
-                                real_type,
-                                byref_scalars,
-                                assumed_extents,
-                                proc_arg_extent_names,
-                                callee_key,
-                            )
+                            lhs_dim_parts = _resolved_dim_parts(lv_arr, lhs_nm_arr, assumed_extents)
+                            if lhs_dim_parts and any(p.strip() and p.strip() != ":" for p in lhs_dim_parts):
+                                dim = _dim_product_from_parts(
+                                    lhs_dim_parts,
+                                    vars_map,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                )
+                            else:
+                                dim = _array_result_copy_length_expr(
+                                    callee,
+                                    rv,
+                                    raw_args,
+                                    proc_arg_names,
+                                    vars_map,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                    proc_arg_extent_names,
+                                    callee_key,
+                                )
                             out.append(
                                 " " * indent + f"{lv_arr.ctype} *{tmp} = {_c_proc_name(callee)}({', '.join(cargs)});"
                             )
                             if lv_arr.is_allocatable:
-                                out.append(" " * indent + f"if ({lhs_nm_arr}) free({lhs_nm_arr});")
-                                out.append(" " * indent + f"{lhs_nm_arr} = ({lv_arr.ctype}*) malloc(sizeof({lv_arr.ctype}) * ({dim}));")
-                                out.append(" " * indent + f"if (!{lhs_nm_arr} && ({dim}) > 0) {fail_stmt}")
-                                lhs_exts = _alloc_extent_names(lhs_nm_arr, max(1, len(_dim_parts(lv_arr.dim))))
                                 rhs_exts = _array_result_extent_exprs(
                                     callee,
                                     rv,
@@ -21353,6 +21408,11 @@ def _transpile_unit(
                                     proc_arg_extent_names,
                                     callee_key,
                                 )
+                                lhs_exts = _alloc_extent_names(lhs_nm_arr, max(1, len(_dim_parts(lv_arr.dim))))
+                                dim = _extent_product_from_exprs(rhs_exts)
+                                out.append(" " * indent + f"if ({lhs_nm_arr}) free({lhs_nm_arr});")
+                                out.append(" " * indent + f"{lhs_nm_arr} = ({lv_arr.ctype}*) malloc(sizeof({lv_arr.ctype}) * ({dim}));")
+                                out.append(" " * indent + f"if (!{lhs_nm_arr} && ({dim}) > 0) {fail_stmt}")
                                 for en, src_en in zip(lhs_exts, rhs_exts):
                                     out.append(" " * indent + f"{en} = {src_en};")
                             out.append(" " * indent + f"for (int i_copy = 0; i_copy < {dim}; ++i_copy) {{")
@@ -21800,7 +21860,19 @@ def _transpile_unit(
                                                         cargs_nested.append(_addressable_actual_expr(carg_nested, cty_nested, j_nested < len(opts_nested) and opts_nested[j_nested], arrk_nested))
                                             tmp_nested = f"__rhs_nested_{k}"
                                             pre_same_shape.append(" " * indent + f"{rv_nested.ctype} *{tmp_nested} = {_c_proc_name(callee_nested)}({', '.join(cargs_nested)});")
-                                            for d_nested, ren_nested in enumerate(_result_extent_names(callee_nested, nested_rank)):
+                                            nested_extent_exprs = _array_result_extent_exprs(
+                                                callee_nested,
+                                                rv_nested,
+                                                raw_args_nested,
+                                                proc_arg_names,
+                                                vars_map,
+                                                real_type,
+                                                byref_scalars,
+                                                assumed_extents,
+                                                proc_arg_extent_names,
+                                                _proc_key_local(callee_nested),
+                                            )
+                                            for d_nested, ren_nested in enumerate(nested_extent_exprs):
                                                 tmp_dim_nested = f"__rhs_nested_{k}_{d_nested + 1}"
                                                 pre_same_shape.append(" " * indent + f"int {tmp_dim_nested} = {ren_nested};")
                                                 cargs_arr.append(tmp_dim_nested)
@@ -22125,10 +22197,6 @@ def _transpile_unit(
                         " " * indent + f"{lv.ctype} *{tmp} = {_c_proc_name(callee)}({', '.join(cargs)});"
                     )
                     if lv.is_allocatable:
-                        out.append(" " * indent + f"if ({lhs_nm}) free({lhs_nm});")
-                        out.append(" " * indent + f"{lhs_nm} = ({lv.ctype}*) malloc(sizeof({lv.ctype}) * ({dim}));")
-                        out.append(" " * indent + f"if (!{lhs_nm} && ({dim}) > 0) {fail_stmt}")
-                        lhs_exts = _alloc_extent_names(lhs_nm, max(1, len(_dim_parts(lv.dim))))
                         rhs_exts = _array_result_extent_exprs(
                             callee,
                             rv,
@@ -22141,6 +22209,11 @@ def _transpile_unit(
                             proc_arg_extent_names,
                             callee_key,
                         )
+                        dim = _extent_product_from_exprs(rhs_exts)
+                        out.append(" " * indent + f"if ({lhs_nm}) free({lhs_nm});")
+                        out.append(" " * indent + f"{lhs_nm} = ({lv.ctype}*) malloc(sizeof({lv.ctype}) * ({dim}));")
+                        out.append(" " * indent + f"if (!{lhs_nm} && ({dim}) > 0) {fail_stmt}")
+                        lhs_exts = _alloc_extent_names(lhs_nm, max(1, len(_dim_parts(lv.dim))))
                         for en, src_en in zip(lhs_exts, rhs_exts):
                             out.append(" " * indent + f"{en} = {src_en};")
                     out.append(" " * indent + f"for (int i_copy = 0; i_copy < {dim}; ++i_copy) {{")
