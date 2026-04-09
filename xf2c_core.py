@@ -15986,7 +15986,18 @@ def _transpile_unit(
                     out.append(" " * indent + f'printf("{prefix}{"".join(fmts)}{trail}\\n", {", ".join(cargs)});')
                     continue
             if len(items) == 1:
-                if _emit_string_concat_expr(out, indent, items[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names, list_directed_strings=True):
+                if _emit_string_concat_expr(
+                    out,
+                    indent,
+                    items[0],
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                    list_directed_strings=False,
+                ):
+                    out.append(" " * indent + 'printf("\\n");')
                     continue
                 if '%' in items[0] and _emit_list_directed_component_array(out, indent, items[0], vars_map, real_type):
                     continue
@@ -17975,6 +17986,19 @@ def _transpile_unit(
                         continue
                 if len(items) == 1:
                     expr0 = items[0]
+                    if _emit_string_concat_expr(
+                        out,
+                        indent,
+                        expr0,
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                        list_directed_strings=False,
+                    ):
+                        out.append(" " * indent + 'printf("\\n");')
+                        continue
                     call_info0 = _array_result_call_info(expr0, vars_map, real_type)
                     if call_info0 is not None:
                         callee0, av0, _ = call_info0
