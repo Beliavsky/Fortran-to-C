@@ -12592,6 +12592,8 @@ def _transpile_unit(
                     out.append(" " * indent + f"int {en} = 0;")
         for nm, v in vars_map.items():
             if v.is_array:
+                if v.is_module_var:
+                    continue
                 if v.is_allocatable or _is_assumed_shape(v.dim):
                     continue
                 if _main_fixed_array_uses_heap(v):
@@ -22735,6 +22737,8 @@ def _transpile_unit(
         out.append("}")
     else:
         for nm, v in vars_map.items():
+            if v.is_module_var:
+                continue
             if v.is_array and ((v.is_allocatable) or (unit["kind"] == "program" and _main_fixed_array_uses_heap(v))):
                 if (v.ctype or "").lower() == "char *" and v.is_allocatable:
                     rank_nm = max(1, len(_dim_parts(v.dim)))
@@ -22873,6 +22877,45 @@ def _extract_module_decl_maps(
     return module_decl_maps, proc_parent_module
 
 
+def _module_public_decl_names(module_unit: Dict[str, object], decls: Dict[str, Var]) -> set[str]:
+    default_private = False
+    public_names: set[str] = set()
+    private_names: set[str] = set()
+    before_contains = True
+    type_depth = 0
+    for raw in module_unit.get("body_lines", []):
+        code = _strip_comment(str(raw)).strip()
+        if not code:
+            continue
+        if re.match(r"^contains\b", code, re.IGNORECASE):
+            before_contains = False
+            break
+        if not before_contains:
+            continue
+        if re.match(r"^type(?:\s*,\s*[^:]*)?\s*(?:::)?\s*[a-z_]\w*\s*$", code, re.IGNORECASE) and not re.match(r"^type\s*\(", code, re.IGNORECASE):
+            type_depth += 1
+            continue
+        if type_depth > 0:
+            if re.match(r"^end\s+type\b", code, re.IGNORECASE):
+                type_depth -= 1
+            continue
+        if re.fullmatch(r"private", code, re.IGNORECASE):
+            default_private = True
+            continue
+        m_acc = re.match(r"^(public|private)\s*::\s*(.+)$", code, re.IGNORECASE)
+        if not m_acc:
+            continue
+        names = {it.strip().lower() for it in _split_args_top_level(m_acc.group(2)) if it.strip()}
+        if m_acc.group(1).lower() == "public":
+            public_names.update(names)
+        else:
+            private_names.update(names)
+    decl_names = {nm.lower() for nm in decls.keys()}
+    if default_private:
+        return {nm for nm in public_names if nm in decl_names}
+    return {nm for nm in decl_names if nm not in private_names}
+
+
 def _enclosing_module_name_for_unit(unit: Dict[str, object]) -> Optional[str]:
     """Return the enclosing module name for a unit using its source location."""
     src = list(unit.get("source_lines", []))
@@ -22961,6 +23004,12 @@ def _imported_module_decls_for_unit(
 
     unit_name = str(unit.get("name", "")).lower()
     parent_mod = _enclosing_module_name_for_unit(unit) or proc_parent_module.get(unit_name)
+    module_units: Dict[str, Dict[str, object]] = {}
+    for cand in units:
+        if str(cand.get("kind", "")).lower() == "module":
+            nm = str(cand.get("name", "")).lower()
+            if nm:
+                module_units[nm] = cand
     if parent_mod and parent_mod in module_decl_maps:
         imported.update(_as_module_var_map(module_decl_maps[parent_mod]))
     header_line = int(unit.get("header_line_no", 0))
@@ -23007,7 +23056,9 @@ def _imported_module_decls_for_unit(
             continue
         only_list = (m_use.group(2) or "").strip()
         if not only_list:
-            imported.update(_as_module_var_map(decls))
+            mod_unit = module_units.get(mod_name)
+            public_names = _module_public_decl_names(mod_unit, decls) if mod_unit is not None else {nm.lower() for nm in decls.keys()}
+            imported.update(_as_module_var_map({nm: vv for nm, vv in decls.items() if nm.lower() in public_names}))
             continue
         for item in _split_args_top_level(only_list):
             it = item.strip()
@@ -23529,6 +23580,26 @@ def transpile_fortran_to_c(
         for nm, vv in imported_decls.items():
             if nm not in vmap:
                 vmap[nm] = Var(**vv.__dict__)
+            else:
+                cur_v = vmap[nm]
+                should_replace = (
+                    cur_v.init is None
+                    and (not cur_v.is_param)
+                    and (not cur_v.is_save)
+                    and (not cur_v.is_allocatable)
+                    and (not cur_v.is_pointer)
+                    and (not cur_v.is_array)
+                    and (
+                        vv.is_array
+                        or (cur_v.ctype != vv.ctype)
+                        or cur_v.is_module_var
+                    )
+                )
+                if should_replace:
+                    merged = dict(cur_v.__dict__)
+                    merged.update(vv.__dict__)
+                    merged["is_module_var"] = True
+                    vmap[nm] = Var(**merged)
         iface_proc_kinds = _local_interface_proc_kinds(u)
         iface_proc_sigs = _local_interface_proc_signatures(u, real_type, kind_ctype_map)
         for a in u.get("args", []):
