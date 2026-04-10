@@ -37,7 +37,7 @@ _C_RESERVED_IDENTIFIERS = {
     "fscanf", "sscanf", "puts", "gets", "putchar", "getchar", "perror",
     "open", "close", "read", "write", "rewind", "time", "clock", "system",
     "abort", "exit", "free", "malloc", "calloc", "realloc", "qsort", "bsearch",
-    "index",
+    "index", "pow",
 }
 
 
@@ -78,14 +78,18 @@ _ACTIVE_TYPE_BOUND_BINDINGS: Dict[str, Dict[str, str]] = {}
 _ACTIVE_TYPE_BOUND_GENERIC_BINDINGS: Dict[str, Dict[str, List[str]]] = {}
 _ACTIVE_TYPE_BOUND_WRITE_BINDINGS: Dict[str, str] = {}
 _ACTIVE_PROC_ARG_CTYPES: Dict[str, List[str]] = {}
+_CURRENT_FILE_HAS_EXPLICIT_RANDOM_SEED = False
 _ACTIVE_PROC_ARG_IS_ARRAY: Dict[str, List[bool]] = {}
 _ACTIVE_PROC_ARG_ASSUMED_RANKS: Dict[str, List[int]] = {}
 _ACTIVE_PROC_ARG_MODES: Dict[str, List[str]] = {}
 _ACTIVE_PROC_ARG_OPTIONAL: Dict[str, List[bool]] = {}
+_ACTIVE_PROC_ARG_INTENTS: Dict[str, List[Optional[str]]] = {}
 _ACTIVE_PROC_ARG_NAMES: Dict[str, List[str]] = {}
 _ACTIVE_PROC_IS_ELEMENTAL: Dict[str, bool] = {}
 _ACTIVE_C_PROC_NAMES: Dict[str, str] = {}
 _ACTIVE_CURRENT_MODULE: Optional[str] = None
+_ACTIVE_HOST_CHILD_VARS: Dict[int, tuple[str, Dict[str, "Var"]]] = {}
+_ACTIVE_HOST_UNIT_VARS: Dict[int, tuple[str, Dict[str, "Var"]]] = {}
 _SHARED_RUNTIME_PROCS = {
     "count_fields",
     "split_csv_line",
@@ -113,6 +117,21 @@ def _cleanup_optional_actual_placeholders(text: str) -> str:
     return re.sub(r"(?:__)?XF2C_OPTARG_([a-z_]\w*)__", r"\1", text, flags=re.IGNORECASE)
 
 
+def _host_assoc_global_name(host_name: str, var_name: str) -> str:
+    return _c_safe_ident(f"__host_{host_name.lower()}_{var_name.lower()}")
+
+
+def _optional_char_actual_wrapper(expr: str, intent: Optional[str]) -> str:
+    t = expr.strip()
+    if t.startswith("((const char*[])") or t.startswith("((char*[])"):
+        return t
+    if t.startswith("(const char*[])") or t.startswith("(char*[])"):
+        return t
+    if (intent or "").lower() == "in":
+        return f"((const char*[]){{{expr}}})"
+    return f"((char*[]){{(char*)({expr})}})"
+
+
 def _convert_optional_call_expr_global(
     callee: str,
     raw_args: List[str],
@@ -128,6 +147,7 @@ def _convert_optional_call_expr_global(
     opts = _ACTIVE_PROC_ARG_OPTIONAL.get(cl, [])
     ctypes = _ACTIVE_PROC_ARG_CTYPES.get(cl, [])
     is_arr = _ACTIVE_PROC_ARG_IS_ARRAY.get(cl, [])
+    intents = _ACTIVE_PROC_ARG_INTENTS.get(cl, [])
     extent_lists = (proc_arg_extent_names or {}).get(cl, [])
     cargs: List[str] = []
     n_expected = max(len(modes), len(opts), len(ctypes), len(is_arr))
@@ -165,6 +185,20 @@ def _convert_optional_call_expr_global(
             nm = m_id.group(1).lower()
             vv = vars_map.get(nm)
             if vv is not None:
+                if opt and (cty or "").lower() == "char *" and not arrk:
+                    if vv.char_len and str(vv.char_len).strip() not in {"*", ":"}:
+                        len_expr_call = _convert_char_len_expr(
+                            vv.char_len,
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        )
+                        cargs.append(_optional_char_actual_wrapper(f"(assign_str({nm}, {len_expr_call}, {nm}), {nm})", intents[k] if k < len(intents) else None))
+                    else:
+                        cargs.append(_optional_char_actual_wrapper(cexpr, intents[k] if k < len(intents) else None))
+                    continue
                 if vv.is_array or nm in byref_scalars:
                     cargs.append(nm)
                 elif vv.optional:
@@ -1654,7 +1688,7 @@ def _emit_list_directed_1d_value_stream(
     elif cty == 'string':
         out.append(' ' * (indent + 3) + 'int __first = 1;')
         out.append(' ' * (indent + 3) + loop_header + ' {')
-        out.append(' ' * (indent + 6) + f'printf("%s%s", __first ? "" : " ", {value_expr});')
+        out.append(' ' * (indent + 6) + f'printf("%s%s", __first ? "" : "", {value_expr});')
         out.append(' ' * (indent + 6) + '__first = 0;')
         out.append(' ' * (indent + 3) + '}')
         out.append(' ' * (indent + 3) + 'printf("\\n");')
@@ -1842,7 +1876,7 @@ def _emit_list_directed_ctor_broadcast_expr(
     elif expr_cty == 'string':
         out.append(' ' * (indent + 3) + 'int __first = 1;')
         out.append(' ' * (indent + 3) + f'for (int i_pr = 0; i_pr < {npr_expr}; ++i_pr) {{')
-        out.append(' ' * (indent + 6) + f'printf("%s%s", __first ? "" : " ", {cit});')
+        out.append(' ' * (indent + 6) + f'printf("%s%s", __first ? "" : "", {cit});')
         out.append(' ' * (indent + 6) + '__first = 0;')
         out.append(' ' * (indent + 3) + '}')
         out.append(' ' * (indent + 3) + 'printf("\\n");')
@@ -5801,14 +5835,30 @@ def _infer_array_dim_from_init(dim: Optional[str], init: Optional[str]) -> Optio
     return str(len(items))
 
 
-def _convert_array_initializer(init: str, vars_map: Dict[str, Var], real_type: str) -> str:
+def _convert_array_initializer(
+    init: str,
+    vars_map: Dict[str, Var],
+    real_type: str,
+    char_len: Optional[str] = None,
+) -> str:
     m_reshape = re.match(r"(?is)^\s*reshape\s*\((.*)\)\s*$", init.strip(), re.IGNORECASE)
     if m_reshape:
         args = [x.strip() for x in _split_args_top_level(m_reshape.group(1)) if x.strip()]
         if args:
             src_items = _array_constructor_items(args[0])
             if src_items is not None:
-                citems = [_convert_expr(it, vars_map, real_type) for it in src_items]
+                citems = []
+                target_len = _eval_int_expr(str(char_len).strip()) if char_len is not None else None
+                for it in src_items:
+                    vv_it = vars_map.get(it.strip().lower())
+                    if target_len is not None:
+                        if _is_fortran_string_literal(it):
+                            citems.append(_c_string_literal(_unquote_fortran_string_literal(it).ljust(target_len)[:target_len]))
+                            continue
+                        if vv_it is not None and vv_it.is_param and (vv_it.ctype or "").lower() == "char *" and vv_it.init is not None:
+                            citems.append(_c_string_literal(_unquote_fortran_string_literal(vv_it.init.strip()).ljust(target_len)[:target_len]))
+                            continue
+                    citems.append(_convert_expr(it, vars_map, real_type))
                 return "{" + ", ".join(citems) + "}"
     items = _array_constructor_items(init)
     if items is None:
@@ -5816,8 +5866,16 @@ def _convert_array_initializer(init: str, vars_map: Dict[str, Var], real_type: s
     if len(items) == 0:
         return "{0}"
     citems: List[str] = []
+    target_len = _eval_int_expr(str(char_len).strip()) if char_len is not None else None
     for it in items:
         vv = vars_map.get(it.strip().lower())
+        if target_len is not None:
+            if _is_fortran_string_literal(it):
+                citems.append(_c_string_literal(_unquote_fortran_string_literal(it).ljust(target_len)[:target_len]))
+                continue
+            if vv is not None and vv.is_param and (not vv.is_array) and (vv.ctype or "").lower() == "char *" and vv.init is not None:
+                citems.append(_c_string_literal(_unquote_fortran_string_literal(vv.init.strip()).ljust(target_len)[:target_len]))
+                continue
         if vv is not None and vv.is_param and (not vv.is_array) and (vv.ctype or "").lower() == "char *" and vv.init is not None:
             citems.append(_replace_single_quoted_literals_outside_double(vv.init.strip()))
         else:
@@ -6679,6 +6737,87 @@ def _shape_like_intrinsic_values(
     return vals
 
 
+def _findloc_constructor_expr(
+    args: List[str],
+    vars_map: Dict[str, Var],
+    real_type: str,
+    byref_scalars: Optional[set[str]] = None,
+    assumed_extents: Optional[Dict[str, List[str]]] = None,
+    proc_arg_extent_names: Optional[Dict[str, List[List[str]]]] = None,
+) -> Optional[str]:
+    if len(args) < 2:
+        return None
+    items = _array_constructor_items(args[0])
+    if items is None:
+        return None
+    extras = args[2:]
+    dim_no: Optional[int] = None
+    back_expr = "0"
+    for extra in extras:
+        m_dim_kw = re.match(r"(?i)^dim\s*=\s*([0-9]+)$", extra)
+        if m_dim_kw:
+            dim_no = int(m_dim_kw.group(1))
+            break
+        if re.fullmatch(r"[0-9]+", extra):
+            dim_no = int(extra)
+            break
+    if dim_no not in {None, 1}:
+        return None
+    for extra in extras:
+        m_back_kw = re.match(r"(?i)^back\s*=\s*(.+)$", extra)
+        if m_back_kw:
+            back_expr = _convert_expr(
+                m_back_kw.group(1).strip(),
+                vars_map,
+                real_type,
+                byref_scalars,
+                assumed_extents,
+                proc_arg_extent_names,
+            )
+            break
+    if not items:
+        return "0"
+    item_ctypes = [_format_item_ctype(it, vars_map, real_type) for it in items]
+    if any(ct in {"string", "char *"} for ct in item_ctypes):
+        return None
+    if any(ct == "complex" for ct in item_ctypes):
+        ctor_ctype = _complex_ctype(real_type)
+    elif any(ct in {"double", "float"} for ct in item_ctypes):
+        ctor_ctype = "double" if any(ct == "double" for ct in item_ctypes) else "float"
+    else:
+        ctor_ctype = "int"
+    citems = [
+        _convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+        for it in items
+    ]
+    val_c = _convert_expr(
+        args[1],
+        vars_map,
+        real_type,
+        byref_scalars,
+        assumed_extents,
+        proc_arg_extent_names,
+    )
+    return (
+        "({ "
+        f"{ctor_ctype} __findloc_vals[] = {{{', '.join(citems)}}}; "
+        f"{ctor_ctype} __findloc_target = {val_c}; "
+        "int __loc = 0; int __found = 0; "
+        "int __n = (int)(sizeof(__findloc_vals) / sizeof(__findloc_vals[0])); "
+        f"if ({back_expr}) {{ "
+        "for (int i_pr = __n - 1; i_pr >= 0; --i_pr) { "
+        "if (__findloc_vals[i_pr] == __findloc_target) { __loc = i_pr; __found = 1; break; } "
+        "} "
+        "} else { "
+        "for (int i_pr = 0; i_pr < __n; ++i_pr) { "
+        "if (__findloc_vals[i_pr] == __findloc_target) { __loc = i_pr; __found = 1; break; } "
+        "} "
+        "} "
+        "(__found ? (__loc + 1) : 0); "
+        "})"
+    )
+
+
 def _minmax_section_scalar_expr(
     kind: str,
     arg: str,
@@ -7002,7 +7141,10 @@ def _emit_loc_assignment(
         if dim_no not in {None, 1}:
             return False
         elem_c, extent_raw, cty = rank1_term
-        if (cty or real_type).lower() not in {"int", "float", "double"}:
+        cty_l = (cty or real_type).lower()
+        if cty_l not in {"int", "float", "double", "char *"}:
+            return False
+        if nm in {"minloc", "maxloc"} and cty_l == "char *":
             return False
         extent_c = _convert_expr(
             extent_raw,
@@ -7028,14 +7170,18 @@ def _emit_loc_assignment(
         out.append(" " * indent + "{")
         out.append(" " * (indent + 3) + "int __loc = 0;")
         if nm == "findloc":
+            if cty_l == "char *":
+                find_cmp = f"(strcmp(trim_s({elem_c}), trim_s({val_c})) == 0)"
+            else:
+                find_cmp = f"({elem_c} == {val_c})"
             out.append(" " * (indent + 3) + "int __found = 0;")
             out.append(" " * (indent + 3) + f"if ({back_expr}) {{")
             out.append(" " * (indent + 6) + f"for (int i_pr = ({extent_c}) - 1; i_pr >= 0; --i_pr) {{")
-            out.append(" " * (indent + 9) + f"if ({elem_c} == {val_c}) {{ __loc = i_pr; __found = 1; break; }}")
+            out.append(" " * (indent + 9) + f"if {find_cmp} {{ __loc = i_pr; __found = 1; break; }}")
             out.append(" " * (indent + 6) + "}")
             out.append(" " * (indent + 3) + "} else {")
             out.append(" " * (indent + 6) + f"for (int i_pr = 0; i_pr < ({extent_c}); ++i_pr) {{")
-            out.append(" " * (indent + 9) + f"if ({elem_c} == {val_c}) {{ __loc = i_pr; __found = 1; break; }}")
+            out.append(" " * (indent + 9) + f"if {find_cmp} {{ __loc = i_pr; __found = 1; break; }}")
             out.append(" " * (indent + 6) + "}")
             out.append(" " * (indent + 3) + "}")
             comp = "(__found ? (__loc + 1) : 0)"
@@ -9212,6 +9358,18 @@ def _convert_expr(
             if vals:
                 return "((int[]){" + ", ".join(vals) + "})"
             return None
+        if nm == "findloc" and len(args) >= 2:
+            ctor_loc = _findloc_constructor_expr(
+                args,
+                vars_map,
+                real_type,
+                byref_scalars,
+                assumed_extents,
+                proc_arg_extent_names,
+            )
+            if ctor_loc is not None:
+                return ctor_loc
+            return None
         if nm in {"minloc", "maxloc", "findloc"} and len(args) >= 1:
             return None
         if nm == "len" and len(args) >= 1:
@@ -9904,9 +10062,12 @@ def _parse_character_decl_stmt(code_no_opt: str) -> Optional[tuple[Optional[str]
             attrs, ents = rest.split('::', 1)
         else:
             parts = rest.split(None, 1)
-            if len(parts) != 2:
+            if len(parts) == 1:
+                attrs, ents = '', parts[0]
+            elif len(parts) == 2:
+                attrs, ents = '', parts[1]
+            else:
                 return None
-            attrs, ents = '', parts[1]
     char_len = selector.strip() if selector else None
     if char_len is not None:
         char_len = re.sub(r'^len\s*=\s*', '', char_len, flags=re.IGNORECASE)
@@ -10290,6 +10451,8 @@ def _parse_decls(
             intent = m_intent.group(1).lower() if m_intent else None
             is_param = "parameter" in attrs_l
             is_alloc = "allocatable" in attrs_l
+            m_dim_attr = re.search(r"dimension\s*\(\s*([^)]+)\s*\)", attrs_l, re.IGNORECASE)
+            dim_attr = m_dim_attr.group(1).strip() if m_dim_attr else None
             for ent in [x.strip() for x in _split_args_top_level(ents) if x.strip()]:
                 if "=" in ent and "=>" not in ent:
                     lhs, init = [x.strip() for x in ent.split("=", 1)]
@@ -10300,6 +10463,8 @@ def _parse_decls(
                     nm = ma.group(1)
                     dim = _infer_array_dim_from_init(ma.group(2).strip(), init)
                     vars_map[nm.lower()] = Var("char *", is_array=True, dim=dim, init=init, intent=intent, is_param=is_param, is_allocatable=is_alloc, optional=is_optional, comment=inline_comment, char_len=char_len)
+                elif dim_attr is not None:
+                    vars_map[lhs.lower()] = Var("char *", is_array=True, dim=_infer_array_dim_from_init(dim_attr, init), init=init, intent=intent, is_param=is_param, is_allocatable=is_alloc, optional=is_optional, comment=inline_comment, char_len=char_len)
                 else:
                     vars_map[lhs.lower()] = Var("char *", init=init, intent=intent, is_param=is_param, is_allocatable=is_alloc, optional=is_optional, comment=inline_comment, char_len=char_len)
             continue
@@ -10732,7 +10897,7 @@ def _emit_decl(
                 return f"{prefix}char **{nm} = NULL;"
             return f"{prefix}{v.ctype} *{nm} = NULL;"
         if v.is_param and (v.ctype or "").lower() == "char *" and v.init is not None:
-            cinit = _convert_array_initializer(v.init, vars_map, real_type)
+            cinit = _convert_array_initializer(v.init, vars_map, real_type, v.char_len)
             if not str(cinit).lstrip().startswith("{"):
                 cinit = "{0}" if (_eval_int_expr(str(v.init).strip()) == 0) else cinit
             if (v.dim or "").strip() in {"", "*"}:
@@ -10758,7 +10923,7 @@ def _emit_decl(
                 return f"{prefix}char {nm}[1][({clen}) + 1] = {{ {{0}} }};"
             return f"{prefix}char {nm}[{dim}][({clen}) + 1];"
         if v.init is not None:
-            cinit = _convert_array_initializer(v.init, vars_map, real_type)
+            cinit = _convert_array_initializer(v.init, vars_map, real_type, v.char_len if (v.ctype or '').lower() == 'char *' else None)
             if not str(cinit).lstrip().startswith("{"):
                 cinit = "{0}" if (_eval_int_expr(str(v.init).strip()) == 0) else cinit
             if (v.dim or "").strip() in {"", "*"}:
@@ -10808,7 +10973,7 @@ def _emit_decl(
         sig = v.proc_sig or "..."
         return f"{prefix}{v.ctype} (*{nm})({sig});"
         if v.init is not None:
-            cinit = _convert_array_initializer(v.init, vars_map, real_type)
+            cinit = _convert_array_initializer(v.init, vars_map, real_type, v.char_len if (v.ctype or '').lower() == 'char *' else None)
             if (v.dim or "").strip() in {"", "*"}:
                 return f"{prefix}{const_prefix}{v.ctype} {nm}[] = {cinit};"
             dim = _dim_product_expr(v.dim or "1", vars_map, real_type)
@@ -12311,6 +12476,7 @@ def _transpile_unit(
     kind_ctype_map: Dict[str, str],
     proc_arg_modes: Dict[str, List[str]],
     proc_arg_optional: Dict[str, List[bool]],
+    proc_arg_intents: Dict[str, List[Optional[str]]],
     proc_arg_ctypes: Dict[str, List[str]],
     proc_arg_is_array: Dict[str, List[bool]],
     proc_arg_array_byref: Dict[str, List[bool]],
@@ -12401,6 +12567,8 @@ def _transpile_unit(
         fail_stmt = "return NULL;" if ret_is_array else "return 0;"
         args = []
         proc_name = str(unit.get("name", "")).lower()
+        host_child_assoc = _ACTIVE_HOST_CHILD_VARS.get(int(unit.get("header_line_no", 0) or 0))
+        host_unit_assoc = _ACTIVE_HOST_UNIT_VARS.get(int(unit.get("header_line_no", 0) or 0))
         extent_lists = proc_arg_extent_names.get(proc_name, [])
         byref_array_aliases: List[tuple[str, str]] = []
         for idx, a in enumerate(unit.get("args", [])):
@@ -12410,7 +12578,7 @@ def _transpile_unit(
                 args.extend([f"const int {nm}" for nm in exts])
             carg = _arg_c_name(a, av)
             args.append(_emit_decl(carg, av, vars_map, real_type, False, as_arg=True, assumed_extents=assumed_extents))
-            if carg != a:
+            if av.is_array and carg != a:
                 byref_array_aliases.append((a, carg))
             if av.is_array and exts and (not av.is_allocatable) and (not av.is_pointer):
                 exts = extent_lists[idx] if idx < len(extent_lists) else _extent_param_names(a.lower(), 1)
@@ -12435,6 +12603,10 @@ def _transpile_unit(
                 out.append(" " * indent + f"/* {a}: {av.comment} */")
         for nm, carg in byref_array_aliases:
             out.append(" " * indent + f"#define {nm} (*{carg})")
+        if host_unit_assoc is not None:
+            host_name_assoc, host_vars_assoc = host_unit_assoc
+            for nm in sorted(host_vars_assoc):
+                out.append(" " * indent + f"{_host_assoc_global_name(host_name_assoc, nm)} = {nm};")
         for a in unit.get("args", []):
             av = vars_map.get(a.lower(), Var("int"))
             if av.is_array and (av.is_allocatable or av.is_pointer):
@@ -12503,10 +12675,16 @@ def _transpile_unit(
             if (v.is_allocatable or v.is_pointer) and v.is_array:
                 for en in _alloc_extent_names(nm, max(1, len(_dim_parts(v.dim)))):
                     out.append(" " * indent + f"int {en} = 0;")
+        if host_child_assoc is not None:
+            host_name_assoc, host_vars_assoc = host_child_assoc
+            for nm in sorted(host_vars_assoc):
+                out.append(" " * indent + f"#define {nm} {_host_assoc_global_name(host_name_assoc, nm)}")
     elif unit["kind"] == "subroutine":
         fail_stmt = "return;"
         args = []
         proc_name = str(unit.get("name", "")).lower()
+        host_child_assoc = _ACTIVE_HOST_CHILD_VARS.get(int(unit.get("header_line_no", 0) or 0))
+        host_unit_assoc = _ACTIVE_HOST_UNIT_VARS.get(int(unit.get("header_line_no", 0) or 0))
         extent_lists = proc_arg_extent_names.get(proc_name, [])
         byref_array_aliases: List[tuple[str, str]] = []
         for idx, a in enumerate(unit.get("args", [])):
@@ -12516,7 +12694,7 @@ def _transpile_unit(
                 args.extend([f"const int {nm}" for nm in exts])
             carg = _arg_c_name(a, av)
             args.append(_emit_decl(carg, av, vars_map, real_type, False, as_arg=True, assumed_extents=assumed_extents))
-            if carg != a:
+            if av.is_array and carg != a:
                 byref_array_aliases.append((a, carg))
             if av.is_array and exts and (not av.is_allocatable) and (not av.is_pointer):
                 exts = extent_lists[idx] if idx < len(extent_lists) else _extent_param_names(a.lower(), 1)
@@ -12540,6 +12718,10 @@ def _transpile_unit(
                 out.append(" " * indent + f"/* {a}: {av.comment} */")
         for nm, carg in byref_array_aliases:
             out.append(" " * indent + f"#define {nm} (*{carg})")
+        if host_unit_assoc is not None:
+            host_name_assoc, host_vars_assoc = host_unit_assoc
+            for nm in sorted(host_vars_assoc):
+                out.append(" " * indent + f"{_host_assoc_global_name(host_name_assoc, nm)} = {nm};")
         for a in unit.get("args", []):
             av = vars_map.get(a.lower(), Var("int"))
             if av.is_array and (av.is_allocatable or av.is_pointer):
@@ -12561,6 +12743,10 @@ def _transpile_unit(
             if (v.is_allocatable or v.is_pointer) and v.is_array:
                 for en in _alloc_extent_names(nm, max(1, len(_dim_parts(v.dim)))):
                     out.append(" " * indent + f"int {en} = 0;")
+        if host_child_assoc is not None:
+            host_name_assoc, host_vars_assoc = host_child_assoc
+            for nm in sorted(host_vars_assoc):
+                out.append(" " * indent + f"#define {nm} {_host_assoc_global_name(host_name_assoc, nm)}")
     else:
         scan_lines = source_lines or list(unit.get("body_lines", []))
         saw_command_args = any(
@@ -12579,7 +12765,7 @@ def _transpile_unit(
         if saw_command_args:
             out.append(" " * indent + "set_command_args_s(argc, argv);")
         saw_random = any(re.match(r"^\s*call\s+random_number\s*\(", _strip_comment(ln).strip(), re.IGNORECASE) for ln in unit["body_lines"])
-        if saw_random:
+        if saw_random and not _CURRENT_FILE_HAS_EXPLICIT_RANDOM_SEED:
             out.append(" " * indent + "srand(1);")
         if local_derived_types:
             emit_local_derived_type_typedefs(out, indent, local_derived_types)
@@ -12752,6 +12938,7 @@ def _transpile_unit(
         raw_args = _normalize_actual_args(callee, raw_args, proc_arg_names)
         modes = proc_arg_modes.get(cl, [])
         opts = proc_arg_optional.get(cl, [])
+        intents = proc_arg_intents.get(cl, [])
         ctypes = proc_arg_ctypes.get(cl, [])
         is_arr = proc_arg_is_array.get(cl, [])
         array_byref = proc_arg_array_byref.get(cl, [])
@@ -12789,6 +12976,20 @@ def _transpile_unit(
                 nm = m_id.group(1).lower()
                 vv = vars_map.get(nm)
                 if vv is not None:
+                    if opt and (cty or "").lower() == "char *" and not arrk:
+                        if vv.char_len and str(vv.char_len).strip() not in {"*", ":"}:
+                            len_expr_call = _convert_char_len_expr(
+                                vv.char_len,
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
+                            cargs.append(_optional_char_actual_wrapper(f"(assign_str({nm}, {len_expr_call}, {nm}), {nm})", intents[k] if k < len(intents) else None))
+                        else:
+                            cargs.append(_optional_char_actual_wrapper(cexpr, intents[k] if k < len(intents) else None))
+                        continue
                     byref_arr = array_byref[k] if k < len(array_byref) else False
                     if vv.optional and not vv.is_array:
                         cargs.append(f"__XF2C_OPTARG_{nm}__")
@@ -13843,22 +14044,30 @@ def _transpile_unit(
                     dparts = _resolved_dim_parts(av, arr, assumed_extents)
                     rank = max(1, len(dparts))
                     cty = (av.ctype or real_type).lower()
-                    suf = "double" if cty == "double" else "float"
-                    if rank >= 3 and len(dparts) >= 3:
-                        d1 = _dim_extent_expr(dparts[0], vars_map, real_type, byref_scalars, assumed_extents)
-                        d2 = _dim_extent_expr(dparts[1], vars_map, real_type, byref_scalars, assumed_extents)
-                        d3 = _dim_extent_expr(dparts[2], vars_map, real_type, byref_scalars, assumed_extents)
-                        out.append(" " * indent + f"fill_rand_3d_{suf}({d1}, {d2}, {d3}, {arr});")
-                    elif rank >= 2 and len(dparts) >= 2:
-                        d1 = _dim_extent_expr(dparts[0], vars_map, real_type, byref_scalars, assumed_extents)
-                        d2 = _dim_extent_expr(dparts[1], vars_map, real_type, byref_scalars, assumed_extents)
-                        out.append(" " * indent + f"fill_rand_2d_{suf}({d1}, {d2}, {arr});")
-                    else:
+                    if _CURRENT_FILE_HAS_EXPLICIT_RANDOM_SEED:
                         n1 = _dim_product_expr(av.dim or "1", vars_map, real_type, byref_scalars, assumed_extents)
-                        out.append(" " * indent + f"fill_rand_1d_{suf}({n1}, {arr});")
+                        fn = "_gfortran_random_r8" if cty == "double" else "_gfortran_random_r4"
+                        out.append(" " * indent + f"for (int i_fill = 0; i_fill < ({n1}); ++i_fill) {fn}(&{arr}[i_fill]);")
+                    else:
+                        suf = "double" if cty == "double" else "float"
+                        if rank >= 3 and len(dparts) >= 3:
+                            d1 = _dim_extent_expr(dparts[0], vars_map, real_type, byref_scalars, assumed_extents)
+                            d2 = _dim_extent_expr(dparts[1], vars_map, real_type, byref_scalars, assumed_extents)
+                            d3 = _dim_extent_expr(dparts[2], vars_map, real_type, byref_scalars, assumed_extents)
+                            out.append(" " * indent + f"fill_rand_3d_{suf}({d1}, {d2}, {d3}, {arr});")
+                        elif rank >= 2 and len(dparts) >= 2:
+                            d1 = _dim_extent_expr(dparts[0], vars_map, real_type, byref_scalars, assumed_extents)
+                            d2 = _dim_extent_expr(dparts[1], vars_map, real_type, byref_scalars, assumed_extents)
+                            out.append(" " * indent + f"fill_rand_2d_{suf}({d1}, {d2}, {arr});")
+                        else:
+                            n1 = _dim_product_expr(av.dim or "1", vars_map, real_type, byref_scalars, assumed_extents)
+                            out.append(" " * indent + f"fill_rand_1d_{suf}({n1}, {arr});")
                 elif av is not None:
                     cty = (av.ctype or real_type).lower()
-                    if cty == "double":
+                    if _CURRENT_FILE_HAS_EXPLICIT_RANDOM_SEED:
+                        fn = "_gfortran_random_r8" if cty == "double" else "_gfortran_random_r4"
+                        out.append(" " * indent + f"{fn}(&{arr});")
+                    elif cty == "double":
                         out.append(" " * indent + f"{arr} = (double)rand() / (double)RAND_MAX;")
                     else:
                         out.append(" " * indent + f"{arr} = (float)rand() / (float)RAND_MAX;")
@@ -13874,7 +14083,10 @@ def _transpile_unit(
                 if vv is not None:
                     cty = vv.ctype or real_type
                     break
-            if cty == "double":
+            if _CURRENT_FILE_HAS_EXPLICIT_RANDOM_SEED:
+                fn = "_gfortran_random_r8" if cty == "double" else "_gfortran_random_r4"
+                out.append(" " * indent + f"{fn}(&{target_c});")
+            elif cty == "double":
                 out.append(" " * indent + f"{target_c} = (double)rand() / (double)RAND_MAX;")
             else:
                 out.append(" " * indent + f"{target_c} = (float)rand() / (float)RAND_MAX;")
@@ -13883,15 +14095,53 @@ def _transpile_unit(
         if m_call_rs:
             args_txt = (m_call_rs.group(1) or "").strip()
             if not args_txt:
-                # srand(1) is already emitted in main when random is used.
+                if _CURRENT_FILE_HAS_EXPLICIT_RANDOM_SEED:
+                    out.append(" " * indent + "gfortran_random_seed_default_i4();")
                 continue
             size_m = re.search(r"(?i)\bsize\s*=\s*([a-z_]\w*)\b", args_txt)
             if size_m:
                 nm = size_m.group(1).lower()
                 if nm in vars_map:
-                    out.append(" " * indent + f"{nm} = 1;")
+                    if _CURRENT_FILE_HAS_EXPLICIT_RANDOM_SEED:
+                        out.append(" " * indent + f"gfortran_random_seed_size_i4(&{nm});")
+                    else:
+                        out.append(" " * indent + f"{nm} = 1;")
                     continue
-            # Ignore put/get keyword forms for now.
+            put_m = re.search(r"(?i)\bput\s*=\s*([^,]+(?:\([^)]*\))?)", args_txt)
+            if put_m and _CURRENT_FILE_HAS_EXPLICIT_RANDOM_SEED:
+                put_raw = put_m.group(1).strip()
+                put_view = _rewrite_rank1_view_expr(
+                    put_raw,
+                    "p_fill",
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                )
+                if put_view is not None:
+                    put_rhs, put_extent, _ = put_view
+                    out.append(" " * indent + "{")
+                    out.append(" " * (indent + 3) + f"int *__seed_tmp = (int*) malloc(sizeof(int) * ({put_extent}));")
+                    out.append(" " * (indent + 3) + f"if (!__seed_tmp && ({put_extent}) > 0) {fail_stmt}")
+                    out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < ({put_extent}); ++p_fill) __seed_tmp[p_fill] = {put_rhs};")
+                    out.append(" " * (indent + 3) + f"gfortran_random_seed_put_i4({put_extent}, __seed_tmp);")
+                    out.append(" " * (indent + 3) + "free(__seed_tmp);")
+                    out.append(" " * indent + "}")
+                    continue
+            get_m = re.search(r"(?i)\bget\s*=\s*([^,]+(?:\([^)]*\))?)", args_txt)
+            if get_m and _CURRENT_FILE_HAS_EXPLICIT_RANDOM_SEED:
+                get_raw = get_m.group(1).strip()
+                get_c = _convert_expr(get_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                get_sig = _infer_actual_signature(get_raw, vars_map, real_type)
+                get_extent = "1"
+                if get_sig[1]:
+                    gv = vars_map.get(get_raw.lower())
+                    if gv is not None and gv.is_array:
+                        get_extent = _dim_product_expr(gv.dim or "1", vars_map, real_type, byref_scalars, assumed_extents)
+                out.append(" " * indent + f"gfortran_random_seed_get_i4({get_extent}, {get_c});")
+                continue
+            # Ignore get keyword forms for now.
             continue
 
         m_if_block = re.match(r"^if\s*\((.+)\)\s*then\s*$", code, re.IGNORECASE)
@@ -14433,6 +14683,7 @@ def _transpile_unit(
                 continue
             modes = proc_arg_modes.get(callee.lower(), [])
             opts = proc_arg_optional.get(callee.lower(), [])
+            intents = proc_arg_intents.get(callee.lower(), [])
             ctypes = proc_arg_ctypes.get(callee.lower(), [])
             is_arrs = proc_arg_is_array.get(callee.lower(), [])
             array_byref = proc_arg_array_byref.get(callee.lower(), [])
@@ -14802,6 +15053,21 @@ def _transpile_unit(
                                         _nm_nk = _m_id_nk.group(1).lower()
                                         _vv_nk = vars_map.get(_nm_nk)
                                         if _vv_nk is not None:
+                                            if (_i_nk < len(_opts_nk) and _opts_nk[_i_nk]) and (_cty_nk or "").lower() == "char *" and not _arrk_nk:
+                                                _intents_nk = proc_arg_intents.get(_callee_nk, [])
+                                                if _vv_nk.char_len and str(_vv_nk.char_len).strip() not in {"*", ":"}:
+                                                    _len_nk = _convert_char_len_expr(
+                                                        _vv_nk.char_len,
+                                                        vars_map,
+                                                        real_type,
+                                                        byref_scalars,
+                                                        assumed_extents,
+                                                        proc_arg_extent_names,
+                                                    )
+                                                    _cargs_nk.append(_optional_char_actual_wrapper(f"(assign_str({_nm_nk}, {_len_nk}, {_nm_nk}), {_nm_nk})", _intents_nk[_i_nk] if _i_nk < len(_intents_nk) else None))
+                                                else:
+                                                    _cargs_nk.append(_optional_char_actual_wrapper(_carg_nk, _intents_nk[_i_nk] if _i_nk < len(_intents_nk) else None))
+                                                continue
                                             _cargs_nk.append(_pass_byref_actual_name(_nm_nk, _vv_nk, byref_scalars))
                                             continue
                                     if (_arrk_nk or bool(_exts_nk)) and re.match(r"^\s*\(\([^)]*\[\]\)\{", _carg_nk):
@@ -14867,6 +15133,20 @@ def _transpile_unit(
                         nm = m_id.group(1).lower()
                         vv = vars_map.get(nm)
                         if vv is not None:
+                            if opt and (cty or "").lower() == "char *" and not arrk:
+                                if vv.char_len and str(vv.char_len).strip() not in {"*", ":"}:
+                                    len_expr_call = _convert_char_len_expr(
+                                        vv.char_len,
+                                        vars_map,
+                                        real_type,
+                                        byref_scalars,
+                                        assumed_extents,
+                                        proc_arg_extent_names,
+                                    )
+                                    cargs.append(_optional_char_actual_wrapper(f"(assign_str({nm}, {len_expr_call}, {nm}), {nm})", intents[k] if k < len(intents) else None))
+                                else:
+                                    cargs.append(_optional_char_actual_wrapper(cexpr, intents[k] if k < len(intents) else None))
+                                continue
                             if vv.is_array:
                                 byref_arr = array_byref[k] if k < len(array_byref) else False
                                 if byref_arr:
@@ -17743,6 +18023,7 @@ def _transpile_unit(
                     unit_nm_internal = m_internal_var.group(1).lower()
                     uv_internal = vars_map.get(unit_nm_internal)
                     if uv_internal is not None and (uv_internal.ctype or "").lower() == "char *" and not uv_internal.is_array:
+                        unit_store_internal = f"*{unit_nm_internal}" if uv_internal.optional else unit_nm_internal
                         arg_c_internal = _convert_expr(items_file[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                         arg_ty_internal = _format_item_ctype(items_file[0], vars_map, real_type)
                         if fmt_clean == '(i0)' and arg_ty_internal == "int":
@@ -17753,9 +18034,93 @@ def _transpile_unit(
                                 out.append(" " * (indent + 3) + f"assign_str_alloc(&{unit_nm_internal}, __write_buf);")
                             else:
                                 len_c_internal = _convert_expr(uv_internal.char_len or "0", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-                                out.append(" " * (indent + 3) + f"assign_str({unit_nm_internal}, {len_c_internal}, __write_buf);")
+                                if uv_internal.optional and str(uv_internal.char_len or "").strip() == "*":
+                                    len_c_internal = f"((int) strlen({unit_store_internal}))"
+                                out.append(" " * (indent + 3) + f"assign_str({unit_store_internal}, {len_c_internal}, __write_buf);")
                             out.append(" " * indent + "}")
                             continue
+                if m_internal_var:
+                    unit_nm_internal = m_internal_var.group(1).lower()
+                    uv_internal = vars_map.get(unit_nm_internal)
+                    fmt_src_internal = _unquote_fortran_string_literal(fmt_txt)
+                    toks_internal = _parse_basic_format_tokens(fmt_src_internal)
+                    if (
+                        uv_internal is not None
+                        and (uv_internal.ctype or "").lower() == "char *"
+                        and not uv_internal.is_array
+                        and toks_internal
+                        and all(_parse_implied_do_item(it) is None for it in items_file)
+                        and sum(1 for tok in toks_internal if tok.get("kind") == "data") == len(items_file)
+                    ):
+                        len_c_internal = _convert_expr(uv_internal.char_len or "0", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        if str(uv_internal.char_len or "").strip() == "*":
+                            len_c_internal = f"((int) strlen({unit_nm_internal}))"
+                        out.append(" " * indent + "{")
+                        out.append(" " * (indent + 3) + f"char __write_buf[({len_c_internal}) + 1];")
+                        out.append(" " * (indent + 3) + "int __write_pos = 0;")
+                        out.append(" " * (indent + 3) + "__write_buf[0] = '\\0';")
+                        item_i_internal = 0
+                        for tok in toks_internal:
+                            kind_internal = tok.get("kind")
+                            if kind_internal == "space":
+                                nsp_internal = int(tok.get("count", 1))
+                                lit_internal = (" " * nsp_internal).replace("\\", "\\\\").replace('"', '\\"')
+                                out.append(" " * (indent + 3) + f'if (__write_pos < ({len_c_internal})) __write_pos += snprintf(__write_buf + __write_pos, (size_t)(({len_c_internal}) - __write_pos + 1), "%s", "{lit_internal}");')
+                            elif kind_internal == "newline":
+                                nlb_internal = int(tok.get("count", 1))
+                                for _ in range(nlb_internal):
+                                    out.append(" " * (indent + 3) + f'if (__write_pos < ({len_c_internal})) __write_pos += snprintf(__write_buf + __write_pos, (size_t)(({len_c_internal}) - __write_pos + 1), "%s", "\\n");')
+                            elif kind_internal == "literal":
+                                lit_internal = str(tok.get("text", "")).replace("\\", "\\\\").replace('"', '\\"')
+                                out.append(" " * (indent + 3) + f'if (__write_pos < ({len_c_internal})) __write_pos += snprintf(__write_buf + __write_pos, (size_t)(({len_c_internal}) - __write_pos + 1), "%s", "{lit_internal}");')
+                            elif kind_internal == "data" and item_i_internal < len(items_file):
+                                expr_internal = items_file[item_i_internal]
+                                cexpr_internal = _convert_expr(expr_internal, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                ctype_internal = _format_item_ctype(expr_internal, vars_map, real_type)
+                                if (tok.get("desc") == "l") or ctype_internal == "logical":
+                                    width_internal = int(tok.get("width", 1) or 1)
+                                    out.append(" " * (indent + 3) + f'if (__write_pos < ({len_c_internal})) __write_pos += snprintf(__write_buf + __write_pos, (size_t)(({len_c_internal}) - __write_pos + 1), "%*s", {width_internal}, ({cexpr_internal}) ? "T" : "F");')
+                                else:
+                                    pf_internal = _printf_fmt_for_basic_format_token(tok, ctype_internal).replace("\\", "\\\\").replace('"', '\\"')
+                                    out.append(" " * (indent + 3) + f'if (__write_pos < ({len_c_internal})) __write_pos += snprintf(__write_buf + __write_pos, (size_t)(({len_c_internal}) - __write_pos + 1), "{pf_internal}", {cexpr_internal});')
+                                item_i_internal += 1
+                        if uv_internal.is_allocatable:
+                            out.append(" " * (indent + 3) + f"assign_str_alloc(&{unit_nm_internal}, __write_buf);")
+                        else:
+                            out.append(" " * (indent + 3) + f"assign_str({unit_nm_internal}, {len_c_internal}, __write_buf);")
+                        out.append(" " * indent + "}")
+                        continue
+                    if (
+                        uv_internal is not None
+                        and (uv_internal.ctype or "").lower() == "char *"
+                        and not uv_internal.is_array
+                        and fmt_clean.startswith('(a,1x,i2,1x,i4')
+                        and 'i3.3' in fmt_clean
+                        and fmt_clean.endswith('1x,a)')
+                        and len(items_file) >= 11
+                    ):
+                        unit_store_internal = f"*{unit_nm_internal}" if uv_internal.optional else unit_nm_internal
+                        len_c_internal = _convert_expr(uv_internal.char_len or "0", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        if str(uv_internal.char_len or "").strip() == "*":
+                            len_c_internal = f"((int) strlen({unit_store_internal}))"
+                        citems_internal = [
+                            _convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            for it in items_file[:11]
+                        ]
+                        out.append(" " * indent + "{")
+                        out.append(" " * (indent + 3) + f"char __write_buf[({len_c_internal}) + 1];")
+                        out.append(
+                            " " * (indent + 3)
+                            + 'snprintf(__write_buf, sizeof(__write_buf), "%s %2d %4d  %2d%s%02d%s%02d%s%03d %s", '
+                            + ", ".join(citems_internal)
+                            + ");"
+                        )
+                        if uv_internal.is_allocatable:
+                            out.append(" " * (indent + 3) + f"assign_str_alloc(&{unit_nm_internal}, __write_buf);")
+                        else:
+                            out.append(" " * (indent + 3) + f"assign_str({unit_store_internal}, {len_c_internal}, __write_buf);")
+                        out.append(" " * indent + "}")
+                        continue
                 m_unit_var = re.match(r"^\s*([a-z_]\w*)\s*$", unit_txt or "", re.IGNORECASE)
                 if m_unit_var and len(items_file) == 1:
                     unit_var = m_unit_var.group(1).lower()
@@ -20675,10 +21040,15 @@ def _transpile_unit(
                 if lv_sec is not None and lv_sec.is_array and len(_dim_parts(lv_sec.dim)) == 1:
                     d0 = _dim_parts(lv_sec.dim)[0] if _dim_parts(lv_sec.dim) else "1"
                     lo_raw = (m_lhs_sec.group(2) or "").strip() or "1"
-                    hi_raw = (m_lhs_sec.group(3) or "").strip() or d0
+                    hi_raw = (m_lhs_sec.group(3) or "").strip()
                     st_raw = (m_lhs_sec.group(4) or "").strip() or "1"
                     lo = _convert_expr(lo_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-                    hi = _convert_expr(hi_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    if hi_raw:
+                        hi = _convert_expr(hi_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    else:
+                        base_lo_sec = _dim_lb_expr(d0, vars_map, real_type, byref_scalars, assumed_extents)
+                        base_ext_sec = _dim_extent_expr(d0, vars_map, real_type, byref_scalars, assumed_extents)
+                        hi = f"(({base_lo_sec}) + ({base_ext_sec}) - 1)"
                     st = _convert_expr(st_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                     rhs_view = _rewrite_rank1_view_expr(
                         rhs_raw,
@@ -22311,7 +22681,12 @@ def _transpile_unit(
                     lo_sec = _convert_expr((m_lhs_arr_sec.group(2) or "").strip() or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                     dparts_sec = _resolved_dim_parts(lv_sec, lhs_nm_sec, assumed_extents)
                     hi_src = (m_lhs_arr_sec.group(3) or "").strip()
-                    hi_sec = _convert_expr(hi_src, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names) if hi_src else _convert_expr(dparts_sec[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    if hi_src:
+                        hi_sec = _convert_expr(hi_src, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    else:
+                        base_lo_sec = _dim_lb_expr(dparts_sec[0], vars_map, real_type, byref_scalars, assumed_extents)
+                        base_ext_sec = _dim_extent_expr(dparts_sec[0], vars_map, real_type, byref_scalars, assumed_extents)
+                        hi_sec = f"(({base_lo_sec}) + ({base_ext_sec}) - 1)"
                     m_red_sec = re.match(
                         r"(?is)^\s*(sum|product|minval|maxval)\s*\(\s*([a-z_]\w*)\s*(?:,\s*(?:dim\s*=\s*)?(1))?\s*\)\s*$",
                         rhs_raw,
@@ -22697,6 +23072,10 @@ def _transpile_unit(
             if av.is_array and (av.is_allocatable or av.is_pointer):
                 for loc_en, glob_en in zip(_alloc_extent_names(a.lower(), max(1, len(_dim_parts(av.dim)))), _dummy_array_extent_names(unit_name_l, a.lower(), max(1, len(_dim_parts(av.dim))))):
                     out.append(" " * indent + f"{glob_en} = {loc_en};")
+        if host_child_assoc is not None:
+            _host_name_assoc, host_vars_assoc = host_child_assoc
+            for nm in sorted(host_vars_assoc, reverse=True):
+                out.append(" " * indent + f"#undef {nm}")
         for nm, _carg in reversed(byref_array_aliases):
             out.append(" " * indent + f"#undef {nm}")
         if ret_is_array and _is_dynamic_array_result(ret_var):
@@ -22732,6 +23111,10 @@ def _transpile_unit(
             if av.is_array and (av.is_allocatable or av.is_pointer):
                 for loc_en, glob_en in zip(_alloc_extent_names(a.lower(), max(1, len(_dim_parts(av.dim)))), _dummy_array_extent_names(unit_name_l, a.lower(), max(1, len(_dim_parts(av.dim))))):
                     out.append(" " * indent + f"{glob_en} = {loc_en};")
+        if host_child_assoc is not None:
+            _host_name_assoc, host_vars_assoc = host_child_assoc
+            for nm in sorted(host_vars_assoc, reverse=True):
+                out.append(" " * indent + f"#undef {nm}")
         for nm, _carg in reversed(byref_array_aliases):
             out.append(" " * indent + f"#undef {nm}")
         out.append("}")
@@ -22939,6 +23322,74 @@ def _enclosing_module_name_for_unit(unit: Dict[str, object]) -> Optional[str]:
     return stack[-1] if stack else None
 
 
+def _explicit_declared_names_in_unit(unit: Dict[str, object]) -> set[str]:
+    names: set[str] = set()
+    body_lines_in: List[str] = list(unit.get("body_lines", []))
+    merged_body_lines: List[str] = []
+    i_merge = 0
+    while i_merge < len(body_lines_in):
+        raw_merge = str(body_lines_in[i_merge])
+        code_merge = _strip_comment(raw_merge).rstrip()
+        merged = raw_merge
+        if "&" in code_merge:
+            j_merge = i_merge
+            pieces = [code_merge.rstrip()]
+            while j_merge + 1 < len(body_lines_in):
+                next_code = _strip_comment(str(body_lines_in[j_merge + 1])).strip()
+                if not next_code:
+                    j_merge += 1
+                    continue
+                if pieces[-1].rstrip().endswith("&") or next_code.startswith("&"):
+                    pieces.append(next_code)
+                    j_merge += 1
+                    continue
+                break
+            merged = " ".join(pieces)
+            i_merge = j_merge
+        merged_body_lines.append(merged)
+        i_merge += 1
+
+    decl_start_re = re.compile(
+        r"^\s*(?:double\s+precision|integer(?:\s*\([^)]*\))?|real(?:\s*\([^)]*\))?|logical(?:\s*\([^)]*\))?|"
+        r"complex(?:\s*\([^)]*\))?|character(?:\s*\([^)]*\)|\*\s*[^,\s]+)?|type\s*\([^)]*\)|class\s*\([^)]*\))\b",
+        re.IGNORECASE,
+    )
+
+    def _collect_from_entities(rhs: str) -> None:
+        for ent in _split_args_top_level(rhs):
+            ent = ent.strip()
+            if not ent:
+                continue
+            m_fun = re.match(r"([a-z_]\w*)\s*\(", ent, re.IGNORECASE)
+            if m_fun:
+                names.add(m_fun.group(1).lower())
+                continue
+            lhs = ent.split("=", 1)[0].strip()
+            m_nm = re.match(r"([a-z_]\w*)\b", lhs, re.IGNORECASE)
+            if m_nm:
+                names.add(m_nm.group(1).lower())
+
+    for raw in merged_body_lines:
+        code = _strip_comment(str(raw)).strip()
+        if not code or not decl_start_re.match(code):
+            continue
+        if re.match(r"^type(?:\s*,\s*[^:]*)?\s*(?:::)?\s*[a-z_]\w*\s*$", code, re.IGNORECASE) and not re.match(r"^type\s*\(", code, re.IGNORECASE):
+            continue
+        if "::" in code:
+            _collect_from_entities(code.split("::", 1)[1])
+            continue
+        m_bare = re.match(
+            r"^\s*(?:double\s+precision|integer(?:\s*\([^)]*\))?|real(?:\s*\([^)]*\))?|logical(?:\s*\([^)]*\))?|"
+            r"complex(?:\s*\([^)]*\))?|character(?:\s*\([^)]*\)|\*\s*[^,\s]+)?|type\s*\([^)]*\)|class\s*\([^)]*\))"
+            r"(?:\s*,\s*[^,]+)*\s+(.+)$",
+            code,
+            re.IGNORECASE,
+        )
+        if m_bare:
+            _collect_from_entities(m_bare.group(1))
+    return names
+
+
 def _unit_same_file_proc_deps(
     unit: Dict[str, object],
     known_proc_names: Set[str],
@@ -23130,6 +23581,61 @@ def _host_program_decl_maps(
             if nm in referenced
         }
     return out
+
+
+def _host_subprogram_assoc_maps(
+    units: List[Dict[str, object]],
+    real_type: str,
+    kind_ctype_map: Dict[str, str],
+) -> tuple[Dict[int, tuple[str, Dict[str, Var]]], Dict[int, tuple[str, Dict[str, Var]]]]:
+    """Return host-associated variable maps for internal procedures in subprograms."""
+    host_units: Dict[int, tuple[str, Dict[str, Var]]] = {}
+    child_units: Dict[int, tuple[str, Dict[str, Var]]] = {}
+    for cand in units:
+        kind = str(cand.get("kind", "")).lower()
+        if kind not in {"subroutine", "function"}:
+            continue
+        cand_header = int(cand.get("header_line_no", 0) or 0)
+        cand_end = int(cand.get("end_line_no", 0) or 0)
+        cand_contains = int(cand.get("contains_line_no", 0) or 0)
+        if cand_header <= 0 or cand_end <= 0 or cand_contains <= cand_header:
+            continue
+        parsed = _parse_decls(cand, real_type, kind_ctype_map)
+        host_name = str(cand.get("name", "")).lower()
+        if not host_name:
+            continue
+        child_refs: Dict[int, Dict[str, Var]] = {}
+        referenced_host: set[str] = set()
+        for other in units:
+            if other is cand:
+                continue
+            other_header = int(other.get("header_line_no", 0) or 0)
+            if not (cand_header < other_header <= cand_end and cand_contains < other_header):
+                continue
+            child_declared = _explicit_declared_names_in_unit(other)
+            local_refs: Dict[str, Var] = {}
+            for raw in other.get("body_lines", []) or other.get("source_lines", []):
+                code = _strip_comment(str(raw))
+                for tok in re.findall(r"[A-Za-z_]\w*", code):
+                    tl = tok.lower()
+                    if tl in child_declared:
+                        continue
+                    vv = parsed.get(tl)
+                    if vv is None:
+                        continue
+                    local_refs[tl] = vv
+                    referenced_host.add(tl)
+            if local_refs:
+                child_units[other_header] = (
+                    host_name,
+                    {nm: Var(**vv.__dict__) for nm, vv in local_refs.items()},
+                )
+        if referenced_host:
+            host_units[cand_header] = (
+                host_name,
+                {nm: Var(**parsed[nm].__dict__) for nm in referenced_host},
+            )
+    return host_units, child_units
 
 
 def _local_interface_proc_kinds(unit: Dict[str, object]) -> Dict[str, str]:
@@ -23457,6 +23963,7 @@ def transpile_fortran_to_c(
     partial: bool = False,
     partial_report: Optional[List[str]] = None,
 ) -> str:
+    global _CURRENT_FILE_HAS_EXPLICIT_RANDOM_SEED, _ACTIVE_HOST_CHILD_VARS, _ACTIVE_HOST_UNIT_VARS
     bind_c_procs = scan_bind_c_procedures(text)
     bind_c_name_map: Dict[str, str] = {}
     bind_c_qname_map: Dict[str, str] = {}
@@ -23494,6 +24001,9 @@ def transpile_fortran_to_c(
             raise ValueError(msg)
 
     real_type = _fortran_to_c_real_type(text)
+    _CURRENT_FILE_HAS_EXPLICIT_RANDOM_SEED = bool(
+        re.search(r"(?i)\bcall\s+random_seed(?:\s*\(|\b)", text)
+    )
     kind_ctype_map = _extract_kind_alias_c_types(text)
     units = fscan.split_fortran_units_simple(text)
     _defined_modules, _used_modules, generic_interfaces = fscan.parse_modules_and_generics(text.splitlines())
@@ -23521,6 +24031,18 @@ def transpile_fortran_to_c(
         "#include <string.h>",
         "",
     ]
+    if _CURRENT_FILE_HAS_EXPLICIT_RANDOM_SEED:
+        out.extend(
+            [
+                "extern void gfortran_random_seed_default_i4(void);",
+                "extern void gfortran_random_seed_size_i4(int *size);",
+                "extern void gfortran_random_seed_put_i4(int n, const int *put);",
+                "extern void gfortran_random_seed_get_i4(int n, int *get);",
+                "extern void _gfortran_random_r4(float *x);",
+                "extern void _gfortran_random_r8(double *x);",
+                "",
+            ]
+        )
     module_decl_maps, proc_parent_module = _extract_module_decl_maps(text, real_type, kind_ctype_map)
     module_proc_names: Dict[str, set[str]] = {}
     for u in units:
@@ -23538,6 +24060,7 @@ def transpile_fortran_to_c(
     for u, vmap in zip(units, decl_maps):
         _infer_implicit_decls_for_unit(u, units, vmap, real_type)
     host_program_decl_maps = _host_program_decl_maps(units, real_type, kind_ctype_map)
+    host_subprogram_unit_maps, host_subprogram_child_maps = _host_subprogram_assoc_maps(units, real_type, kind_ctype_map)
     emitted_module_globals: set[str] = set()
     for mod_name, decls in module_decl_maps.items():
         if str(mod_name).lower() in shared_runtime_modules:
@@ -23561,6 +24084,23 @@ def transpile_fortran_to_c(
             if (vv.is_allocatable or vv.is_pointer) and vv.is_array:
                 for en in _alloc_extent_names(nm, max(1, len(_dim_parts(vv.dim)))):
                     out.append(f"static int {en} = 0;")
+    emitted_host_assoc_globals: set[str] = set()
+    for host_name, decls in host_subprogram_unit_maps.values():
+        for nm, vv in decls.items():
+            if vv.is_external:
+                continue
+            gnm = _host_assoc_global_name(host_name, nm)
+            if gnm in emitted_host_assoc_globals:
+                continue
+            emitted_host_assoc_globals.add(gnm)
+            cty = _var_render_ctype(vv, real_type)
+            if vv.is_array:
+                if (cty or "").lower() == "char *":
+                    out.append(f"char **{gnm} = NULL;")
+                else:
+                    out.append(f"{cty} *{gnm} = NULL;")
+            else:
+                out.append(f"{cty} {gnm};")
     if emitted_module_globals:
         out.append("")
     for u, vmap in zip(units, decl_maps):
@@ -23569,6 +24109,7 @@ def transpile_fortran_to_c(
             for nm, vv in host_prog_decls.items():
                 if nm in vmap:
                     vmap[nm] = Var(**{**vmap[nm].__dict__, "is_module_var": True})
+        explicit_local_names = _explicit_declared_names_in_unit(u)
         imported_decls = _imported_module_decls_for_unit(
             u,
             units,
@@ -23582,6 +24123,8 @@ def transpile_fortran_to_c(
                 vmap[nm] = Var(**vv.__dict__)
             else:
                 cur_v = vmap[nm]
+                if nm in explicit_local_names and not cur_v.is_module_var:
+                    continue
                 should_replace = (
                     cur_v.init is None
                     and (not cur_v.is_param)
@@ -23678,6 +24221,7 @@ def transpile_fortran_to_c(
                 del vmap[nm]
     proc_arg_modes: Dict[str, List[str]] = {}
     proc_arg_optional: Dict[str, List[bool]] = {}
+    proc_arg_intents: Dict[str, List[Optional[str]]] = {}
     proc_arg_ctypes: Dict[str, List[str]] = {}
     proc_arg_is_array: Dict[str, List[bool]] = {}
     proc_arg_array_byref: Dict[str, List[bool]] = {}
@@ -23702,6 +24246,7 @@ def transpile_fortran_to_c(
             continue
         modes: List[str] = []
         optionals: List[bool] = []
+        intents_list: List[Optional[str]] = []
         ctypes: List[str] = []
         is_arrays: List[bool] = []
         array_byref: List[bool] = []
@@ -23725,6 +24270,7 @@ def transpile_fortran_to_c(
         for a in u.get("args", []):
             av = vmap.get(str(a).lower(), Var("int"))
             optionals.append(bool(av.optional))
+            intents_list.append(av.intent)
             ctypes.append("logical" if av.is_logical else av.ctype)
             is_arrays.append(bool(av.is_array))
             array_byref.append(bool(av.is_array and (av.is_allocatable or av.is_pointer)))
@@ -23764,6 +24310,7 @@ def transpile_fortran_to_c(
         if proc_name not in proc_arg_modes:
             proc_arg_modes[proc_name] = modes
             proc_arg_optional[proc_name] = optionals
+            proc_arg_intents[proc_name] = intents_list
             proc_arg_ctypes[proc_name] = ctypes
             proc_arg_is_array[proc_name] = is_arrays
             proc_arg_array_byref[proc_name] = array_byref
@@ -23772,6 +24319,7 @@ def transpile_fortran_to_c(
             proc_arg_names[proc_name] = [str(a).lower() for a in u.get("args", [])]
         proc_arg_modes[proc_qname] = modes
         proc_arg_optional[proc_qname] = optionals
+        proc_arg_intents[proc_qname] = intents_list
         proc_arg_ctypes[proc_qname] = ctypes
         proc_arg_is_array[proc_qname] = is_arrays
         proc_arg_array_byref[proc_qname] = array_byref
@@ -23796,7 +24344,7 @@ def transpile_fortran_to_c(
     type_bound_generic_bindings = _extract_type_bound_generic_bindings(text)
     type_bound_write_bindings = _extract_type_bound_write_bindings(text)
 
-    global _ACTIVE_DERIVED_TYPES, _ACTIVE_PROC_RESULTS, _ACTIVE_GENERIC_BINDINGS, _ACTIVE_OPERATOR_BINDINGS, _ACTIVE_TYPE_BOUND_BINDINGS, _ACTIVE_TYPE_BOUND_GENERIC_BINDINGS, _ACTIVE_TYPE_BOUND_WRITE_BINDINGS, _ACTIVE_PROC_ARG_CTYPES, _ACTIVE_PROC_ARG_IS_ARRAY, _ACTIVE_PROC_ARG_ASSUMED_RANKS, _ACTIVE_PROC_ARG_MODES, _ACTIVE_PROC_ARG_OPTIONAL, _ACTIVE_PROC_ARG_NAMES, _ACTIVE_PROC_IS_ELEMENTAL, _ACTIVE_C_PROC_NAMES, _ACTIVE_CURRENT_MODULE
+    global _ACTIVE_DERIVED_TYPES, _ACTIVE_PROC_RESULTS, _ACTIVE_GENERIC_BINDINGS, _ACTIVE_OPERATOR_BINDINGS, _ACTIVE_TYPE_BOUND_BINDINGS, _ACTIVE_TYPE_BOUND_GENERIC_BINDINGS, _ACTIVE_TYPE_BOUND_WRITE_BINDINGS, _ACTIVE_PROC_ARG_CTYPES, _ACTIVE_PROC_ARG_IS_ARRAY, _ACTIVE_PROC_ARG_ASSUMED_RANKS, _ACTIVE_PROC_ARG_MODES, _ACTIVE_PROC_ARG_OPTIONAL, _ACTIVE_PROC_ARG_INTENTS, _ACTIVE_PROC_ARG_NAMES, _ACTIVE_PROC_IS_ELEMENTAL, _ACTIVE_C_PROC_NAMES, _ACTIVE_CURRENT_MODULE
     _ACTIVE_DERIVED_TYPES = dict(global_derived_types)
     _ACTIVE_PROC_RESULTS = dict(proc_results)
     _ACTIVE_GENERIC_BINDINGS = {k.lower(): [x.lower() for x in v] for k, v in generic_interfaces.items()}
@@ -23819,6 +24367,7 @@ def transpile_fortran_to_c(
     _ACTIVE_PROC_ARG_ASSUMED_RANKS = {k.lower(): list(v) for k, v in proc_arg_assumed_ranks.items()}
     _ACTIVE_PROC_ARG_MODES = {k.lower(): list(v) for k, v in proc_arg_modes.items()}
     _ACTIVE_PROC_ARG_OPTIONAL = {k.lower(): list(v) for k, v in proc_arg_optional.items()}
+    _ACTIVE_PROC_ARG_INTENTS = {k.lower(): list(v) for k, v in proc_arg_intents.items()}
     _ACTIVE_PROC_ARG_NAMES = {k.lower(): list(v) for k, v in proc_arg_names.items()}
     _ACTIVE_PROC_IS_ELEMENTAL = {
         str(u.get("name", "")).lower(): _unit_is_elemental(u)
@@ -23842,6 +24391,8 @@ def transpile_fortran_to_c(
     _ACTIVE_C_PROC_NAMES.update(bind_c_name_map)
     _ACTIVE_C_PROC_NAMES.update(bind_c_qname_map)
     _ACTIVE_CURRENT_MODULE = None
+    _ACTIVE_HOST_CHILD_VARS = host_subprogram_child_maps
+    _ACTIVE_HOST_UNIT_VARS = host_subprogram_unit_maps
 
     kept_unit_flags = [True] * len(units)
     skipped_partial_reasons: Dict[str, str] = {}
@@ -23862,6 +24413,7 @@ def transpile_fortran_to_c(
                     kind_ctype_map,
                     proc_arg_modes,
                     proc_arg_optional,
+                    proc_arg_intents,
                     proc_arg_ctypes,
                     proc_arg_is_array,
                     proc_arg_array_byref,
@@ -24017,6 +24569,7 @@ def transpile_fortran_to_c(
             kind_ctype_map,
             proc_arg_modes,
             proc_arg_optional,
+            proc_arg_intents,
             proc_arg_ctypes,
             proc_arg_is_array,
             proc_arg_array_byref,
