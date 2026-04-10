@@ -581,12 +581,195 @@ def _rewrite_size_of_ctor_expr(expr: str) -> str:
     def _rw(name: str, inner: str) -> Optional[str]:
         if name.lower() != "size":
             return None
-        ctor_items = _array_constructor_items(_drop_redundant_outer_parens(inner.strip()))
-        if ctor_items is None:
-            return None
-        return str(len(ctor_items))
+        inner_s = _drop_redundant_outer_parens(inner.strip())
+        ctor_items = _array_constructor_items(inner_s)
+        if ctor_items is not None:
+            return str(len(ctor_items))
+        npr_expr = _rank1_array_expr_extent(inner_s, {}, "double")
+        return npr_expr
 
     return _rewrite_named_calls(expr, _rw)
+
+
+def _rank1_array_expr_extent(
+    expr_raw: str,
+    vars_map: Dict[str, Var],
+    real_type: str,
+    byref_scalars: Optional[set[str]] = None,
+    assumed_extents: Optional[Dict[str, List[str]]] = None,
+    proc_arg_extent_names: Optional[Dict[str, List[List[str]]]] = None,
+) -> Optional[str]:
+    m_bare = re.fullmatch(r"\s*([a-z_]\w*)\s*", expr_raw, re.IGNORECASE)
+    if m_bare:
+        vv_bare = vars_map.get(m_bare.group(1).lower())
+        if vv_bare is not None and vv_bare.is_array and len(_resolved_dim_parts(vv_bare, m_bare.group(1).lower(), assumed_extents)) == 1:
+            return None
+    ctor_spans = _find_array_constructor_spans(expr_raw)
+    toks0 = {t.lower() for t in re.findall(r'\b[a-z_]\w*\b', _strip_comment(expr_raw), flags=re.IGNORECASE)}
+    arrs0 = [t for t in sorted(toks0) if t in vars_map and vars_map[t].is_array]
+    if not ctor_spans and not arrs0:
+        return None
+    if re.match(r'^\s*[a-z_]\w*\s*\(.*\)\s*$', expr_raw, re.IGNORECASE):
+        return None
+    if any(re.search(rf'\b{re.escape(a)}\s*\(', expr_raw, flags=re.IGNORECASE) for a in arrs0):
+        return None
+    ctor_lens: List[str] = []
+    for _, _, items in ctor_spans:
+        has_implied = any(_parse_implied_do_item(it) is not None for it in items)
+        if has_implied:
+            count_terms = [
+                _array_constructor_item_count_expr(
+                    _parse_implied_do_item(it) if _parse_implied_do_item(it) is not None else it,
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                )
+                for it in items
+            ]
+            ctor_lens.append(
+                count_terms[0]
+                if len(count_terms) == 1
+                else _simplify_int_expr_text("(" + " + ".join(count_terms) + ")")
+            )
+        else:
+            ctor_lens.append(str(len(items)))
+    if ctor_lens and any(n != ctor_lens[0] for n in ctor_lens):
+        return None
+    npr_expr: Optional[str] = ctor_lens[0] if ctor_lens else None
+    if arrs0:
+        base = vars_map.get(arrs0[0])
+        if base is None:
+            return None
+        base_parts = _resolved_dim_parts(base, arrs0[0], assumed_extents)
+        compatible = all(
+            (vars_map.get(a) is not None)
+            and vars_map[a].is_array
+            and len(_resolved_dim_parts(vars_map[a], a, assumed_extents)) == 1
+            and len(base_parts) == 1
+            for a in arrs0
+        )
+        if not compatible:
+            return None
+        if base.is_allocatable and len(_dim_parts(base.dim)) == 1:
+            arr_npr = _alloc_len_name(arrs0[0])
+        elif _is_assumed_shape(base.dim):
+            arr_npr = _dim_product_from_parts(
+                _resolved_dim_parts(base, arrs0[0], assumed_extents),
+                vars_map,
+                real_type,
+                byref_scalars,
+                assumed_extents,
+            )
+        else:
+            arr_npr = _dim_product_expr(base.dim or '1', vars_map, real_type, byref_scalars, assumed_extents)
+        if npr_expr is None:
+            npr_expr = arr_npr
+    return npr_expr
+
+
+def _materialize_rank1_array_expr(
+    expr_raw: str,
+    vars_map: Dict[str, Var],
+    real_type: str,
+    elem_ctype: Optional[str] = None,
+    byref_scalars: Optional[set[str]] = None,
+    assumed_extents: Optional[Dict[str, List[str]]] = None,
+    proc_arg_extent_names: Optional[Dict[str, List[List[str]]]] = None,
+) -> Optional[tuple[str, str]]:
+    npr_expr = _rank1_array_expr_extent(
+        expr_raw,
+        vars_map,
+        real_type,
+        byref_scalars,
+        assumed_extents,
+        proc_arg_extent_names,
+    )
+    if npr_expr is None:
+        return None
+    ctor_spans = _find_array_constructor_spans(expr_raw)
+    toks0 = {t.lower() for t in re.findall(r'\b[a-z_]\w*\b', _strip_comment(expr_raw), flags=re.IGNORECASE)}
+    arrs0 = [t for t in sorted(toks0) if t in vars_map and vars_map[t].is_array]
+    expr_i_parts: List[str] = []
+    ctor_decls: List[str] = []
+    ctor_fill_blocks: List[str] = []
+    ctor_frees: List[str] = []
+    pos = 0
+    for idx, (start, stop, items) in enumerate(ctor_spans):
+        expr_i_parts.append(expr_raw[pos:start])
+        cty = _array_constructor_ctype(items, vars_map, real_type)
+        if cty == "string":
+            return None
+        cname = f"__ctor_{idx}"
+        cdecl = "int" if cty == "int" else real_type
+        has_implied = any(_parse_implied_do_item(it) is not None for it in items)
+        if has_implied:
+            count_terms = [
+                _array_constructor_item_count_expr(
+                    _parse_implied_do_item(it) if _parse_implied_do_item(it) is not None else it,
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                )
+                for it in items
+            ]
+            count_expr = (
+                count_terms[0]
+                if len(count_terms) == 1
+                else _simplify_int_expr_text("(" + " + ".join(count_terms) + ")")
+            )
+            ctor_decls.append(f"{cdecl} *{cname} = ({cdecl}*) malloc(sizeof({cdecl}) * ({count_expr}));")
+            ctor_decls.append(f"if (!{cname} && ({count_expr}) > 0) exit(1);")
+            ctor_frees.append(f"free({cname});")
+            tmp_var = Var(cdecl, is_array=True, dim=count_expr)
+            tmp_out: List[str] = []
+            _emit_whole_array_constructor_assignments(
+                tmp_out,
+                0,
+                cname,
+                tmp_var,
+                items,
+                vars_map,
+                real_type,
+                byref_scalars,
+                assumed_extents,
+                proc_arg_extent_names,
+                use_heap_string_slots=False,
+            )
+            ctor_fill_blocks.extend(line.strip() for line in tmp_out)
+        else:
+            cinit = ", ".join(
+                _convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                for it in items
+            )
+            ctor_decls.append(f"{cdecl} {cname}[] = {{{cinit}}};")
+        expr_i_parts.append(f"{cname}[i_pr]")
+        pos = stop
+    expr_i_parts.append(expr_raw[pos:])
+    expr_i = "".join(expr_i_parts)
+    for a in sorted(arrs0, key=len, reverse=True):
+        expr_i = re.sub(rf'\b{re.escape(a)}\b', f'{a}[i_pr]', expr_i, flags=re.IGNORECASE)
+    cit = _convert_expr(expr_i, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+    expr_cty = elem_ctype or _broadcast_expr_ctype(expr_raw, ctor_spans, vars_map, real_type)
+    expr_cty = _c_ctype_for_dummy(expr_cty, real_type)
+    if expr_cty.replace("const ", "").strip() == "char *":
+        return None
+    parts: List[str] = ["({ "]
+    for decl in ctor_decls:
+        parts.append(decl + " ")
+    for stmt in ctor_fill_blocks:
+        parts.append(stmt + " ")
+    parts.append(f"int __n_arr = {npr_expr}; ")
+    parts.append(f"{expr_cty} *__xf2c_arr = ({expr_cty}*) malloc(sizeof({expr_cty}) * (__n_arr)); ")
+    parts.append("if (!__xf2c_arr && (__n_arr) > 0) exit(1); ")
+    parts.append(f"for (int i_pr = 0; i_pr < __n_arr; ++i_pr) __xf2c_arr[i_pr] = {cit}; ")
+    for stmt in ctor_frees:
+        parts.append(stmt + " ")
+    parts.append("__xf2c_arr; })")
+    return npr_expr, "".join(parts)
 
 
 def _rewrite_size_intrinsics_in_expr(
@@ -7546,6 +7729,16 @@ def _array_result_copy_length_expr(
                 sec_sz = _section_size_expr(actual_txt)
                 if sec_sz is not None:
                     return sec_sz
+                expr_sz = _rank1_array_expr_extent(
+                    actual_txt,
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                )
+                if expr_sz is not None:
+                    return expr_sz
             dim = re.sub(rf"\b{re.escape(formal_nm)}\b", f"({actual_txt})", dim, flags=re.IGNORECASE)
     def _rw_size(name: str, inner: str) -> Optional[str]:
         if name.lower() != "size":
@@ -8202,6 +8395,20 @@ def _expand_assumed_shape_actual_arg(
                 )
                 return extent_args, f"(({base_cty}[]){{{cinit}}})"
             return extent_args, _convert_expr(a_strip, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+        if len(exts) == 1:
+            mat_expr = _materialize_rank1_array_expr(
+                a_strip,
+                vars_map,
+                real_type,
+                dummy_ctype,
+                byref_scalars,
+                assumed_extents,
+                proc_arg_extent_names,
+            )
+            if mat_expr is not None:
+                npr_expr, carg_expr = mat_expr
+                extent_args.append(npr_expr)
+                return extent_args, carg_expr
         m_sec = _match_whole_name_call(a_strip)
         if m_sec:
             nm = m_sec[0].lower()
