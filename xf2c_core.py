@@ -14572,6 +14572,22 @@ def _transpile_unit(
                     else:
                         out.append(" " * indent + f"get_command_argument_s({idx_c}, {tgt_raw}, {tlen});")
                     continue
+            if callee.lower() == "get_environment_variable" and len(fargs) >= 2:
+                tgt_raw = fargs[1].strip().lower()
+                tv = vars_map.get(tgt_raw)
+                if tv is not None and (tv.ctype or "").lower() == "char *" and (not tv.is_array) and tv.char_len:
+                    tlen = _simplify_int_expr_text(tv.char_len)
+                    name_c = _convert_expr(fargs[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    if len(fargs) >= 4:
+                        len_c = _convert_expr(fargs[2], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        status_c = _convert_expr(fargs[3], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        out.append(" " * indent + f"get_environment_variable_full_s({name_c}, {tgt_raw}, {tlen}, &{len_c}, &{status_c});")
+                    elif len(fargs) >= 3:
+                        len_c = _convert_expr(fargs[2], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        out.append(" " * indent + f"get_environment_variable_full_s({name_c}, {tgt_raw}, {tlen}, &{len_c}, NULL);")
+                    else:
+                        out.append(" " * indent + f"get_environment_variable_s({name_c}, {tgt_raw}, {tlen});")
+                    continue
             if callee.lower() == "getcwd" and len(fargs) >= 1:
                 tgt_raw = fargs[0].strip().lower()
                 tv = vars_map.get(tgt_raw)
