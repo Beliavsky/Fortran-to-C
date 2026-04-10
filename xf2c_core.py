@@ -18836,6 +18836,24 @@ def _transpile_unit(
                             out.append(" " * indent + f"for (int {var0} = {lo0}; ({st0}) > 0 ? {var0} <= {hi0} : {var0} >= {hi0}; {var0} += {st0}) printf(\" %s\", {body_c});")
                             out.append(" " * indent + 'printf("\\n");')
                             continue
+                    m_repeat_words = re.fullmatch(r"\((\d+)\(1x,a\)\)", fmt_clean)
+                    if m_repeat_words and len(items_fmt) == 1:
+                        node_fmt = _parse_implied_do_item(items_fmt[0])
+                        if node_fmt is not None and len(node_fmt.get("body", [])) == 1:
+                            body0 = node_fmt["body"][0]
+                            var0 = node_fmt["var"]
+                            lo0 = _convert_expr(node_fmt["lo"], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            hi0 = _convert_expr(node_fmt["hi"], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            st0 = _convert_expr(node_fmt.get("step") or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            loop_byref = set(byref_scalars or set())
+                            loop_byref.discard(var0)
+                            body_c = _convert_expr(str(body0), vars_map, real_type, loop_byref, assumed_extents, proc_arg_extent_names)
+                            out.append(" " * indent + f"for (int {var0} = {lo0}; ({st0}) > 0 ? {var0} <= {hi0} : {var0} >= {hi0}; {var0} += {st0}) {{")
+                            out.append(" " * (indent + 3) + 'printf("%s", " ");')
+                            out.append(" " * (indent + 3) + f'printf("%s", {body_c});')
+                            out.append(" " * indent + "}")
+                            out.append(" " * indent + 'printf("\\n");')
+                            continue
                     if fmt_clean == '(a,100(1x,a))' and len(items_fmt) == 2:
                         prefix_c = _convert_expr(items_fmt[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                         node_fmt = _parse_implied_do_item(items_fmt[1])
