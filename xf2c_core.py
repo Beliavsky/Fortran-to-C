@@ -1812,18 +1812,39 @@ def _emit_list_directed_ctor_broadcast_expr(
     ctor_spans = _find_array_constructor_spans(expr_raw)
     if not ctor_spans:
         return False
-    if any(_parse_implied_do_item(it) is not None for _, _, items in ctor_spans for it in items):
-        return False
     if re.match(r'^\s*[a-z_]\w*\s*\(.*\)\s*$', expr_raw, re.IGNORECASE):
         return False
-    ctor_lens = [len(items) for _, _, items in ctor_spans]
+    ctor_lens: List[Optional[str]] = []
+    ctor_has_implied: List[bool] = []
+    for _, _, items in ctor_spans:
+        has_implied = any(_parse_implied_do_item(it) is not None for it in items)
+        ctor_has_implied.append(has_implied)
+        if has_implied:
+            count_terms = [
+                _array_constructor_item_count_expr(
+                    _parse_implied_do_item(it) if _parse_implied_do_item(it) is not None else it,
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                )
+                for it in items
+            ]
+            ctor_lens.append(
+                count_terms[0]
+                if len(count_terms) == 1
+                else _simplify_int_expr_text("(" + " + ".join(count_terms) + ")")
+            )
+        else:
+            ctor_lens.append(str(len(items)))
     if ctor_lens and any(n != ctor_lens[0] for n in ctor_lens):
         return False
     toks0 = {t.lower() for t in re.findall(r'\b[a-z_]\w*\b', _strip_comment(expr_raw), flags=re.IGNORECASE)}
     arrs0 = [t for t in sorted(toks0) if t in vars_map and vars_map[t].is_array]
     if any(re.search(rf'\b{re.escape(a)}\s*\(', expr_raw, flags=re.IGNORECASE) for a in arrs0):
         return False
-    npr_expr: Optional[str] = str(ctor_lens[0]) if ctor_lens else None
+    npr_expr: Optional[str] = ctor_lens[0] if ctor_lens else None
     if arrs0:
         base = vars_map.get(arrs0[0])
         if base is None:
@@ -1849,14 +1870,59 @@ def _emit_list_directed_ctor_broadcast_expr(
         return False
     expr_i_parts: List[str] = []
     ctor_decls: List[str] = []
+    ctor_fill_blocks: List[str] = []
+    ctor_frees: List[str] = []
     pos = 0
     for idx, (start, stop, items) in enumerate(ctor_spans):
         expr_i_parts.append(expr_raw[pos:start])
         cty = _array_constructor_ctype(items, vars_map, real_type)
         cname = f'__ctor_{idx}'
         cdecl = 'char *' if cty == 'string' else ('int' if cty == 'int' else real_type)
-        cinit = ', '.join(_convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names) for it in items)
-        ctor_decls.append(f'{cdecl} {cname}[] = {{{cinit}}};')
+        if ctor_has_implied[idx]:
+            count_expr = ctor_lens[idx] or "0"
+            if cty == 'string':
+                ctor_decls.append(f'char **{cname} = (char**) calloc((size_t)({count_expr}), sizeof(char*));')
+                ctor_decls.append(f'if (!{cname}) exit(1);')
+                ctor_frees.append(f'free_str_array({cname}, {count_expr});')
+                tmp_var = Var("char *", is_array=True, dim=count_expr)
+                tmp_out: List[str] = []
+                _emit_whole_array_constructor_assignments(
+                    tmp_out,
+                    indent + 3,
+                    cname,
+                    tmp_var,
+                    items,
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                    use_heap_string_slots=True,
+                )
+                ctor_fill_blocks.extend(tmp_out)
+            else:
+                ctor_decls.append(f'{cdecl} *{cname} = ({cdecl}*) malloc(sizeof({cdecl}) * ({count_expr}));')
+                ctor_decls.append(f'if (!{cname}) exit(1);')
+                ctor_frees.append(f'free({cname});')
+                tmp_var = Var(cdecl, is_array=True, dim=count_expr)
+                tmp_out = []
+                _emit_whole_array_constructor_assignments(
+                    tmp_out,
+                    indent + 3,
+                    cname,
+                    tmp_var,
+                    items,
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                    use_heap_string_slots=False,
+                )
+                ctor_fill_blocks.extend(tmp_out)
+        else:
+            cinit = ', '.join(_convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names) for it in items)
+            ctor_decls.append(f'{cdecl} {cname}[] = {{{cinit}}};')
         expr_i_parts.append(f'{cname}[i_pr]')
         pos = stop
     expr_i_parts.append(expr_raw[pos:])
@@ -1868,6 +1934,7 @@ def _emit_list_directed_ctor_broadcast_expr(
     out.append(' ' * indent + '{')
     for decl in ctor_decls:
         out.append(' ' * (indent + 3) + decl)
+    out.extend(ctor_fill_blocks)
     if expr_cty == 'int':
         out.append(' ' * (indent + 3) + f'for (int i_pr = 0; i_pr < {npr_expr}; ++i_pr) {{')
         out.append(' ' * (indent + 6) + f'printf("%12d", {cit});')
@@ -1888,6 +1955,8 @@ def _emit_list_directed_ctor_broadcast_expr(
         out.append(' ' * (indent + 6) + '__first = 0;')
         out.append(' ' * (indent + 3) + '}')
         out.append(' ' * (indent + 3) + 'printf("    \\n");')
+    for stmt in ctor_frees:
+        out.append(' ' * (indent + 3) + stmt)
     out.append(' ' * indent + '}')
     return True
 
