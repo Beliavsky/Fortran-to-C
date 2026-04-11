@@ -8699,6 +8699,61 @@ def _expand_assumed_shape_actual_arg(
     a_strip = _drop_redundant_outer_parens(a.strip())
     extent_args: List[str] = []
     if exts:
+        m_reshape = re.match(r"(?is)^\s*reshape\s*\((.*)\)\s*$", a_strip, re.IGNORECASE)
+        if m_reshape:
+            rargs = [x.strip() for x in _split_args_top_level(m_reshape.group(1)) if x.strip()]
+            if len(rargs) >= 2:
+                src_raw = rargs[0].strip()
+                shp_raw = rargs[1].strip()
+                pad_raw = ""
+                order_raw = ""
+                extra_pos: List[str] = []
+                for extra in rargs[2:]:
+                    extra_s = extra.strip()
+                    m_pad_kw = re.match(r"(?i)^pad\s*=\s*(.+)$", extra_s)
+                    if m_pad_kw:
+                        pad_raw = m_pad_kw.group(1).strip()
+                        continue
+                    m_order_kw = re.match(r"(?i)^order\s*=\s*(.+)$", extra_s)
+                    if m_order_kw:
+                        order_raw = m_order_kw.group(1).strip()
+                        continue
+                    extra_pos.append(extra_s)
+                if extra_pos and not pad_raw:
+                    pad_raw = extra_pos.pop(0)
+                if extra_pos and not order_raw:
+                    order_raw = extra_pos.pop(0)
+                shp_items: Optional[List[str]] = None
+                m_shp_ctor = re.match(r"^\[\s*(.*)\s*\]$", shp_raw)
+                if m_shp_ctor:
+                    shp_items = [x.strip() for x in _split_args_top_level(m_shp_ctor.group(1)) if x.strip()]
+                else:
+                    shp_ctor_items = _array_constructor_items(shp_raw)
+                    if shp_ctor_items is not None:
+                        shp_items = [x.strip() for x in shp_ctor_items if x.strip()]
+                if shp_items is not None and len(shp_items) == len(exts) and (not pad_raw) and (not order_raw):
+                    src_sig = _infer_actual_signature(src_raw, vars_map, real_type)
+                    if src_sig[1]:
+                        extent_args.extend(
+                            _convert_expr(s, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            for s in shp_items
+                        )
+                        return extent_args, _convert_expr(src_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    mat_src = _materialize_rank1_array_expr(
+                        src_raw,
+                        vars_map,
+                        real_type,
+                        dummy_ctype,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+                    if mat_src is not None:
+                        extent_args.extend(
+                            _convert_expr(s, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            for s in shp_items
+                        )
+                        return extent_args, mat_src[1]
         call_info = _array_result_call_info(a_strip, vars_map, real_type, preferred_rank=max(1, len(exts)))
         if call_info is not None:
             callee_arr, av_arr, _ = call_info
@@ -9034,6 +9089,8 @@ def _actual_should_preserve_expected_extents(
     if not a_strip:
         return False
     if _infer_actual_signature(a_strip, vars_map, real_type)[1]:
+        return True
+    if re.match(r"(?is)^\s*reshape\s*\(", a_strip):
         return True
     if _rank1_array_expr_extent(
         a_strip,
@@ -15666,6 +15723,20 @@ def _transpile_unit(
                 if not _actual_should_preserve_expected_extents(a, vars_map, real_type):
                     exts = []
                 if exts and len(exts) == 1 and (not _rank1_actual_can_pass_direct(a.strip())):
+                    if re.match(r"(?is)^\s*reshape\s*\(", a.strip()):
+                        extent_args_r, carg_r = _expand_assumed_shape_actual_arg(
+                            a,
+                            exts,
+                            vars_map,
+                            real_type,
+                            ctypes[k] if k < len(ctypes) else None,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        )
+                        cargs.extend(extent_args_r)
+                        cargs.append(carg_r)
+                        continue
                     arr_call_info = _extract_single_array_result_call_expr(a.strip(), vars_map, real_type)
                     if arr_call_info is not None:
                         _rewritten_arr, callee_arr, rv_arr, raw_args_arr = arr_call_info
