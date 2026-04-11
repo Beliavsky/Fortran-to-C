@@ -9035,6 +9035,15 @@ def _actual_should_preserve_expected_extents(
         return False
     if _infer_actual_signature(a_strip, vars_map, real_type)[1]:
         return True
+    if _rank1_array_expr_extent(
+        a_strip,
+        vars_map,
+        real_type,
+        None,
+        assumed_extents=None,
+        proc_arg_extent_names=None,
+    ) is not None:
+        return True
     return _match_whole_name_call(a_strip) is not None
 
 
@@ -15767,6 +15776,26 @@ def _transpile_unit(
                             cargs.append(tmp_p)
                             post_call.append(" " * indent + f"free({tmp_p});")
                             continue
+                    mat_expr = _materialize_rank1_array_expr(
+                        a.strip(),
+                        vars_map,
+                        real_type,
+                        ctypes[k] if k < len(ctypes) else None,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+                    if mat_expr is not None:
+                        npr_expr, carg_expr = mat_expr
+                        tmp_n = f"__n_arg_{k}"
+                        tmp_p = f"__tmp_arg_{k}"
+                        base_cty = _c_ctype_for_dummy(ctypes[k] if k < len(ctypes) else real_type, real_type)
+                        pre_call.append(" " * indent + f"int {tmp_n} = {npr_expr};")
+                        pre_call.append(" " * indent + f"{base_cty} *{tmp_p} = {carg_expr};")
+                        cargs.append(tmp_n)
+                        cargs.append(tmp_p)
+                        post_call.append(" " * indent + f"free({tmp_p});")
+                        continue
                     m_pack_call = re.match(r"(?is)^\s*pack\s*\((.*)\)\s*$", a)
                     if m_pack_call:
                         pack_args = [x.strip() for x in _split_args_top_level(m_pack_call.group(1)) if x.strip()]
