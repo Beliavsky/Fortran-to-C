@@ -8731,29 +8731,112 @@ def _expand_assumed_shape_actual_arg(
                     shp_ctor_items = _array_constructor_items(shp_raw)
                     if shp_ctor_items is not None:
                         shp_items = [x.strip() for x in shp_ctor_items if x.strip()]
-                if shp_items is not None and len(shp_items) == len(exts) and (not pad_raw) and (not order_raw):
+                if shp_items is not None and len(shp_items) == len(exts):
+                    shp_c = [
+                        _convert_expr(s, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        for s in shp_items
+                    ]
                     src_sig = _infer_actual_signature(src_raw, vars_map, real_type)
-                    if src_sig[1]:
-                        extent_args.extend(
-                            _convert_expr(s, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-                            for s in shp_items
+                    src_extent_args: List[str] = []
+                    src_carg = ""
+                    src_total = ""
+                    if src_sig[1] and src_sig[2] > 0:
+                        src_extent_args, src_carg = _expand_assumed_shape_actual_arg(
+                            src_raw,
+                            [f"__src_n{k}" for k in range(src_sig[2])],
+                            vars_map,
+                            real_type,
+                            _c_ctype_for_dummy("char *" if src_sig[0] == "string" else src_sig[0], real_type),
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
                         )
-                        return extent_args, _convert_expr(src_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-                    mat_src = _materialize_rank1_array_expr(
-                        src_raw,
-                        vars_map,
-                        real_type,
-                        dummy_ctype,
-                        byref_scalars,
-                        assumed_extents,
-                        proc_arg_extent_names,
-                    )
-                    if mat_src is not None:
-                        extent_args.extend(
-                            _convert_expr(s, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-                            for s in shp_items
+                        if src_extent_args:
+                            src_total = _extent_product_from_exprs(src_extent_args)
+                    if (not src_total) and src_sig[2] == 1:
+                        mat_src = _materialize_rank1_array_expr(
+                            src_raw,
+                            vars_map,
+                            real_type,
+                            dummy_ctype,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
                         )
-                        return extent_args, mat_src[1]
+                        if mat_src is not None:
+                            src_total, src_carg = mat_src
+                    if src_total and src_carg:
+                        extent_args.extend(shp_c)
+                        ord_items: Optional[List[str]] = None
+                        if order_raw:
+                            m_ord_ctor = re.match(r"^\[\s*(.*)\s*\]$", order_raw)
+                            if m_ord_ctor:
+                                ord_items = [x.strip() for x in _split_args_top_level(m_ord_ctor.group(1)) if x.strip()]
+                            else:
+                                ord_ctor_items = _array_constructor_items(order_raw)
+                                if ord_ctor_items is not None:
+                                    ord_items = [x.strip() for x in ord_ctor_items if x.strip()]
+                        if (not pad_raw) and (not order_raw):
+                            return extent_args, src_carg
+                        pad_sig = _infer_actual_signature(pad_raw, vars_map, real_type)
+                        pad_extent_args: List[str] = []
+                        pad_carg = ""
+                        pad_total = ""
+                        if pad_raw and pad_sig[1] and pad_sig[2] > 0:
+                            pad_extent_args, pad_carg = _expand_assumed_shape_actual_arg(
+                                pad_raw,
+                                [f"__pad_n{k}" for k in range(pad_sig[2])],
+                                vars_map,
+                                real_type,
+                                _c_ctype_for_dummy("char *" if pad_sig[0] == "string" else pad_sig[0], real_type),
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
+                            if pad_extent_args:
+                                pad_total = _extent_product_from_exprs(pad_extent_args)
+                        if pad_raw and (not pad_total) and pad_sig[2] == 1:
+                            mat_pad = _materialize_rank1_array_expr(
+                                pad_raw,
+                                vars_map,
+                                real_type,
+                                dummy_ctype,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
+                            if mat_pad is not None:
+                                pad_total, pad_carg = mat_pad
+                        if (not pad_raw) or (pad_total and pad_carg):
+                            base_cty = _c_ctype_for_dummy(dummy_ctype or src_sig[0] or real_type, real_type)
+                            n_total = _extent_product_from_exprs(shp_c)
+                            shape_init = ", ".join(shp_c)
+                            if (not order_raw) or (ord_items is not None and len(ord_items) == len(exts)):
+                                ord_c = [
+                                    _convert_expr(s, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                    for s in (ord_items or [str(i + 1) for i in range(len(exts))])
+                                ]
+                                ord_init = ", ".join(ord_c)
+                                pad_total_eff = pad_total if pad_raw else "0"
+                                pad_carg_eff = pad_carg if pad_raw else "NULL"
+                                return extent_args, (
+                                    "({ "
+                                    + f"int __n_reshape = {n_total}; "
+                                    + f"int __n_src = {src_total}; "
+                                    + f"int __n_pad = {pad_total_eff}; "
+                                    + f"const {base_cty} *__src = {src_carg}; "
+                                    + f"const {base_cty} *__pad = {pad_carg_eff}; "
+                                    + f"int __dims[] = {{{shape_init}}}; "
+                                    + f"int __ord[] = {{{ord_init}}}; "
+                                    + f"{base_cty} *__tmp_reshape = ({base_cty}*) malloc(sizeof({base_cty}) * (__n_reshape)); "
+                                    + "if (!__tmp_reshape && (__n_reshape) > 0) exit(1); "
+                                    + f"for (int __k_reshape = 0; __k_reshape < __n_reshape; ++__k_reshape) {{ int __rem = __k_reshape; int __subs[{len(exts)}]; "
+                                    + f"for (int __q = 0; __q < {len(exts)}; ++__q) {{ int __ax = __ord[__q] - 1; __subs[__ax] = __rem % __dims[__ax]; __rem /= __dims[__ax]; }} "
+                                    + "int __dst = __subs[0]; int __stride = __dims[0]; "
+                                    + f"for (int __ax2 = 1; __ax2 < {len(exts)}; ++__ax2) {{ __dst += __stride * __subs[__ax2]; __stride *= __dims[__ax2]; }} "
+                                    + "__tmp_reshape[__dst] = (__k_reshape < __n_src) ? __src[__k_reshape] : __pad[(__k_reshape - __n_src) % __n_pad]; } "
+                                    + "__tmp_reshape; })"
+                                )
         call_info = _array_result_call_info(a_strip, vars_map, real_type, preferred_rank=max(1, len(exts)))
         if call_info is not None:
             callee_arr, av_arr, _ = call_info
