@@ -1023,7 +1023,14 @@ def _resolve_generic_proc_name(
         min_required = sum(0 if (i < len(exp_opts) and exp_opts[i]) else 1 for i in range(len(exp_ctys)))
         if len(cand_args) < min_required or len(cand_args) > len(exp_ctys):
             continue
-        actuals = [_infer_actual_signature(a, vars_map, real_type) for a in cand_args]
+        actuals = []
+        for i, a in enumerate(cand_args):
+            act_sig = _infer_actual_signature(a, vars_map, real_type)
+            if (not act_sig[1]) and (i < len(exp_is_array) and exp_is_array[i]):
+                sec_sig = _infer_section_actual_signature(a, vars_map, real_type)
+                if sec_sig is not None:
+                    act_sig = sec_sig
+            actuals.append(act_sig)
         ok = True
         score = 0
         for i, (act_cty, act_is_array, act_rank) in enumerate(actuals):
@@ -9029,6 +9036,41 @@ def _actual_should_preserve_expected_extents(
     if _infer_actual_signature(a_strip, vars_map, real_type)[1]:
         return True
     return _match_whole_name_call(a_strip) is not None
+
+
+def _infer_section_actual_signature(
+    a: str,
+    vars_map: Dict[str, "Var"],
+    real_type: str,
+    assumed_extents: Optional[Dict[str, List[str]]] = None,
+) -> Optional[tuple[str, bool, int]]:
+    a_strip = _drop_redundant_outer_parens((a or "").strip())
+    m_sec = _match_whole_name_call(a_strip)
+    if not m_sec:
+        return None
+    nm = m_sec[0].lower()
+    vv = vars_map.get(nm)
+    if vv is None or not vv.is_array:
+        return None
+    idx_parts = _split_args_top_level(m_sec[1])
+    dps = _resolved_dim_parts(vv, nm, assumed_extents)
+    if not idx_parts or len(idx_parts) > len(dps):
+        return None
+    rank = 0
+    for idx_txt in idx_parts:
+        idx_txt = idx_txt.strip()
+        if _array_constructor_items(idx_txt) is not None:
+            rank += 1
+            continue
+        m_idx_arr = re.fullmatch(r"[a-z_]\w*", idx_txt, re.IGNORECASE)
+        if m_idx_arr:
+            idx_v = vars_map.get(m_idx_arr.group(0).lower())
+            if idx_v is not None and idx_v.is_array and len(_resolved_dim_parts(idx_v, m_idx_arr.group(0).lower(), assumed_extents)) == 1:
+                rank += 1
+                continue
+        if ":" in idx_txt:
+            rank += 1
+    return ((vv.ctype or real_type), True, rank)
 
 
 def _fixed_char_array_actual_expr(
