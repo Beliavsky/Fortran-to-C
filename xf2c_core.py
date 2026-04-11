@@ -9038,6 +9038,35 @@ def _actual_should_preserve_expected_extents(
     return _match_whole_name_call(a_strip) is not None
 
 
+def _convert_condition_expr(
+    expr: str,
+    vars_map: Dict[str, "Var"],
+    real_type: str,
+    byref_scalars: Optional[set[str]],
+    assumed_extents: Optional[Dict[str, List[str]]],
+    proc_arg_extent_names: Optional[Dict[str, List[List[str]]]],
+) -> str:
+    raw = (expr or "").strip()
+    hit = _find_top_level_binary_operator(raw, ["==", "/=", "!="])
+    if hit is not None:
+        pos, op = hit
+        lhs_raw = raw[:pos].strip()
+        rhs_raw = raw[pos + len(op):].strip()
+        m_lhs = re.fullmatch(r"[a-z_]\w*", lhs_raw, re.IGNORECASE)
+        m_rhs = re.fullmatch(r"[a-z_]\w*", rhs_raw, re.IGNORECASE)
+        if m_lhs and m_rhs:
+            lv = vars_map.get(lhs_raw.lower())
+            rv = vars_map.get(rhs_raw.lower())
+            lhs_is_char = lv is not None and (((lv.ctype or "").lower() == "char *") or bool(lv.char_len))
+            rhs_is_char = rv is not None and (((rv.ctype or "").lower() == "char *") or bool(rv.char_len))
+            if lhs_is_char or rhs_is_char:
+                lhs_c = _convert_expr(lhs_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                rhs_c = _convert_expr(rhs_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                cmp_op = "==" if op == "==" else "!="
+                return f"(strcmp(trim_s({lhs_c}), trim_s({rhs_c})) {cmp_op} 0)"
+    return _convert_expr(raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+
+
 def _infer_section_actual_signature(
     a: str,
     vars_map: Dict[str, "Var"],
@@ -9596,12 +9625,12 @@ def _convert_expr(
             m_id = re.match(r"^([a-z_]\w*)\s*$", s, re.IGNORECASE)
             if m_id:
                 vv = vars_map.get(m_id.group(1).lower())
-                if vv is not None and (vv.ctype or "").lower() == "char *":
+                if vv is not None and (((vv.ctype or "").lower() == "char *") or bool(vv.char_len)):
                     return True
             m_ss = re.match(r"^([a-z_]\w*)\s*\(", s, re.IGNORECASE)
             if m_ss:
                 vv = vars_map.get(m_ss.group(1).lower())
-                if vv is not None and (vv.ctype or "").lower() == "char *":
+                if vv is not None and (((vv.ctype or "").lower() == "char *") or bool(vv.char_len)):
                     return True
             return False
 
@@ -9612,6 +9641,8 @@ def _convert_expr(
             _pos, _matched = _hit
             _lhs_raw = out[:_pos].strip()
             _rhs_raw = out[_pos + len(_matched):].strip()
+            if _lhs_raw.upper() == "NULL" or _rhs_raw.upper() == "NULL":
+                break
             if _expr_is_string(_lhs_raw) or _expr_is_string(_rhs_raw):
                 _lhs_c = _convert_expr(_lhs_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                 _rhs_c = _convert_expr(_rhs_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
@@ -9678,6 +9709,20 @@ def _convert_expr(
         return _repl
     out = re.sub(r'(?i)\b([a-z_]\w*)\s*==\s*("[^"]*")', _strcmp_repl("=="), out)
     out = re.sub(r'(?i)\b([a-z_]\w*)\s*!=\s*("[^"]*")', _strcmp_repl("!="), out)
+    def _strcmp_ident_repl(op: str):
+        def _repl(m: re.Match) -> str:
+            lhs = m.group(1)
+            rhs = m.group(2)
+            lv = vars_map.get(lhs.lower())
+            rv = vars_map.get(rhs.lower())
+            lhs_is_char = lv is not None and (((lv.ctype or "").lower() == "char *") or bool(lv.char_len))
+            rhs_is_char = rv is not None and (((rv.ctype or "").lower() == "char *") or bool(rv.char_len))
+            if (lv is not None and rv is not None) and (lhs_is_char or rhs_is_char):
+                return f"strcmp(trim_s({lhs}), trim_s({rhs})) {op} 0"
+            return m.group(0)
+        return _repl
+    out = re.sub(r'(?i)\b([a-z_]\w*)\s*==\s*([a-z_]\w*)\b', _strcmp_ident_repl("=="), out)
+    out = re.sub(r'(?i)\b([a-z_]\w*)\s*!=\s*([a-z_]\w*)\b', _strcmp_ident_repl("!="), out)
     def _strcmp_repl2(op: str):
         def _repl(m: re.Match) -> str:
             cstr = _c_string_literal(_unquote_fortran_string_literal(m.group(2)))
@@ -14274,6 +14319,35 @@ def _transpile_unit(
                 continue
             out.append(" " * indent + f"/* unsupported: {code} */")
             continue
+        m_read_a_elem_raw = re.match(
+            r'(?is)^read\s*\(\s*([^,]+)\s*,\s*["\']\(\s*a\s*\)["\']\s*(?:,\s*iostat\s*=\s*([a-z_]\w*))?\s*\)\s*([a-z_]\w*\s*\([^)]*\))\s*$',
+            code,
+            re.IGNORECASE,
+        )
+        if m_read_a_elem_raw:
+            unit_txt0 = m_read_a_elem_raw.group(1).strip()
+            iostat_txt0 = (m_read_a_elem_raw.group(2) or "").strip()
+            tgt_raw0 = m_read_a_elem_raw.group(3).strip()
+            m_tgt_elem0 = re.match(r"^\s*([a-z_]\w*)\s*\((.*)\)\s*$", tgt_raw0, re.IGNORECASE)
+            if m_tgt_elem0:
+                idx_parts0 = _split_args_top_level(m_tgt_elem0.group(2).strip()) if m_tgt_elem0.group(2).strip() else []
+                if len(idx_parts0) == 1 and ":" not in idx_parts0[0]:
+                    base_nm0 = m_tgt_elem0.group(1).lower()
+                    bv0 = vars_map.get(base_nm0)
+                    tgt_c0 = _convert_expr(tgt_raw0, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    len_c0 = _simplify_int_expr_text(bv0.char_len) if (bv0 is not None and bv0.char_len) else f"((int) sizeof({tgt_c0}) - 1)"
+                    if unit_txt0 == "*":
+                        if iostat_txt0:
+                            out.append(" " * indent + f"{iostat_txt0} = read_a_stdin({tgt_c0}, {len_c0});")
+                        else:
+                            out.append(" " * indent + f"if (read_a_stdin({tgt_c0}, {len_c0}) != 0) {fail_stmt}")
+                    else:
+                        unit_c0 = _convert_expr(unit_txt0, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        if iostat_txt0:
+                            out.append(" " * indent + f"{iostat_txt0} = read_a({unit_c0}, {tgt_c0}, {len_c0});")
+                        else:
+                            out.append(" " * indent + f"if (read_a({unit_c0}, {tgt_c0}, {len_c0}) != 0) {fail_stmt}")
+                    continue
         parsed_read = _split_leading_paren_group(code, "read")
         if parsed_read:
             ctl = parsed_read[0].strip()
@@ -14307,6 +14381,28 @@ def _transpile_unit(
             if tail.startswith(','):
                 tail = tail[1:].strip()
             items = [x.strip() for x in _split_args_top_level(tail) if x.strip()] if tail else []
+            if unit_txt is not None and fmt_txt is not None and _is_fortran_string_literal(fmt_txt) and len(items) == 1:
+                fmt_clean0 = _unquote_fortran_string_literal(fmt_txt).strip().lower()
+                m_tgt_elem0 = re.match(r"^\s*([a-z_]\w*)\s*\((.*)\)\s*$", items[0], re.IGNORECASE)
+                if fmt_clean0 == '(a)' and m_tgt_elem0:
+                    idx_parts0 = _split_args_top_level(m_tgt_elem0.group(2).strip()) if m_tgt_elem0.group(2).strip() else []
+                    if len(idx_parts0) == 1 and ":" not in idx_parts0[0]:
+                        base_nm0 = m_tgt_elem0.group(1).lower()
+                        bv0 = vars_map.get(base_nm0)
+                        tgt_c0 = _convert_expr(items[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        len_c0 = _simplify_int_expr_text(bv0.char_len) if (bv0 is not None and bv0.char_len) else f"((int) sizeof({tgt_c0}) - 1)"
+                        if unit_txt.strip() == "*":
+                            if iostat_txt:
+                                out.append(" " * indent + f"{iostat_txt} = read_a_stdin({tgt_c0}, {len_c0});")
+                            else:
+                                out.append(" " * indent + f"if (read_a_stdin({tgt_c0}, {len_c0}) != 0) {fail_stmt}")
+                        else:
+                            unit_c0 = _convert_expr(unit_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            if iostat_txt:
+                                out.append(" " * indent + f"{iostat_txt} = read_a({unit_c0}, {tgt_c0}, {len_c0});")
+                            else:
+                                out.append(" " * indent + f"if (read_a({unit_c0}, {tgt_c0}, {len_c0}) != 0) {fail_stmt}")
+                        continue
             if unit_txt is not None and fmt_txt is not None and fmt_txt.strip() == '*' and len(items) == 0:
                 unit_c = _convert_expr(unit_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                 if iostat_txt:
@@ -14389,6 +14485,26 @@ def _transpile_unit(
                         else:
                             out.append(" " * indent + f"if (read_a({unit_c}, {tgt}, {len_c}) != 0) {fail_stmt}")
                     continue
+                m_tgt_elem = re.match(r"^\s*([a-z_]\w*)\s*\((.*)\)\s*$", items[0], re.IGNORECASE)
+                if fmt_clean == '(a)' and m_tgt_elem:
+                    base_nm = m_tgt_elem.group(1).lower()
+                    bv = vars_map.get(base_nm)
+                    idx_parts = _split_args_top_level(m_tgt_elem.group(2).strip()) if m_tgt_elem.group(2).strip() else []
+                    if len(idx_parts) == 1 and ":" not in idx_parts[0]:
+                        tgt_c = _convert_expr(items[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        len_c = _simplify_int_expr_text(bv.char_len) if (bv is not None and bv.char_len) else f"((int) sizeof({tgt_c}) - 1)"
+                        if unit_txt.strip() == "*":
+                            if iostat_txt:
+                                out.append(" " * indent + f"{iostat_txt} = read_a_stdin({tgt_c}, {len_c});")
+                            else:
+                                out.append(" " * indent + f"if (read_a_stdin({tgt_c}, {len_c}) != 0) {fail_stmt}")
+                        else:
+                            unit_c = _convert_expr(unit_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            if iostat_txt:
+                                out.append(" " * indent + f"{iostat_txt} = read_a({unit_c}, {tgt_c}, {len_c});")
+                            else:
+                                out.append(" " * indent + f"if (read_a({unit_c}, {tgt_c}, {len_c}) != 0) {fail_stmt}")
+                        continue
             if unit_txt is not None and fmt_txt is not None and _is_fortran_string_literal(fmt_txt) and len(items) == 2:
                 fmt_clean = _unquote_fortran_string_literal(fmt_txt).strip().lower()
                 iv = vars_map.get(items[0].lower())
@@ -14536,6 +14652,21 @@ def _transpile_unit(
                             out.append(" " * (indent + 3) + f"if (!__read_ok) {fail_stmt}")
                         out.append(" " * indent + "}")
                         continue
+                if (
+                    src_cty in {"char *", "string", "trim_string"}
+                    and tv is not None
+                    and (tv.ctype or "").lower() == "char *"
+                    and (not tv.is_array)
+                    and tv.char_len
+                ):
+                    len_c = _simplify_int_expr_text(tv.char_len)
+                    if str(tv.char_len).strip() == "*":
+                        len_c = f"((int) strlen({tgt_c}))"
+                    if iostat_txt:
+                        out.append(" " * indent + f"{iostat_txt} = read_first_word_s({src_c}, {tgt_c}, {len_c});")
+                    else:
+                        out.append(" " * indent + f"if (read_first_word_s({src_c}, {tgt_c}, {len_c}) != 0) {fail_stmt}")
+                    continue
                 helper = None
                 if src_cty in {"char *", "string", "trim_string"}:
                     if tgt_cty == "int":
@@ -14933,7 +15064,7 @@ def _transpile_unit(
 
         m_if_block = re.match(r"^if\s*\((.+)\)\s*then\s*$", code, re.IGNORECASE)
         if m_if_block:
-            cond = _convert_expr(
+            cond = _convert_condition_expr(
                 m_if_block.group(1).strip(),
                 vars_map,
                 real_type,
@@ -14991,7 +15122,7 @@ def _transpile_unit(
 
         m_if_ret = re.match(r"^if\s*\((.+)\)\s*return\s*$", code, re.IGNORECASE)
         if m_if_ret:
-            cond = _convert_expr(m_if_ret.group(1).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            cond = _convert_condition_expr(m_if_ret.group(1).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             if unit["kind"] == "function":
                 if unit.get("result"):
                     out.append(" " * indent + f"if ({cond}) return {unit['result']};")
@@ -15004,7 +15135,7 @@ def _transpile_unit(
             continue
         m_if_exit = re.match(r"^if\s*\((.+)\)\s*exit(?:\s+([a-z_]\w*))?\s*$", code, re.IGNORECASE)
         if m_if_exit:
-            cond = _convert_expr(m_if_exit.group(1).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            cond = _convert_condition_expr(m_if_exit.group(1).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             info = _find_loop_info(m_if_exit.group(2) or "")
             if info is None:
                 out.append(" " * indent + f"/* unsupported: {code} */")
@@ -15013,7 +15144,7 @@ def _transpile_unit(
             continue
         m_if_cycle = re.match(r"^if\s*\((.+)\)\s*cycle(?:\s+([a-z_]\w*))?\s*$", code, re.IGNORECASE)
         if m_if_cycle:
-            cond = _convert_expr(m_if_cycle.group(1).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            cond = _convert_condition_expr(m_if_cycle.group(1).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             info = _find_loop_info(m_if_cycle.group(2) or "")
             if info is None:
                 out.append(" " * indent + f"/* unsupported: {code} */")
@@ -15029,7 +15160,7 @@ def _transpile_unit(
                 if tail_txt and tail_txt.lower() != "then":
                     m_if_inline = (code[open_pos + 1 : close_pos], tail_txt)
             if m_if_inline:
-                cond = _convert_expr(m_if_inline[0].strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                cond = _convert_condition_expr(m_if_inline[0].strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                 tail = m_if_inline[1].strip()
                 m_tail_error_stop = re.match(r"^error\s+stop(?:\s*\(\s*([^)]*)\s*\)|\s+(.+))?\s*$", tail, re.IGNORECASE)
                 m_tail_asn = re.match(r"^(.+?)\s*=\s*(.+)$", tail, re.IGNORECASE)
