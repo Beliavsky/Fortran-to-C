@@ -1073,6 +1073,9 @@ def _rewrite_size_intrinsics_in_expr(
     expr: str,
     vars_map: Dict[str, Var],
     assumed_extents: Optional[Dict[str, List[str]]] = None,
+    real_type: str = "float",
+    byref_scalars: Optional[set[str]] = None,
+    proc_arg_extent_names: Optional[Dict[str, List[List[str]]]] = None,
 ) -> str:
     """Conservatively rewrite simple `size(array[,dim])` calls to known extents."""
     out = expr
@@ -1106,17 +1109,54 @@ def _rewrite_size_intrinsics_in_expr(
                         dimno = int(dim_txt)
                     else:
                         base = ""
-                if base and re.fullmatch(r"[a-z_]\w*", base, re.IGNORECASE):
-                    vv = vars_map.get(base.lower())
-                    if vv is not None and vv.is_array:
-                        dparts = _resolved_dim_parts(vv, base, assumed_extents)
-                        if len(args) == 1:
-                            if len(dparts) == 1:
-                                repl = dparts[0]
-                            elif dparts:
-                                repl = " * ".join(f"({p})" for p in dparts)
-                        elif 1 <= dimno <= len(dparts):
-                            repl = dparts[dimno - 1]
+                if base:
+                    if re.fullmatch(r"[a-z_]\w*", base, re.IGNORECASE):
+                        vv = vars_map.get(base.lower())
+                        if vv is not None and vv.is_array:
+                            dparts = _resolved_dim_parts(vv, base, assumed_extents)
+                            if len(args) == 1:
+                                if len(dparts) == 1:
+                                    repl = dparts[0]
+                                elif dparts:
+                                    repl = " * ".join(f"({p})" for p in dparts)
+                            elif 1 <= dimno <= len(dparts):
+                                repl = dparts[dimno - 1]
+                    elif "%" in base:
+                        parts = [x.strip().lower() for x in base.split("%") if x.strip()]
+                        if len(parts) >= 2:
+                            fld_spec = _derived_field_spec(parts[0], parts[1:], vars_map)
+                            if fld_spec is not None and _is_allocatable_derived_field(fld_spec):
+                                fld_rank = _derived_field_rank(fld_spec)
+                                comp_expr = _convert_expr(
+                                    base,
+                                    vars_map,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                    proc_arg_extent_names,
+                                )
+                                dparts = _derived_alloc_field_extent_exprs(comp_expr, parts[-1], fld_rank)
+                                if len(args) == 1:
+                                    if len(dparts) == 1:
+                                        repl = dparts[0]
+                                    elif dparts:
+                                        repl = " * ".join(f"({p})" for p in dparts)
+                                elif 1 <= dimno <= len(dparts):
+                                    repl = dparts[dimno - 1]
+                    elif re.fullmatch(r"[a-z_]\w*(?:\s*(?:->|\.)\s*[a-z_]\w*)+", base, re.IGNORECASE):
+                        parts = [x.strip().lower() for x in re.split(r"\s*(?:->|\.)\s*", base) if x.strip()]
+                        if len(parts) >= 2:
+                            fld_spec = _derived_field_spec(parts[0], parts[1:], vars_map)
+                            if fld_spec is not None and _is_allocatable_derived_field(fld_spec):
+                                fld_rank = _derived_field_rank(fld_spec)
+                                dparts = _derived_alloc_field_extent_exprs(base, parts[-1], fld_rank)
+                                if len(args) == 1:
+                                    if len(dparts) == 1:
+                                        repl = dparts[0]
+                                    elif dparts:
+                                        repl = " * ".join(f"({p})" for p in dparts)
+                                elif 1 <= dimno <= len(dparts):
+                                    repl = dparts[dimno - 1]
             if repl is None:
                 rebuilt.append(out[start : close_pos + 1])
             else:
@@ -3481,6 +3521,23 @@ def _is_allocatable_derived_field(spec: str) -> bool:
     return ' allocatable[' in spec
 
 
+def _derived_alloc_field_extent_exprs(comp_expr: str, fld_name: str, rank: int) -> List[str]:
+    last_arrow = comp_expr.rfind("->")
+    last_dot = comp_expr.rfind(".")
+    if last_arrow > last_dot:
+        parent_expr = comp_expr[:last_arrow]
+        access_op = "->"
+    elif last_dot >= 0:
+        parent_expr = comp_expr[:last_dot]
+        access_op = "."
+    else:
+        parent_expr = comp_expr
+        access_op = "."
+    if rank <= 1:
+        return [f"{parent_expr}{access_op}n_{fld_name}"]
+    return [f"{parent_expr}{access_op}n_{fld_name}_{k+1}" for k in range(rank)]
+
+
 def _expr_derived_type(expr: str, vars_map: Dict[str, Var]) -> Optional[str]:
     s = expr.strip()
     m_name = re.fullmatch(r"([a-z_]\w*)", s, re.IGNORECASE)
@@ -3676,7 +3733,7 @@ def _emit_allocatable_component_array_ctor(
     else:
         out.append(' ' * indent + f'{comp_expr} = ({base}*) malloc(sizeof({base}) * {n_ctor});')
     out.append(' ' * indent + f'if (!{comp_expr} && {n_ctor} > 0) return 1;')
-    out.append(' ' * indent + f'{comp_parent_expr}.__n_{fld_name} = {n_ctor};')
+    out.append(' ' * indent + f'{_derived_alloc_field_extent_exprs(comp_expr, fld_name, 1)[0]} = {n_ctor};')
     for k, it in enumerate([x.strip() for x in ctor_items if x.strip()]):
         if base == 'char *':
             cv = _convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
@@ -3708,7 +3765,7 @@ def _emit_list_directed_component_array(
     fld_name = parts[-1]
     base = _derived_field_base_ctype(fld_spec).lower()
     if _is_allocatable_derived_field(fld_spec):
-        npr = f'{parent_expr}.__n_{fld_name}' if rank == 1 else ' * '.join([f"{parent_expr}.__n_{fld_name}_{k+1}" for k in range(rank)])
+        npr = ' * '.join(_derived_alloc_field_extent_exprs(cexpr, fld_name, rank))
     else:
         m = re.search(r'\[([^\[\]]+)\]$', fld_spec)
         if not m:
@@ -14837,7 +14894,6 @@ def _transpile_unit(
                         ]
                         n_total = _dim_product_from_parts(shp_c, vars_map, real_type, byref_scalars, assumed_extents)
                         comp_expr = _convert_expr(target_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-                        parent_expr = comp_expr.rsplit('.', 1)[0]
                         fld_name = parts[-1]
                         base = _derived_field_base_ctype(fld_spec)
                         out.append(' ' * indent + f'if ({comp_expr}) free({comp_expr});')
@@ -14846,8 +14902,9 @@ def _transpile_unit(
                         else:
                             out.append(' ' * indent + f'{comp_expr} = ({base}*) malloc(sizeof({base}) * ({n_total}));')
                         out.append(' ' * indent + f'if (!{comp_expr} && ({n_total}) > 0) {fail_stmt}')
+                        extent_names = _derived_alloc_field_extent_exprs(comp_expr, fld_name, rank)
                         for k in range(rank):
-                            en = f"{parent_expr}.__n_{fld_name}" if rank == 1 else f"{parent_expr}.__n_{fld_name}_{k+1}"
+                            en = extent_names[k]
                             out.append(' ' * indent + f'{en} = {shp_c[k]};')
                         if source_raw:
                             src = _convert_expr(source_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
@@ -17441,6 +17498,15 @@ def _transpile_unit(
                     if len(items) == 1 and _emit_implied_do_formatted_output(out, indent, fmt_text, items[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names):
                         continue
                     if _emit_basic_formatted_items_output(out, indent, fmt_text, items, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names):
+                        continue
+            elif len(parts_print) == 1 and parts_print[0] != '*':
+                fmt_raw = parts_print[0].strip()
+                fmt_text = _resolved_format_text(fmt_raw, vars_map)
+                if fmt_text is not None:
+                    toks0 = _parse_basic_format_tokens(fmt_text)
+                    if toks0 and all(tok.get("kind") == "literal" for tok in toks0):
+                        lit = "".join(str(tok.get("text") or "") for tok in toks0).replace("\\", "\\\\").replace('"', '\\"')
+                        out.append(" " * indent + f'printf("{lit}\\n");')
                         continue
 
         if re.match(r"^print\s*\*\s*$", code, re.IGNORECASE):
@@ -26918,22 +26984,6 @@ def _transpile_unit(
         out.append("}")
     def _late_line_cleanup(line: str) -> str:
         if "size(" in line:
-            def _size_repl_late(m: re.Match[str]) -> str:
-                args = [m.group(1)]
-                if m.group(2):
-                    args.append(m.group(2))
-                vals = _shape_like_intrinsic_values(
-                    "size",
-                    args,
-                    vars_map,
-                    real_type,
-                    byref_scalars,
-                    assumed_extents,
-                    proc_arg_extent_names,
-                )
-                if vals is not None and len(vals) == 1:
-                    return vals[0]
-                return m.group(0)
             parts_late: List[str] = []
             i_late = 0
             while i_late < len(line):
@@ -26954,10 +27004,13 @@ def _transpile_unit(
                 while j_late < len(line) and line[j_late] not in {"'", '"'}:
                     j_late += 1
                 parts_late.append(
-                    re.sub(
-                        r"(?i)\bsize\s*\(\s*([a-z_]\w*)\s*(?:,\s*([0-9]+)\s*)?\)",
-                        _size_repl_late,
+                    _rewrite_size_intrinsics_in_expr(
                         line[i_late:j_late],
+                        vars_map,
+                        assumed_extents,
+                        real_type,
+                        byref_scalars,
+                        proc_arg_extent_names,
                     )
                 )
                 i_late = j_late
