@@ -1399,6 +1399,14 @@ def _infer_implicit_decls_for_unit(
         m_asn = re.match(r"^([a-z_]\w*)(?:\s*%\s*[a-z_]\w*)*\b(?:\s*\([^)]*\))?\s*=\s*(.+)$", code, re.IGNORECASE)
         if m_asn:
             ensure_name(m_asn.group(1))
+        m_call = re.match(r"^call\s+([a-z_]\w*)\s*\((.*)\)\s*$", code, re.IGNORECASE)
+        if m_call:
+            for arg in [x.strip() for x in _split_args_top_level(m_call.group(2)) if x.strip()]:
+                m_kwarg = re.match(r"^([a-z_]\w*)\s*=\s*(.+)$", arg, re.IGNORECASE)
+                arg_expr = m_kwarg.group(2).strip() if m_kwarg else arg
+                m_id = re.fullmatch(r"([a-z_]\w*)", arg_expr, re.IGNORECASE)
+                if m_id:
+                    ensure_name(m_id.group(1))
         for m_kw in re.finditer(r"\b(iostat|size|number|nextrec|pos|recl)\s*=\s*([a-z_]\w*)\b", code, re.IGNORECASE):
             ensure_name(m_kw.group(2), force_int=True)
 
@@ -12195,6 +12203,21 @@ def _parse_decls(
                     vars_map[nm] = Var(real_type, is_external=True, optional=is_optional, comment=inline_comment)
                 else:
                     v0.is_external = True
+            continue
+        m_dimension = re.match(r"^dimension(?:\s*::\s*|\s+)(.+)$", code_no_opt, re.IGNORECASE)
+        if m_dimension:
+            for ent in [x.strip() for x in _split_args_top_level(m_dimension.group(1)) if x.strip()]:
+                ma = re.match(r"^([a-z_]\w*)\s*\(\s*(.+)\s*\)$", ent, re.IGNORECASE)
+                if not ma:
+                    continue
+                nm = ma.group(1).lower()
+                dim = _infer_array_dim_from_init(ma.group(2).strip(), None)
+                v0 = vars_map.get(nm)
+                if v0 is None:
+                    vars_map[nm] = Var(real_type, is_array=True, dim=dim, optional=is_optional, comment=inline_comment)
+                else:
+                    v0.is_array = True
+                    v0.dim = dim
             continue
         if m_logical or m_logical_attr:
             m_use = m_logical if m_logical is not None else m_logical_attr
