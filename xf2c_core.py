@@ -13266,6 +13266,8 @@ def _inject_runtime_helpers(lines: List[str]) -> List[str]:
         or ("getcwd_s(" in text)
         or ("pause_s(" in text)
         or ("set_command_args_s(" in text)
+        or ("get_command_length_s(" in text)
+        or ("get_command_s(" in text)
         or ("command_argument_count_s(" in text)
         or ("get_command_argument_s(" in text)
         or ("get_command_argument_full_s(" in text)
@@ -14344,6 +14346,8 @@ def _transpile_unit(
     else:
         scan_lines = source_lines or list(unit.get("body_lines", []))
         saw_command_args = any(
+            re.search(r"(?i)\bget_command\s*\(", _strip_comment(ln).strip())
+            or
             re.search(r"(?i)\bget_command_argument\s*\(", _strip_comment(ln).strip())
             or re.search(r"(?i)\bcommand_argument_count\s*\(", _strip_comment(ln).strip())
             for ln in scan_lines
@@ -15478,6 +15482,23 @@ def _transpile_unit(
                         continue
                     out.append(" " * indent + f"/* unsupported: {code} */")
                     continue
+        m_alloc_char_scalar = re.match(
+            r"^allocate\s*\(\s*character\s*\(\s*(?:len\s*=\s*)?(.+?)\s*\)\s*::\s*([a-z_]\w*)\s*\)\s*$",
+            code,
+            re.IGNORECASE,
+        )
+        if m_alloc_char_scalar:
+            len_raw = m_alloc_char_scalar.group(1).strip()
+            an = m_alloc_char_scalar.group(2).lower()
+            av = vars_map.get(an)
+            if av is not None and (av.ctype or "").lower() == "char *" and (not av.is_array) and (av.is_allocatable or av.is_pointer):
+                len_c = _convert_expr(len_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                out.append(" " * indent + f"if ({an}) free({an});")
+                out.append(" " * indent + f"{an} = (char*) malloc(({len_c}) + 1);")
+                out.append(" " * indent + f"if (!{an} && ({len_c}) > 0) {fail_stmt}")
+                out.append(" " * indent + f"memset({an}, 32, ({len_c}));")
+                out.append(" " * indent + f"{an}[({len_c})] = 0;")
+                continue
         m_alloc = re.match(r"^allocate\s*\(\s*(.+)\s*\)\s*$", code, re.IGNORECASE)
         if m_alloc:
             parsed_alloc = _parse_allocate_target_item(m_alloc.group(1).strip())
@@ -15489,19 +15510,28 @@ def _transpile_unit(
                 continue
             out.append(" " * indent + f"/* unsupported: {code} */")
             continue
-        m_dealloc = re.match(r"^deallocate\s*\(\s*([a-z_]\w*)\s*\)\s*$", code, re.IGNORECASE)
+        m_dealloc = re.match(
+            r"^deallocate\s*\(\s*([a-z_]\w*)\s*(?:,\s*stat\s*=\s*([a-z_]\w*))?\s*\)\s*$",
+            code,
+            re.IGNORECASE,
+        )
         if m_dealloc:
             an = m_dealloc.group(1).lower()
+            stat_nm = (m_dealloc.group(2) or "").lower()
             av = vars_map.get(an)
             if av is not None and av.is_array and (av.is_allocatable or av.is_pointer):
                 out.append(" " * indent + f"if ({an}) free({an});")
                 out.append(" " * indent + f"{an} = NULL;")
                 for en in _alloc_extent_names(an, max(1, len(_dim_parts(av.dim)))):
                     out.append(" " * indent + f"{en} = 0;")
+                if stat_nm:
+                    out.append(" " * indent + f"{stat_nm} = 0;")
                 continue
             if av is not None and (av.ctype or "").lower() == "char *" and (av.is_allocatable or av.is_pointer) and (not av.is_array):
                 out.append(" " * indent + f"if ({an}) free({an});")
                 out.append(" " * indent + f"{an} = NULL;")
+                if stat_nm:
+                    out.append(" " * indent + f"{stat_nm} = 0;")
                 continue
             out.append(" " * indent + f"/* unsupported: {code} */")
             continue
@@ -16254,6 +16284,42 @@ def _transpile_unit(
                         out.append(" " * indent + f"get_command_argument_full_s({idx_c}, {tgt_raw}, {tlen}, &{len_c}, NULL);")
                     else:
                         out.append(" " * indent + f"get_command_argument_s({idx_c}, {tgt_raw}, {tlen});")
+                    continue
+            if callee.lower() == "get_command":
+                target_raw = ""
+                length_raw = ""
+                status_raw = ""
+                for a in fargs:
+                    a_s = a.strip()
+                    m_kw = re.match(r"^([a-z_]\w*)\s*=\s*(.+)\s*$", a_s, re.IGNORECASE)
+                    if m_kw:
+                        kw = m_kw.group(1).lower()
+                        val = m_kw.group(2).strip()
+                        if kw in {"command", "value"}:
+                            target_raw = val
+                        elif kw == "length":
+                            length_raw = val
+                        elif kw == "status":
+                            status_raw = val
+                    elif not target_raw:
+                        target_raw = a_s
+                if length_raw:
+                    len_c = _convert_expr(length_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    out.append(" " * indent + f"{len_c} = get_command_length_s();")
+                if status_raw:
+                    status_c = _convert_expr(status_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    out.append(" " * indent + f"{status_c} = 0;")
+                if target_raw:
+                    tgt_nm = target_raw.strip().lower()
+                    tv = vars_map.get(tgt_nm)
+                    if tv is not None and (tv.ctype or "").lower() == "char *" and (not tv.is_array):
+                        if tv.char_len and str(tv.char_len).strip() not in {"*", ":"}:
+                            tlen = _simplify_int_expr_text(tv.char_len)
+                        else:
+                            tlen = f"((int) strlen({tgt_nm}))"
+                        out.append(" " * indent + f"get_command_s({tgt_nm}, {tlen});")
+                        continue
+                if length_raw or status_raw:
                     continue
             if callee.lower() == "get_environment_variable" and len(fargs) >= 2:
                 tgt_raw = fargs[1].strip().lower()
@@ -27229,38 +27295,24 @@ def transpile_fortran_to_c(
                     vv.is_external = True
                     break
     known_proc_names = {str(u.get("name", "")).lower() for u in units if u.get("kind") in {"function", "subroutine"}}
-    # Declarations like `real :: f` can denote external function type.
-    # If such a name is used as `f(...)`, do not emit it as a local variable.
-    for u, vmap in zip(units, decl_maps):
-        called_names: set[str] = set()
-        for stmt in u.get("body_lines", []):
-            code = _strip_comment(str(stmt)).strip()
-            for m in re.finditer(r"\b([a-z_]\w*)\s*\(", code, flags=re.IGNORECASE):
-                called_names.add(m.group(1).lower())
-        arg_names = {str(a).lower() for a in u.get("args", [])}
-        unit_name = str(u.get("name", "")).lower()
-        for nm in list(vmap.keys()):
-            vv = vmap.get(nm)
-            if vv is None:
-                continue
-            if nm in arg_names:
-                continue
-            # Preserve function result naming patterns in function units.
-            if u.get("kind") == "function" and (nm == unit_name or nm == str(u.get("result", "")).lower()):
-                continue
-            if nm in known_proc_names and nm in called_names and (not vv.is_array) and (not vv.is_param):
-                del vmap[nm]
-    proc_arg_modes: Dict[str, List[str]] = {}
-    proc_arg_optional: Dict[str, List[bool]] = {}
-    proc_arg_intents: Dict[str, List[Optional[str]]] = {}
-    proc_arg_ctypes: Dict[str, List[str]] = {}
-    proc_arg_is_array: Dict[str, List[bool]] = {}
-    proc_arg_array_byref: Dict[str, List[bool]] = {}
-    proc_arg_assumed_ranks: Dict[str, List[int]] = {}
-    proc_arg_extent_names: Dict[str, List[List[str]]] = {}
-    proc_arg_names: Dict[str, List[str]] = {}
-    array_result_funcs: set[str] = set()
-    proc_results: Dict[str, Var] = {}
+    intrinsic_proc_names = {
+        "abs", "acos", "acosd", "acosh", "achar", "adjustl", "adjustr", "aimag", "aint", "all", "allocated", "anint", "any",
+        "asin", "asind", "asinh", "atan", "atan2", "atanh", "bessel_j0", "bessel_j1", "bessel_y0", "bessel_y1",
+        "ceiling", "char", "cmplx", "compiler_options", "compiler_version", "conjg", "cos", "cosd", "cosh", "count", "dble", "digits", "dim",
+        "dot_product", "dprod", "epsilon", "exp", "exponent", "findloc", "floor", "gamma", "huge", "iabs",
+        "iachar", "ichar", "index", "int", "kind", "len", "len_trim", "lbound", "log", "log10", "log_gamma",
+        "matmul", "max", "maxloc", "maxval", "merge", "min", "minloc", "minval", "mod", "modulo", "nint",
+        "norm2", "pack", "precision", "present", "product", "radix", "range", "real", "repeat", "reshape", "scan",
+        "selected_int_kind", "selected_real_kind", "shape", "sign", "sin", "sind", "sinh", "size", "spacing",
+        "spread", "sqrt", "storage_size", "sum", "tan", "tand", "tanh", "tiny", "transfer", "transpose", "trim",
+        "ubound", "unpack", "verify",
+    }
+    nonproc_paren_names = {
+        "if", "do", "while", "select", "case", "where", "forall", "associate",
+        "read", "write", "print", "open", "close", "rewind", "backspace", "endfile", "inquire",
+        "format", "allocate", "deallocate",
+    }
+    unresolved_externals: Dict[str, str] = {}
     global_param_exprs: Dict[str, str] = {}
     for params in module_decl_maps.values():
         for nm, vv in params.items():
@@ -27272,6 +27324,93 @@ def transpile_fortran_to_c(
         kind_ctype_map,
         global_param_exprs,
     )
+    known_type_names_global = {nm.lower() for nm in global_derived_types}
+    # Declarations like `real :: f` can denote external function type.
+    # If such a name is used as `f(...)`, do not emit it as a local variable.
+    for u, vmap in zip(units, decl_maps):
+        local_type_names = {
+            nm.lower()
+            for nm in _parse_local_derived_types(u, real_type, kind_ctype_map, global_param_exprs)
+        }
+        known_type_names = known_type_names_global | local_type_names
+        called_names: set[str] = set()
+        call_stmt_names: set[str] = set()
+        for stmt in u.get("body_lines", []):
+            code = _strip_comment(str(stmt)).strip()
+            if re.match(
+                r"^\s*(?:implicit\b|use\b|integer\b|real\b|logical\b|character\b|complex\b|type\b|class\b|procedure\b|save\b|parameter\b|external\b|intrinsic\b|common\b|equivalence\b|dimension\b|data\b)",
+                code,
+                re.IGNORECASE,
+            ):
+                continue
+            m_call_stmt = re.match(r"^call\s+([a-z_]\w*)\b", code, re.IGNORECASE)
+            if m_call_stmt:
+                nm_call = m_call_stmt.group(1).lower()
+                call_stmt_names.add(nm_call)
+                if (
+                    nm_call not in known_proc_names
+                    and nm_call not in intrinsic_proc_names
+                    and nm_call not in _SHARED_RUNTIME_PROCS
+                ):
+                    unresolved_externals.setdefault(nm_call, "void")
+            for m in re.finditer(r"\b([a-z_]\w*)\s*\(", code, flags=re.IGNORECASE):
+                nm_called = m.group(1).lower()
+                called_names.add(nm_called)
+                if (
+                    nm_called in call_stmt_names
+                    or nm_called in known_proc_names
+                    or nm_called in intrinsic_proc_names
+                    or nm_called in known_type_names
+                    or nm_called in nonproc_paren_names
+                    or nm_called in _SHARED_RUNTIME_PROCS
+                ):
+                    continue
+                vv_called = vmap.get(nm_called)
+                if vv_called is not None and vv_called.is_array:
+                    continue
+                if vv_called is not None and (((vv_called.ctype or "").lower() == "char *") or bool(vv_called.char_len)) and (not vv_called.is_array):
+                    continue
+                implicit_letters = _unit_implicit_letter_map(u, units, real_type)
+                default_v = vv_called if vv_called is not None else _implicit_default_var(nm_called, real_type, implicit_letters)
+                unresolved_externals.setdefault(nm_called, default_v.ctype or real_type)
+        arg_names = {str(a).lower() for a in u.get("args", [])}
+        unit_name = str(u.get("name", "")).lower()
+        for nm in list(vmap.keys()):
+            vv = vmap.get(nm)
+            if vv is None:
+                continue
+            if nm in arg_names:
+                continue
+            # Preserve function result naming patterns in function units.
+            if u.get("kind") == "function" and (nm == unit_name or nm == str(u.get("result", "")).lower()):
+                continue
+            if (
+                nm in unresolved_externals
+                and nm in called_names
+                and nm not in call_stmt_names
+                and (not vv.is_array)
+                and (not vv.is_param)
+            ):
+                del vmap[nm]
+                continue
+            if nm in known_proc_names and nm in called_names and (not vv.is_array) and (not vv.is_param):
+                del vmap[nm]
+    if unresolved_externals:
+        for nm, cty in sorted(unresolved_externals.items()):
+            ret_cty = "void" if (cty or "").lower() == "void" else (cty or real_type)
+            out.append(f"extern {ret_cty} {nm}(...);")
+        out.append("")
+    proc_arg_modes: Dict[str, List[str]] = {}
+    proc_arg_optional: Dict[str, List[bool]] = {}
+    proc_arg_intents: Dict[str, List[Optional[str]]] = {}
+    proc_arg_ctypes: Dict[str, List[str]] = {}
+    proc_arg_is_array: Dict[str, List[bool]] = {}
+    proc_arg_array_byref: Dict[str, List[bool]] = {}
+    proc_arg_assumed_ranks: Dict[str, List[int]] = {}
+    proc_arg_extent_names: Dict[str, List[List[str]]] = {}
+    proc_arg_names: Dict[str, List[str]] = {}
+    array_result_funcs: set[str] = set()
+    proc_results: Dict[str, Var] = {}
     for u, vmap in zip(units, decl_maps):
         if u.get("kind") not in {"function", "subroutine"}:
             continue
