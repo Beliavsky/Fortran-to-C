@@ -2108,6 +2108,18 @@ def _emit_list_directed_scalar_printf(
     prefix_expr: Optional[str] = None,
     newline: bool = False,
 ) -> None:
+    if newline and (prefix_expr is None or prefix_expr == '""'):
+        if _emit_list_directed_derived_expr(
+            out,
+            indent,
+            expr,
+            vars_map,
+            real_type,
+            None,
+            None,
+            None,
+        ):
+            return
     cty = (ctype or '').lower()
     prefix = prefix_expr or '""'
     m_minmax_scalar = re.match(r"^\s*(minval|maxval)\s*\((.*)\)\s*$", expr, re.IGNORECASE)
@@ -3152,6 +3164,8 @@ def _format_item_ctype(expr: str, vars_map: Dict[str, Var], real_type: str) -> s
         )
         rv = _proc_result_var(callee)
         if rv is not None:
+            if (rv.ctype or "").lower() in _ACTIVE_DERIVED_TYPES:
+                return "derived"
             if (rv.ctype or '').lower() == 'char *':
                 return 'string'
             if rv.is_logical:
@@ -3289,6 +3303,30 @@ def _emit_list_directed_derived_expr(
     proc_arg_extent_names: Optional[Dict[str, List[List[str]]]] = None,
 ) -> bool:
     s = expr_raw.strip()
+    skip_generic_dt_expr = False
+    m_name_expr = re.fullmatch(r"([a-z_]\w*)", s, re.IGNORECASE)
+    if m_name_expr:
+        vv_name_expr = vars_map.get(m_name_expr.group(1).lower())
+        if vv_name_expr is not None and vv_name_expr.is_array:
+            skip_generic_dt_expr = True
+    dt_name_expr = _expr_derived_type(s, vars_map)
+    if dt_name_expr and not skip_generic_dt_expr:
+        fields_expr = _ACTIVE_DERIVED_TYPES.get(dt_name_expr)
+        if fields_expr:
+            cexpr_dt = _convert_expr(s, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            fmts_dt: List[str] = []
+            cargs_dt: List[str] = []
+            ctypes_dt: List[str] = []
+            for fld_name, fld_ctype in fields_expr:
+                fld_base = (_derived_field_base_ctype(fld_ctype) or real_type).lower()
+                if _derived_field_rank(fld_ctype) != 0:
+                    return False
+                ctypes_dt.append(fld_base)
+                fmts_dt.append(_list_directed_scalar_fmt(fld_base))
+                cargs_dt.append(f"{cexpr_dt}.{fld_name}")
+            trail_dt = '    ' if _list_directed_has_trailing_real(ctypes_dt) else ''
+            out.append(' ' * indent + f'printf("{"".join(fmts_dt)}{trail_dt}\\n", {", ".join(cargs_dt)});')
+            return True
     m_elem = re.match(r'^([a-z_]\w*)\s*\(\s*(.+?)\s*\)$', s, re.IGNORECASE)
     if m_elem:
         base = m_elem.group(1).lower()
@@ -3450,9 +3488,18 @@ def _expr_derived_type(expr: str, vars_map: Dict[str, Var]) -> Optional[str]:
         vv = vars_map.get(m_name.group(1).lower())
         if vv is not None:
             cty = (vv.ctype or "").lower()
-            if cty in _ACTIVE_TYPE_BOUND_BINDINGS:
+            if cty in _ACTIVE_DERIVED_TYPES:
                 return cty
         return None
+    m_call = re.fullmatch(r"([a-z_]\w*)\s*\((.*)\)", s, re.IGNORECASE)
+    if m_call:
+        call_args = [x.strip() for x in _split_args_top_level(m_call.group(2)) if x.strip()]
+        callee = _resolve_generic_proc_name(m_call.group(1), call_args, vars_map, "float")
+        rv = _proc_result_var(callee)
+        if rv is not None:
+            cty = (rv.ctype or "").lower()
+            if cty in _ACTIVE_DERIVED_TYPES:
+                return cty
     if "%" not in s:
         return None
     parts = [x.strip().lower() for x in s.split("%") if x.strip()]
@@ -3462,7 +3509,7 @@ def _expr_derived_type(expr: str, vars_map: Dict[str, Var]) -> Optional[str]:
     if spec is None:
         return None
     base = _derived_field_base_ctype(spec).lower()
-    return base if base in _ACTIVE_TYPE_BOUND_BINDINGS else None
+    return base if base in _ACTIVE_DERIVED_TYPES else None
 
 
 def _resolve_type_bound_proc_name(
@@ -18081,6 +18128,17 @@ def _transpile_unit(
                         out.append(" " * (indent + 3) + 'printf("\\n");')
                         out.append(" " * indent + "}")
                         continue
+                if _emit_list_directed_derived_expr(
+                    out,
+                    indent,
+                    items[0],
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                ):
+                    continue
                 m_minmax_print = re.match(r"^(minval|maxval)\s*\((.*)\)\s*$", items[0], re.IGNORECASE)
                 if m_minmax_print:
                     kind_mm = m_minmax_print.group(1).lower()
@@ -19785,6 +19843,22 @@ def _transpile_unit(
                     callee0 = _resolve_generic_proc_name(m_scalar_call0.group(1), raw_args0, vars_map, real_type)
                     rv0 = _proc_result_var(callee0)
                     scalar_call_result0 = (rv0 is not None) and (not rv0.is_array)
+                    if (
+                        len(items) == 1
+                        and rv0 is not None
+                        and ((rv0.ctype or "").lower() in _ACTIVE_DERIVED_TYPES)
+                        and _emit_list_directed_derived_expr(
+                            out,
+                            indent,
+                            expr0,
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        )
+                    ):
+                        continue
                     if len(items) == 1 and m_scalar_call0.group(1).lower() in _ELEMENTAL_SCALAR_INTRINSICS:
                         elem_setup0: List[str] = []
                         elem_args0: List[str] = []
@@ -19885,6 +19959,17 @@ def _transpile_unit(
                                 vars_map,
                             )
                             continue
+                    if _emit_list_directed_derived_expr(
+                        out,
+                        indent,
+                        expr0,
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    ):
+                        continue
                 expr0_norm = _drop_redundant_outer_parens(expr0.strip())
                 if arrs0 and (not scalar_call_result0) and (not m_scalar_call0) and _match_whole_name_call(expr0_norm) is None and not any(re.search(rf"\b{re.escape(a)}\s*\(", expr0_norm, flags=re.IGNORECASE) for a in arrs0):
                     base = vars_map.get(arrs0[0])
@@ -20762,6 +20847,18 @@ def _transpile_unit(
                             continue
                 cit = _convert_expr(items[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                 cty = _format_item_ctype(items[0], vars_map, real_type)
+                if cty == "derived":
+                    if _emit_list_directed_derived_expr(
+                        out,
+                        indent,
+                        items[0],
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    ):
+                        continue
                 _emit_list_directed_scalar_printf(
                     out,
                     indent,
