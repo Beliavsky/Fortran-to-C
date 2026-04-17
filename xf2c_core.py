@@ -11687,6 +11687,16 @@ def _parse_character_decl_stmt(code_no_opt: str) -> Optional[tuple[Optional[str]
     return char_len, attrs.strip(), ents.strip()
 
 
+def _normalize_old_char_entity(ent: str, char_len: Optional[str]) -> tuple[str, Optional[str]]:
+    s = ent.strip()
+    m_old = re.fullmatch(r"([a-z_]\w*(?:\s*\(\s*[^()]+\s*\))?)\s*\*\s*([a-z_]\w*|\d+)", s, re.IGNORECASE)
+    if not m_old:
+        return s, char_len
+    base = m_old.group(1).strip()
+    ent_len = m_old.group(2).strip()
+    return base, (char_len if char_len is not None else ent_len)
+
+
 def _parse_decls(
     unit: Dict[str, object],
     real_type: str,
@@ -11851,10 +11861,10 @@ def _parse_decls(
                 ma = re.match(r"^([a-z_]\w*)\s*\(\s*(.+)\s*\)$", nm, re.IGNORECASE)
                 if ma:
                     nma = ma.group(1)
-                    dim = ma.group(2)
+                    dim = _infer_array_dim_from_init(ma.group(2), init)
                     vars_map[nma.lower()] = Var(int_ct, is_array=True, dim=dim, is_allocatable=is_alloc, is_param=is_param, is_save=is_save, init=init, intent=intent, optional=is_optional, comment=inline_comment)
                 elif dim_attr:
-                    vars_map[nm.lower()] = Var(int_ct, is_array=True, dim=dim_attr, is_allocatable=is_alloc, is_param=is_param, is_save=is_save, init=init, intent=intent, optional=is_optional, comment=inline_comment)
+                    vars_map[nm.lower()] = Var(int_ct, is_array=True, dim=_infer_array_dim_from_init(dim_attr, init), is_allocatable=is_alloc, is_param=is_param, is_save=is_save, init=init, intent=intent, optional=is_optional, comment=inline_comment)
                 else:
                     vars_map[nm.lower()] = Var(int_ct, is_param=is_param, is_save=is_save, init=init, intent=intent, optional=is_optional, comment=inline_comment)
             continue
@@ -11870,7 +11880,7 @@ def _parse_decls(
                 ma = re.match(r"^([a-z_]\w*)\s*\(\s*(.+)\s*\)$", nm, re.IGNORECASE)
                 if ma:
                     nma = ma.group(1)
-                    dim = ma.group(2)
+                    dim = _infer_array_dim_from_init(ma.group(2), init)
                     vars_map[nma.lower()] = Var(int_ct, is_array=True, dim=dim, init=init, optional=is_optional, comment=inline_comment)
                 else:
                     vars_map[nm.lower()] = Var(int_ct, init=init, optional=is_optional, comment=inline_comment)
@@ -11886,7 +11896,7 @@ def _parse_decls(
                 ma = re.match(r"^([a-z_]\w*)\s*\(\s*(.+)\s*\)$", nm, re.IGNORECASE)
                 if ma:
                     nma = ma.group(1)
-                    dim = ma.group(2)
+                    dim = _infer_array_dim_from_init(ma.group(2), init)
                     vars_map[nma.lower()] = Var(
                         "int",
                         is_array=True,
@@ -11918,7 +11928,7 @@ def _parse_decls(
                 ma = re.match(r"^([a-z_]\w*)\s*\(\s*(.+)\s*\)$", nm, re.IGNORECASE)
                 if ma:
                     nma = ma.group(1)
-                    dim = ma.group(2)
+                    dim = _infer_array_dim_from_init(ma.group(2), init)
                     vars_map[nma.lower()] = Var(
                         "int",
                         is_array=True,
@@ -11935,7 +11945,7 @@ def _parse_decls(
                     vars_map[nm.lower()] = Var(
                         "int",
                         is_array=True,
-                        dim=dim_attr,
+                        dim=_infer_array_dim_from_init(dim_attr, init),
                         is_allocatable=is_alloc,
                         is_param=is_param,
                         is_save=is_save,
@@ -11966,7 +11976,7 @@ def _parse_decls(
                 ma = re.match(r"^([a-z_]\w*)\s*\(\s*(.+)\s*\)$", nm, re.IGNORECASE)
                 if ma:
                     nma = ma.group(1)
-                    dim = ma.group(2)
+                    dim = _infer_array_dim_from_init(ma.group(2), init)
                     vars_map[nma.lower()] = Var(
                         "int",
                         is_array=True,
@@ -12067,6 +12077,7 @@ def _parse_decls(
             m_dim_attr = re.search(r"dimension\s*\(\s*([^)]+)\s*\)", attrs_l, re.IGNORECASE)
             dim_attr = m_dim_attr.group(1).strip() if m_dim_attr else None
             for ent in [x.strip() for x in _split_args_top_level(ents) if x.strip()]:
+                ent, ent_char_len = _normalize_old_char_entity(ent, char_len)
                 if "=" in ent and "=>" not in ent:
                     lhs, init = [x.strip() for x in ent.split("=", 1)]
                 else:
@@ -12075,11 +12086,11 @@ def _parse_decls(
                 if ma:
                     nm = ma.group(1)
                     dim = _infer_array_dim_from_init(ma.group(2).strip(), init)
-                    vars_map[nm.lower()] = Var("char *", is_array=True, dim=dim, init=init, intent=intent, is_param=is_param, is_allocatable=is_alloc, optional=is_optional, comment=inline_comment, char_len=char_len)
+                    vars_map[nm.lower()] = Var("char *", is_array=True, dim=dim, init=init, intent=intent, is_param=is_param, is_allocatable=is_alloc, optional=is_optional, comment=inline_comment, char_len=ent_char_len)
                 elif dim_attr is not None:
-                    vars_map[lhs.lower()] = Var("char *", is_array=True, dim=_infer_array_dim_from_init(dim_attr, init), init=init, intent=intent, is_param=is_param, is_allocatable=is_alloc, optional=is_optional, comment=inline_comment, char_len=char_len)
+                    vars_map[lhs.lower()] = Var("char *", is_array=True, dim=_infer_array_dim_from_init(dim_attr, init), init=init, intent=intent, is_param=is_param, is_allocatable=is_alloc, optional=is_optional, comment=inline_comment, char_len=ent_char_len)
                 else:
-                    vars_map[lhs.lower()] = Var("char *", init=init, intent=intent, is_param=is_param, is_allocatable=is_alloc, optional=is_optional, comment=inline_comment, char_len=char_len)
+                    vars_map[lhs.lower()] = Var("char *", init=init, intent=intent, is_param=is_param, is_allocatable=is_alloc, optional=is_optional, comment=inline_comment, char_len=ent_char_len)
             continue
         if m_real or m_real_attr:
             # Keep explicit-intent form distinct from the general attribute form,
