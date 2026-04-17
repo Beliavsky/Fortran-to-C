@@ -100,6 +100,35 @@ _SHARED_RUNTIME_PROCS = {
     "fill_runif_1d",
     "fill_runif_2d",
     "ensure_rng_initialized",
+    "bit_size_int_s",
+    "bit_size_ll_s",
+    "btest_int_s",
+    "btest_ll_s",
+    "ibits_int_s",
+    "ibits_ll_s",
+    "ibset_int_s",
+    "ibset_ll_s",
+    "ibclr_int_s",
+    "ibclr_ll_s",
+    "ishft_int_s",
+    "ishft_ll_s",
+    "ishftc_int_s",
+    "ishftc_ll_s",
+    "mvbits_int_s",
+    "mvbits_ll_s",
+    "popcnt_int_s",
+    "popcnt_ll_s",
+    "poppar_int_s",
+    "poppar_ll_s",
+    "leadz_int_s",
+    "leadz_ll_s",
+    "trailz_int_s",
+    "trailz_ll_s",
+}
+
+_ELEMENTAL_SCALAR_INTRINSICS = {
+    "btest", "ibits", "ibset", "ibclr", "ishft", "ishftc",
+    "iand", "ior", "ieor", "not", "popcnt", "poppar", "leadz", "trailz",
 }
 
 
@@ -2280,9 +2309,8 @@ def _emit_list_directed_scalar_printf(
         is_arrs_el = _ACTIVE_PROC_ARG_IS_ARRAY.get(callee_el.lower(), [])
         ctypes_el = _ACTIVE_PROC_ARG_CTYPES.get(callee_el.lower(), [])
         if (
-            _ACTIVE_PROC_IS_ELEMENTAL.get(callee_el.lower(), False)
-            and rv_el is not None
-            and (not rv_el.is_array)
+            (_ACTIVE_PROC_IS_ELEMENTAL.get(callee_el.lower(), False) or raw_name_el.lower() in _ELEMENTAL_SCALAR_INTRINSICS)
+            and ((rv_el is not None and (not rv_el.is_array)) or raw_name_el.lower() in _ELEMENTAL_SCALAR_INTRINSICS)
             and raw_args_el
             and all(not arr for arr in is_arrs_el[:len(raw_args_el)])
         ):
@@ -2336,7 +2364,14 @@ def _emit_list_directed_scalar_printf(
                 elem_args.append(cexpr_el if mode_el == "value" else _addressable_actual_expr(cexpr_el, cty_el, False, False))
             if elemental_ok and loop_len is not None:
                 suffix = '\\n' if newline else ''
-                call_expr_el = f"{_c_proc_name(callee_el)}({', '.join(elem_args)})"
+                call_expr_el = _convert_expr(
+                    f"{raw_name_el}({', '.join(elem_args)})",
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                )
                 for decl in elem_setup:
                     out.append(decl)
                 out.append(" " * indent + f"for (int i_el = 0; i_el < ({loop_len}); ++i_el) {{")
@@ -2958,8 +2993,10 @@ def _format_item_ctype(expr: str, vars_map: Dict[str, Var], real_type: str) -> s
             return (vv_mm.ctype or real_type).lower()
     if re.match(r'^(?:allocated|present)\s*\(', s, re.IGNORECASE):
         return 'logical'
-    if re.match(r'^(?:rank|size|len|len_trim|index|scan|verify|iachar|minloc|maxloc|findloc|selected_real_kind|selected_int_kind|digits|maxexponent|minexponent|precision|radix|range|bit_size|exponent|storage_size)\s*\(', s, re.IGNORECASE):
+    if re.match(r'^(?:rank|size|len|len_trim|index|scan|verify|iachar|minloc|maxloc|findloc|selected_real_kind|selected_int_kind|digits|maxexponent|minexponent|precision|radix|range|bit_size|exponent|storage_size|ibits|ibset|ibclr|popcnt|poppar|leadz|trailz)\s*\(', s, re.IGNORECASE):
         return 'int'
+    if re.match(r'^(?:btest)\s*\(', s, re.IGNORECASE):
+        return 'logical'
     if re.match(r'^(?:shape|lbound|ubound)\s*\(', s, re.IGNORECASE):
         return 'int'
     if re.match(r'^(?:trim|adjustl|adjustr|repeat|achar|char|new_line|compiler_version|compiler_options)\s*\(', s, re.IGNORECASE):
@@ -3064,7 +3101,13 @@ def _format_item_ctype(expr: str, vars_map: Dict[str, Var], real_type: str) -> s
                     return True
                 return False
             return "int" if _looks_int_arg(call_args[0]) and _looks_int_arg(call_args[1]) else real_type.lower()
-        if call_name in {"int", "nint", "floor", "ceiling", "iand", "ior", "ieor", "ishft"}:
+        if call_name in {"min", "max"} and len(call_args) >= 2:
+            if any(_format_item_ctype(arg, vars_map, real_type) in {"long long", "long long int"} for arg in call_args):
+                return "long long"
+            if all(_format_item_ctype(arg, vars_map, real_type) in {"int", "logical"} for arg in call_args):
+                return "int"
+            return real_type.lower()
+        if call_name in {"int", "nint", "floor", "ceiling", "iand", "ior", "ieor", "ishft", "ishftc", "ibits", "ibset", "ibclr", "popcnt", "poppar", "leadz", "trailz", "bit_size", "not"}:
             if call_name == "int" and len(call_args) >= 2:
                 kind_raw = call_args[1]
                 m_kind_kw = re.match(r"^\s*kind\s*=\s*(.+?)\s*$", kind_raw, re.IGNORECASE)
@@ -3084,6 +3127,8 @@ def _format_item_ctype(expr: str, vars_map: Dict[str, Var], real_type: str) -> s
                 return "int"
             arg0_ct = _format_item_ctype(call_args[0], vars_map, real_type) if call_args else "int"
             return "long long" if arg0_ct in {"long long", "long long int"} else "int"
+        if call_name == "btest":
+            return "logical"
         if call_name in {"epsilon", "tiny", "nearest", "spacing", "fraction", "set_exponent", "scale"} and call_args:
             return _format_item_ctype(call_args[0], vars_map, real_type)
         if call_name == "huge" and call_args:
@@ -10278,6 +10323,9 @@ def _convert_expr(
     assumed_extents: Optional[Dict[str, List[str]]] = None,
     proc_arg_extent_names: Optional[Dict[str, List[List[str]]]] = None,
 ) -> str:
+    def _bit_kind_suffix_local(arg_cty: str) -> str:
+        return "ll" if arg_cty in {"long long", "long long int"} else "int"
+
     expr_s = expr.strip()
     if _is_fortran_string_literal(expr_s):
         return _c_string_literal(_unquote_fortran_string_literal(expr_s))
@@ -10446,6 +10494,56 @@ def _convert_expr(
         return _c_string_literal(chr(ival))
 
     out = _rewrite_named_calls(out, _rewrite_const_char_intrinsic)
+
+    def _rewrite_bit_intrinsics(name: str, inner: str) -> Optional[str]:
+        call_name = name.lower()
+        if call_name not in {
+            "bit_size", "btest", "ibits", "ibset", "ibclr",
+            "ishft", "ishftc", "iand", "ior", "ieor", "not",
+            "popcnt", "poppar", "leadz", "trailz",
+        }:
+            return None
+        args = [x.strip() for x in _split_args_top_level(inner) if x.strip()]
+        arg0_cty = _format_item_ctype(args[0], vars_map, real_type) if args else "int"
+        kind_suffix = _bit_kind_suffix_local(arg0_cty)
+        cargs = [
+            _convert_expr(a, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            for a in args
+        ]
+        if call_name == "bit_size" and len(cargs) >= 1:
+            return f"bit_size_{kind_suffix}_s({cargs[0]})"
+        if call_name == "btest" and len(cargs) >= 2:
+            return f"(btest_{kind_suffix}_s({cargs[0]}, {cargs[1]}) != 0)"
+        if call_name == "ibits" and len(cargs) >= 3:
+            return f"ibits_{kind_suffix}_s({cargs[0]}, {cargs[1]}, {cargs[2]})"
+        if call_name == "ibset" and len(cargs) >= 2:
+            return f"ibset_{kind_suffix}_s({cargs[0]}, {cargs[1]})"
+        if call_name == "ibclr" and len(cargs) >= 2:
+            return f"ibclr_{kind_suffix}_s({cargs[0]}, {cargs[1]})"
+        if call_name == "ishft" and len(cargs) >= 2:
+            return f"ishft_{kind_suffix}_s({cargs[0]}, {cargs[1]})"
+        if call_name == "ishftc" and len(cargs) >= 2:
+            size_arg = cargs[2] if len(cargs) >= 3 else f"bit_size_{kind_suffix}_s({cargs[0]})"
+            return f"ishftc_{kind_suffix}_s({cargs[0]}, {cargs[1]}, {size_arg})"
+        if call_name == "iand" and len(cargs) >= 2:
+            return f"(({cargs[0]}) & ({cargs[1]}))"
+        if call_name == "ior" and len(cargs) >= 2:
+            return f"(({cargs[0]}) | ({cargs[1]}))"
+        if call_name == "ieor" and len(cargs) >= 2:
+            return f"(({cargs[0]}) ^ ({cargs[1]}))"
+        if call_name == "not" and len(cargs) >= 1:
+            return f"(~({cargs[0]}))"
+        if call_name == "popcnt" and len(cargs) >= 1:
+            return f"popcnt_{kind_suffix}_s({cargs[0]})"
+        if call_name == "poppar" and len(cargs) >= 1:
+            return f"poppar_{kind_suffix}_s({cargs[0]})"
+        if call_name == "leadz" and len(cargs) >= 1:
+            return f"leadz_{kind_suffix}_s({cargs[0]})"
+        if call_name == "trailz" and len(cargs) >= 1:
+            return f"trailz_{kind_suffix}_s({cargs[0]})"
+        return None
+
+    out = _rewrite_named_calls(out, _rewrite_bit_intrinsics)
     concat_parts = _split_concat_top_level(out)
     if len(concat_parts) > 1:
         cparts: List[str] = []
@@ -16396,6 +16494,20 @@ def _transpile_unit(
             raw_callee = m_call.group(1)
             raw_arg_text = (m_call.group(2) or "").strip()
             fargs = _split_args_top_level(raw_arg_text) if raw_arg_text else []
+            if raw_callee.lower() == "mvbits" and len(fargs) >= 5:
+                from_c = _convert_expr(fargs[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                frompos_c = _convert_expr(fargs[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                len_c = _convert_expr(fargs[2], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                to_raw = fargs[3].strip()
+                to_c = _convert_expr(to_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                topos_c = _convert_expr(fargs[4], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                to_cty = _format_item_ctype(to_raw, vars_map, real_type)
+                kind_suffix = "ll" if to_cty in {"long long", "long long int"} else "int"
+                if re.fullmatch(r"[a-z_]\w*", to_raw, re.IGNORECASE):
+                    out.append(" " * indent + f"mvbits_{kind_suffix}_s({from_c}, {frompos_c}, {len_c}, &{to_c}, {topos_c});")
+                else:
+                    out.append(" " * indent + f"mvbits_{kind_suffix}_s({from_c}, {frompos_c}, {len_c}, &({to_c}), {topos_c});")
+                continue
             callee = _resolve_generic_proc_name(raw_callee, fargs, vars_map, real_type)
             fargs = _normalize_actual_args(callee, fargs, proc_arg_names)
             if callee.lower() == "move_alloc" and len(fargs) >= 2:
@@ -17362,6 +17474,76 @@ def _transpile_unit(
                                 vars_map,
                             )
                             continue
+            if len(items) == 1:
+                m_el_intr = re.match(r"^\s*([a-z_]\w*)\s*\((.*)\)\s*$", items[0], re.IGNORECASE)
+                if m_el_intr and m_el_intr.group(1).lower() in _ELEMENTAL_SCALAR_INTRINSICS:
+                    raw_args_el0 = _split_args_top_level(m_el_intr.group(2).strip()) if m_el_intr.group(2).strip() else []
+                    elem_setup_el0: List[str] = []
+                    elem_args_el0: List[str] = []
+                    loop_len_el0: Optional[str] = None
+                    loop_shape_el0: Optional[tuple[str, ...]] = None
+                    elemental_ok_el0 = True
+                    for k_el0, a_el0 in enumerate(raw_args_el0):
+                        ctor_items_el0 = _array_constructor_items(a_el0)
+                        if ctor_items_el0 is not None:
+                            ctor_cty_el0 = _array_constructor_ctype(ctor_items_el0, vars_map, real_type)
+                            base_cty_el0 = "int" if ctor_cty_el0 == "logical" else ("char *" if ctor_cty_el0 == "string" else ctor_cty_el0)
+                            tmp_nm_el0 = f"__elem_arr_{k_el0}"
+                            init_el0 = ", ".join(_convert_expr(it, vars_map, real_type) for it in ctor_items_el0)
+                            elem_setup_el0.append(" " * indent + f"{base_cty_el0} {tmp_nm_el0}[] = {{{init_el0}}};")
+                            cur_len_el0 = str(len(ctor_items_el0))
+                            cur_shape_el0 = (cur_len_el0.replace(" ", "").lower(),)
+                            if loop_len_el0 is None:
+                                loop_len_el0 = cur_len_el0
+                                loop_shape_el0 = cur_shape_el0
+                            elif loop_shape_el0 != cur_shape_el0:
+                                elemental_ok_el0 = False
+                                break
+                            elem_args_el0.append(f"{tmp_nm_el0}[i_el]")
+                            continue
+                        m_id_el0 = re.match(r"^\s*([a-z_]\w*)\s*$", a_el0, re.IGNORECASE)
+                        if m_id_el0:
+                            nm_el0 = m_id_el0.group(1).lower()
+                            vv_el0 = vars_map.get(nm_el0)
+                            if vv_el0 is not None and vv_el0.is_array and len(_resolved_dim_parts(vv_el0, nm_el0, assumed_extents)) == 1:
+                                cur_len_el0 = _dim_product_from_parts(
+                                    _resolved_dim_parts(vv_el0, nm_el0, assumed_extents),
+                                    vars_map,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                )
+                                cur_shape_el0 = (cur_len_el0.replace(" ", "").lower(),)
+                                if loop_len_el0 is None:
+                                    loop_len_el0 = cur_len_el0
+                                    loop_shape_el0 = cur_shape_el0
+                                elif loop_shape_el0 != cur_shape_el0:
+                                    elemental_ok_el0 = False
+                                    break
+                                elem_args_el0.append(f"{nm_el0}[i_el]")
+                                continue
+                        elem_args_el0.append(_convert_expr(a_el0, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names))
+                    if elemental_ok_el0 and loop_len_el0 is not None:
+                        call_expr_el0 = _convert_expr(
+                            f"{m_el_intr.group(1)}({', '.join(elem_args_el0)})",
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        )
+                        expr_cty_el0 = _format_item_ctype(items[0], vars_map, real_type)
+                        for decl_el0 in elem_setup_el0:
+                            out.append(decl_el0)
+                        _emit_list_directed_1d_value_stream(
+                            out,
+                            indent,
+                            call_expr_el0,
+                            expr_cty_el0,
+                            f"for (int i_el = 0; i_el < ({loop_len_el0}); ++i_el)",
+                            vars_map,
+                        )
+                        continue
             if _emit_list_directed_loc_intrinsic(
                 out,
                 indent,
@@ -19603,6 +19785,66 @@ def _transpile_unit(
                     callee0 = _resolve_generic_proc_name(m_scalar_call0.group(1), raw_args0, vars_map, real_type)
                     rv0 = _proc_result_var(callee0)
                     scalar_call_result0 = (rv0 is not None) and (not rv0.is_array)
+                    if len(items) == 1 and m_scalar_call0.group(1).lower() in _ELEMENTAL_SCALAR_INTRINSICS:
+                        elem_setup0: List[str] = []
+                        elem_args0: List[str] = []
+                        loop_len0: Optional[str] = None
+                        loop_shape0: Optional[tuple[str, ...]] = None
+                        elemental_ok0 = True
+                        for k0, a0 in enumerate(raw_args0):
+                            ctor_items0 = _array_constructor_items(a0)
+                            if ctor_items0 is not None:
+                                ctor_cty0 = _array_constructor_ctype(ctor_items0, vars_map, real_type)
+                                base_cty0 = "int" if ctor_cty0 == "logical" else ("char *" if ctor_cty0 == "string" else ctor_cty0)
+                                tmp_nm0 = f"__elem_arr_{k0}"
+                                init0 = ", ".join(_convert_expr(it, vars_map, real_type) for it in ctor_items0)
+                                elem_setup0.append(" " * indent + f"{base_cty0} {tmp_nm0}[] = {{{init0}}};")
+                                cur_len0 = str(len(ctor_items0))
+                                cur_shape0 = (cur_len0.replace(" ", "").lower(),)
+                                if loop_len0 is None:
+                                    loop_len0 = cur_len0
+                                    loop_shape0 = cur_shape0
+                                elif loop_shape0 != cur_shape0:
+                                    elemental_ok0 = False
+                                    break
+                                elem_args0.append(f"{tmp_nm0}[i_el]")
+                                continue
+                            m_id0 = re.match(r"^\s*([a-z_]\w*)\s*$", a0, re.IGNORECASE)
+                            if m_id0:
+                                nm0 = m_id0.group(1).lower()
+                                vv0 = vars_map.get(nm0)
+                                if vv0 is not None and vv0.is_array and len(_resolved_dim_parts(vv0, nm0, assumed_extents)) == 1:
+                                    cur_len0 = _dim_product_from_parts(
+                                        _resolved_dim_parts(vv0, nm0, assumed_extents),
+                                        vars_map,
+                                        real_type,
+                                        byref_scalars,
+                                        assumed_extents,
+                                    )
+                                    cur_shape0 = (cur_len0.replace(" ", "").lower(),)
+                                    if loop_len0 is None:
+                                        loop_len0 = cur_len0
+                                        loop_shape0 = cur_shape0
+                                    elif loop_shape0 != cur_shape0:
+                                        elemental_ok0 = False
+                                        break
+                                    elem_args0.append(f"{nm0}[i_el]")
+                                    continue
+                            elem_args0.append(_convert_expr(a0, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names))
+                        if elemental_ok0 and loop_len0 is not None:
+                            call_expr0 = _convert_expr(
+                                f"{m_scalar_call0.group(1)}({', '.join(elem_args0)})",
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
+                            expr_cty0 = _format_item_ctype(expr0, vars_map, real_type)
+                            for decl0 in elem_setup0:
+                                out.append(decl0)
+                            _emit_list_directed_1d_value_stream(out, indent, call_expr0, expr_cty0, f"for (int i_el = 0; i_el < ({loop_len0}); ++i_el)", vars_map)
+                            continue
                 if len(items) == 1:
                     m_arr_id0 = re.fullmatch(r"\s*([a-z_]\w*)\s*", expr0, re.IGNORECASE)
                     if m_arr_id0:
@@ -27466,6 +27708,7 @@ def transpile_fortran_to_c(
         "#include <float.h>",
         "#include <limits.h>",
         "#include <string.h>",
+        '#include "fortran_runtime.h"',
         "",
     ]
     if _CURRENT_FILE_HAS_EXPLICIT_RANDOM_SEED:
@@ -27641,6 +27884,7 @@ def transpile_fortran_to_c(
         "ceiling", "char", "cmplx", "compiler_options", "compiler_version", "conjg", "cos", "cosd", "cosh", "count", "dble", "digits", "dim",
         "dot_product", "dprod", "epsilon", "exp", "exponent", "findloc", "floor", "gamma", "huge", "iabs",
         "iachar", "ichar", "index", "int", "kind", "len", "len_trim", "lbound", "log", "log10", "log_gamma",
+        "btest", "ibits", "ibset", "ibclr", "ishft", "ishftc", "iand", "ior", "ieor", "not", "popcnt", "poppar", "leadz", "trailz", "bit_size", "mvbits",
         "matmul", "max", "maxloc", "maxval", "merge", "min", "minloc", "minval", "mod", "modulo", "nint",
         "norm2", "pack", "precision", "present", "product", "radix", "range", "real", "repeat", "reshape", "scan",
         "selected_int_kind", "selected_real_kind", "shape", "sign", "sin", "sind", "sinh", "size", "spacing",
