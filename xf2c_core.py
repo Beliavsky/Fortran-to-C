@@ -10323,6 +10323,23 @@ def _convert_expr(
         return None
 
     out = _rewrite_named_calls(out, _rewrite_generic_call)
+    def _rewrite_proc_call_name(name: str, inner: str) -> Optional[str]:
+        nm = name.lower()
+        vv = vars_map.get(nm)
+        is_known_proc = (
+            (vv is not None and vv.is_external)
+            or (nm in _ACTIVE_PROC_RESULTS)
+            or (nm in _ACTIVE_PROC_ARG_MODES)
+            or (nm in _SHARED_RUNTIME_PROCS)
+        )
+        if not is_known_proc:
+            return None
+        cname = _c_proc_name(nm)
+        if name == cname:
+            return None
+        return f"{cname}({inner})"
+
+    out = _rewrite_named_calls(out, _rewrite_proc_call_name)
     out = _rewrite_overloaded_operator_expr(out, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
     ctor_items = _array_constructor_items(out)
     if ctor_items is not None:
@@ -11655,13 +11672,7 @@ def _parse_character_decl_stmt(code_no_opt: str) -> Optional[tuple[Optional[str]
         elif '::' in rest:
             attrs, ents = rest.split('::', 1)
         else:
-            parts = rest.split(None, 1)
-            if len(parts) == 1:
-                attrs, ents = '', parts[0]
-            elif len(parts) == 2:
-                attrs, ents = '', parts[1]
-            else:
-                return None
+            attrs, ents = '', rest
     char_len = selector.strip() if selector else None
     if char_len is not None:
         char_len = re.sub(r'^len\s*=\s*', '', char_len, flags=re.IGNORECASE)
