@@ -27207,6 +27207,31 @@ def _imported_module_decls_for_unit(
     return imported
 
 
+def _common_module_import_names(unit: Dict[str, object]) -> set[str]:
+    names: set[str] = set()
+    for raw in unit.get("body_lines", []):
+        code = _strip_comment(str(raw)).strip()
+        m_use = re.match(r"^use\s+([a-z_]\w*)\b(?:\s*,\s*only\s*:\s*(.*))?$", code, re.IGNORECASE)
+        if not m_use:
+            continue
+        mod_name = m_use.group(1).lower()
+        if not re.fullmatch(r"common_[a-z_]\w*_mod", mod_name, re.IGNORECASE):
+            continue
+        only_list = (m_use.group(2) or "").strip()
+        if not only_list:
+            continue
+        for item in _split_args_top_level(only_list):
+            it = item.strip()
+            if not it:
+                continue
+            m_rename = re.match(r"^([a-z_]\w*)\s*=>\s*([a-z_]\w*)$", it, re.IGNORECASE)
+            if m_rename:
+                names.add(m_rename.group(1).lower())
+            else:
+                names.add(it.lower())
+    return names
+
+
 def _host_program_decl_maps(
     units: List[Dict[str, object]],
     real_type: str,
@@ -27790,6 +27815,7 @@ def transpile_fortran_to_c(
                 if nm in vmap:
                     vmap[nm] = Var(**{**vmap[nm].__dict__, "is_module_var": True})
         explicit_local_names = _explicit_declared_names_in_unit(u)
+        common_import_names = _common_module_import_names(u)
         imported_decls = _imported_module_decls_for_unit(
             u,
             units,
@@ -27803,7 +27829,13 @@ def transpile_fortran_to_c(
                 vmap[nm] = Var(**vv.__dict__)
             else:
                 cur_v = vmap[nm]
-                if nm in explicit_local_names and not cur_v.is_module_var:
+                if nm in explicit_local_names and nm not in common_import_names and not cur_v.is_module_var:
+                    continue
+                if nm in common_import_names:
+                    merged = dict(cur_v.__dict__)
+                    merged.update(vv.__dict__)
+                    merged["is_module_var"] = True
+                    vmap[nm] = Var(**merged)
                     continue
                 should_replace = (
                     cur_v.init is None
