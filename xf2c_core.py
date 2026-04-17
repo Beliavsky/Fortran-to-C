@@ -492,6 +492,9 @@ def _infer_actual_signature(expr: str, vars_map: Dict[str, Var], real_type: str)
             if vv.is_logical:
                 return ("logical", bool(vv.is_array), rank)
             return ((vv.ctype or real_type).lower(), bool(vv.is_array), rank)
+    comp_sig = _derived_component_array_signature(s, vars_map, real_type)
+    if comp_sig is not None:
+        return comp_sig
     m_vec = _match_whole_name_call(s)
     if m_vec:
         base_nm = m_vec[0].lower()
@@ -710,6 +713,62 @@ def _rank1_array_expr_extent(
     assumed_extents: Optional[Dict[str, List[str]]] = None,
     proc_arg_extent_names: Optional[Dict[str, List[List[str]]]] = None,
 ) -> Optional[str]:
+    comp_sig = _derived_component_array_signature(
+        expr_raw,
+        vars_map,
+        real_type,
+        byref_scalars,
+        assumed_extents,
+        proc_arg_extent_names,
+    )
+    if comp_sig is not None and comp_sig[1] and comp_sig[2] == 1:
+        parts_comp = [x.strip().lower() for x in _drop_redundant_outer_parens(expr_raw.strip()).split("%") if x.strip()]
+        base_sel = parts_comp[0]
+        m_base_comp = _match_whole_name_call(base_sel)
+        if m_base_comp:
+            nm = m_base_comp[0].lower()
+            vv = vars_map.get(nm)
+            if vv is None or (not vv.is_array):
+                return None
+            dps = _resolved_dim_parts(vv, nm, assumed_extents)
+            idx_parts = _split_args_top_level(m_base_comp[1])
+            if len(dps) == 1 and len(idx_parts) == 1:
+                idx_txt = idx_parts[0].strip()
+                ctor_items = _array_constructor_items(idx_txt)
+                if ctor_items is not None:
+                    return str(len(ctor_items))
+                idx_extent = _rank1_array_expr_extent(
+                    idx_txt,
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                )
+                if idx_extent is not None:
+                    return idx_extent
+                m_idx_arr = re.fullmatch(r"\s*([a-z_]\w*)\s*", idx_txt, re.IGNORECASE)
+                if m_idx_arr:
+                    idx_nm = m_idx_arr.group(1).lower()
+                    idx_v = vars_map.get(idx_nm)
+                    if idx_v is not None and idx_v.is_array and len(_resolved_dim_parts(idx_v, idx_nm, assumed_extents)) == 1:
+                        return _dim_extent_expr(_resolved_dim_parts(idx_v, idx_nm, assumed_extents)[0], vars_map, real_type, byref_scalars, assumed_extents)
+                if ":" in idx_txt:
+                    base_lo = _dim_lb_expr(dps[0], vars_map, real_type, byref_scalars, assumed_extents)
+                    base_ext = _dim_extent_expr(dps[0], vars_map, real_type, byref_scalars, assumed_extents)
+                    base_hi = f"(({base_lo}) + ({base_ext}) - 1)"
+                    sp = _split_colon_top_level(idx_txt)
+                    lo = _convert_expr((sp[0] if len(sp) >= 1 else "").strip() or base_lo, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    hi = _convert_expr((sp[1] if len(sp) >= 2 else "").strip() or base_hi, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    st = _convert_expr((sp[2] if len(sp) >= 3 else "").strip() or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    return _section_count_expr(lo, hi, st)
+        else:
+            m_name_comp = re.fullmatch(r"\s*([a-z_]\w*)\s*", base_sel, re.IGNORECASE)
+            if m_name_comp:
+                base_nm = m_name_comp.group(1).lower()
+                vv = vars_map.get(base_nm)
+                if vv is not None and vv.is_array and len(_resolved_dim_parts(vv, base_nm, assumed_extents)) == 1:
+                    return _dim_extent_expr(_resolved_dim_parts(vv, base_nm, assumed_extents)[0], vars_map, real_type, byref_scalars, assumed_extents)
     m_bare = re.fullmatch(r"\s*([a-z_]\w*)\s*", expr_raw, re.IGNORECASE)
     if m_bare:
         vv_bare = vars_map.get(m_bare.group(1).lower())
@@ -2930,6 +2989,13 @@ def _format_item_ctype(expr: str, vars_map: Dict[str, Var], real_type: str) -> s
             return fld_base
     if re.fullmatch(r'__n_[a-z_]\w*(?:_\d+)?', s, re.IGNORECASE):
         return 'int'
+    m_bare = re.fullmatch(r'([a-z_]\w*)', s, re.IGNORECASE)
+    if m_bare:
+        vv = vars_map.get(m_bare.group(1).lower())
+        if vv is not None:
+            cty = (vv.ctype or real_type).lower()
+            if cty in _ACTIVE_DERIVED_TYPES:
+                return 'derived'
     m_sub_arr = re.match(r'^([a-z_]\w*)\s*\((.+)\)\s*\((.+):(.*)\)$', s, re.IGNORECASE)
     if m_sub_arr:
         vv = vars_map.get(m_sub_arr.group(1).lower())
@@ -6910,6 +6976,58 @@ def _section_shape_exprs(
     return out
 
 
+def _derived_component_array_signature(
+    expr: str,
+    vars_map: Dict[str, Var],
+    real_type: str,
+    byref_scalars: Optional[set[str]] = None,
+    assumed_extents: Optional[Dict[str, List[str]]] = None,
+    proc_arg_extent_names: Optional[Dict[str, List[List[str]]]] = None,
+) -> Optional[tuple[str, bool, int]]:
+    s = _drop_redundant_outer_parens(expr.strip())
+    if "%" not in s:
+        return None
+    parts = [x.strip().lower() for x in s.split("%") if x.strip()]
+    if len(parts) < 2:
+        return None
+    base_sel = parts[0]
+    base_nm = ""
+    base_rank = 0
+    m_base = _match_whole_name_call(base_sel)
+    if m_base:
+        base_nm = m_base[0].lower()
+        vv = vars_map.get(base_nm)
+        if vv is None or (not vv.is_array):
+            return None
+        sec_shape = _section_shape_exprs(
+            base_sel,
+            vars_map,
+            real_type,
+            byref_scalars,
+            assumed_extents,
+            proc_arg_extent_names,
+        )
+        if sec_shape is not None:
+            base_rank = len(sec_shape)
+    else:
+        m_name = re.fullmatch(r"[a-z_]\w*", base_sel, re.IGNORECASE)
+        if not m_name:
+            return None
+        base_nm = m_name.group(0).lower()
+        vv = vars_map.get(base_nm)
+        if vv is None:
+            return None
+        if vv.is_array:
+            base_rank = len(_resolved_dim_parts(vv, base_nm, assumed_extents))
+    fld_spec = _derived_field_spec(base_nm, parts[1:], vars_map)
+    if fld_spec is None:
+        return None
+    fld_base = (_derived_field_base_ctype(fld_spec) or real_type).lower()
+    fld_rank = _derived_field_rank(fld_spec)
+    out_rank = base_rank + fld_rank
+    return (fld_base, out_rank > 0, out_rank)
+
+
 # Intrinsics that reduce an array to a scalar — NOT elemental.
 # Used by _rewrite_rank1_view_expr and _rewrite_section_views to avoid expanding
 # array sections inside these calls element-wise.
@@ -6929,6 +7047,78 @@ def _rank1_view_term(
     proc_arg_extent_names: Optional[Dict[str, List[List[str]]]],
 ) -> Optional[tuple[str, str, str]]:
     s = expr.strip()
+    comp_sig = _derived_component_array_signature(
+        s,
+        vars_map,
+        real_type,
+        byref_scalars,
+        assumed_extents,
+        proc_arg_extent_names,
+    )
+    if comp_sig is not None and comp_sig[1] and comp_sig[2] == 1:
+        parts_comp = [x.strip().lower() for x in s.split("%") if x.strip()]
+        base_sel = parts_comp[0]
+        field_suffix = "." + ".".join(parts_comp[1:])
+        m_base_comp = _match_whole_name_call(base_sel)
+        if m_base_comp:
+            nm = m_base_comp[0].lower()
+            vv = vars_map.get(nm)
+            if vv is None or (not vv.is_array):
+                return None
+            dps = _resolved_dim_parts(vv, nm, assumed_extents)
+            idx_parts = _split_args_top_level(m_base_comp[1])
+            if len(dps) == 1 and len(idx_parts) == 1:
+                base_lo = _dim_lb_expr(dps[0], vars_map, real_type, byref_scalars, assumed_extents)
+                idx_txt = idx_parts[0].strip()
+                ctor_items = _array_constructor_items(idx_txt)
+                if ctor_items is not None:
+                    if not ctor_items:
+                        return None
+                    idx_choices = [
+                        _convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        for it in ctor_items
+                    ]
+                    idx_expr = idx_choices[-1]
+                    for idx_ctor in range(len(idx_choices) - 2, -1, -1):
+                        idx_expr = f"(({idx_name}) == {idx_ctor} ? ({idx_choices[idx_ctor]}) : ({idx_expr}))"
+                    return f"{nm}[(({idx_expr}) - ({base_lo}))]{field_suffix}", str(len(ctor_items)), comp_sig[0]
+                idx_view = _rank1_view_term(
+                    idx_txt,
+                    idx_name,
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                )
+                if idx_view is not None:
+                    idx_elem, idx_extent, _idx_ctype = idx_view
+                    return f"{nm}[(({idx_elem}) - ({base_lo}))]{field_suffix}", idx_extent, comp_sig[0]
+                m_idx_arr = re.fullmatch(r"[a-z_]\w*", idx_txt, re.IGNORECASE)
+                if m_idx_arr:
+                    idx_nm = m_idx_arr.group(0).lower()
+                    idx_v = vars_map.get(idx_nm)
+                    if idx_v is not None and idx_v.is_array and len(_resolved_dim_parts(idx_v, idx_nm, assumed_extents)) == 1:
+                        idx_dps = _resolved_dim_parts(idx_v, idx_nm, assumed_extents)
+                        idx_extent = _dim_extent_expr(idx_dps[0], vars_map, real_type, byref_scalars, assumed_extents)
+                        return f"{nm}[({idx_nm}[{idx_name}] - ({base_lo}))]{field_suffix}", idx_extent, comp_sig[0]
+                if ":" in idx_txt:
+                    sp = _split_colon_top_level(idx_txt)
+                    base_ext = _dim_extent_expr(dps[0], vars_map, real_type, byref_scalars, assumed_extents)
+                    base_hi = f"(({base_lo}) + ({base_ext}) - 1)"
+                    lo = _convert_expr((sp[0] if len(sp) >= 1 else "").strip() or base_lo, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    hi = _convert_expr((sp[1] if len(sp) >= 2 else "").strip() or base_hi, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    st = _convert_expr((sp[2] if len(sp) >= 3 else "").strip() or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    return f"{nm}[((({lo}) + ({idx_name}) * ({st})) - ({base_lo}))]{field_suffix}", _section_count_expr(lo, hi, st), comp_sig[0]
+        else:
+            m_name_comp = re.fullmatch(r"[a-z_]\w*", base_sel, re.IGNORECASE)
+            if m_name_comp:
+                nm = m_name_comp.group(0).lower()
+                vv = vars_map.get(nm)
+                if vv is not None and vv.is_array:
+                    dps = _resolved_dim_parts(vv, nm, assumed_extents)
+                    if len(dps) == 1:
+                        return f"{nm}[{idx_name}]{field_suffix}", _dim_extent_expr(dps[0], vars_map, real_type, byref_scalars, assumed_extents), comp_sig[0]
     m_id = re.fullmatch(r"[a-z_]\w*", s, re.IGNORECASE)
     if m_id:
         nm = m_id.group(0).lower()
@@ -14138,6 +14328,13 @@ def _transpile_unit(
         if v.is_param and (not v.is_array) and v.init is not None
     }
     local_derived_types = _parse_local_derived_types(unit, real_type, kind_ctype_map, param_exprs)
+    if vars_map_override is None and local_derived_types:
+        vars_map = _parse_decls(unit, real_type, kind_ctype_map, local_derived_types)
+        param_exprs = {
+            nm.lower(): str(v.init)
+            for nm, v in vars_map.items()
+            if v.is_param and (not v.is_array) and v.init is not None
+        }
     derived_type_ranges = _local_derived_type_index_ranges(unit) if local_derived_types else []
     global _ACTIVE_DERIVED_TYPES
     active_derived_types = dict(_ACTIVE_DERIVED_TYPES)
@@ -19781,6 +19978,36 @@ def _transpile_unit(
                         out.append(" " * (indent + 3) + f'printf("%s%.*s", __first_pr ? "" : " ", len_trim_s({nm_trim}), {nm_trim});')
                         out.append(" " * (indent + 3) + "__first_pr = 0;")
                         continue
+                    m_bare_arr = re.fullmatch(r"\s*([a-z_]\w*)\s*", it, re.IGNORECASE)
+                    if m_bare_arr:
+                        an_bare = m_bare_arr.group(1).lower()
+                        av_bare = vars_map.get(an_bare)
+                        if (
+                            av_bare is not None
+                            and av_bare.is_array
+                            and len(_resolved_dim_parts(av_bare, an_bare, assumed_extents)) == 1
+                            and (av_bare.ctype or "").lower() in _ACTIVE_DERIVED_TYPES
+                        ):
+                            npr_bare = _dim_product_from_parts(
+                                _resolved_dim_parts(av_bare, an_bare, assumed_extents),
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                            )
+                            out.append(" " * (indent + 3) + f"for (int i_pr = 0; i_pr < {npr_bare}; ++i_pr) {{")
+                            _emit_list_directed_scalar_printf(
+                                out,
+                                indent + 6,
+                                f"{an_bare}[i_pr]",
+                                "derived",
+                                vars_map,
+                                real_type,
+                                newline=False,
+                            )
+                            out.append(" " * (indent + 6) + "__first_pr = 0;")
+                            out.append(" " * (indent + 3) + "}")
+                            continue
                     cit = _convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                     fmt = _list_directed_scalar_fmt(_format_item_ctype(it, vars_map, real_type))
                     out.append(" " * (indent + 3) + f'printf("%s{fmt}", __first_pr ? "" : " ", {cit});')
@@ -20003,6 +20230,25 @@ def _transpile_unit(
                     mixed_broadcast_specs.append(info_broadcast)
                     continue
                 mixed_broadcast_specs.append(("", "", ""))
+                m_simple_arr = re.fullmatch(r"\s*([a-z_]\w*)\s*", pit, re.IGNORECASE)
+                if m_simple_arr:
+                    nm_simple_arr = m_simple_arr.group(1).lower()
+                    vv_simple_arr = vars_map.get(nm_simple_arr)
+                    if (
+                        vv_simple_arr is not None
+                        and vv_simple_arr.is_array
+                        and (vv_simple_arr.ctype or "").lower() in _ACTIVE_DERIVED_TYPES
+                        and len(_resolved_dim_parts(vv_simple_arr, nm_simple_arr, assumed_extents)) == 1
+                    ):
+                        limit_expr = _dim_product_from_parts(
+                            _resolved_dim_parts(vv_simple_arr, nm_simple_arr, assumed_extents),
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                        )
+                        mixed_broadcast_specs[-1] = (limit_expr, f"{nm_simple_arr}[__idx_sec]", "derived")
+                        continue
                 m_sec_guard = re.match(r"^\s*([a-z_]\w*)\s*\(\s*[^()]*:\s*[^()]*\)\s*$", pit, re.IGNORECASE)
                 if m_sec_guard:
                     vv_guard = vars_map.get(m_sec_guard.group(1).lower())
@@ -20090,6 +20336,55 @@ def _transpile_unit(
                     if spec[0]:
                         limit_expr, expr_part, cty_part = spec
                         out.append(" " * (indent + 3) + f"for (int __idx_sec = 0; __idx_sec < {limit_expr}; ++__idx_sec) {{")
+                        if cty_part == "derived":
+                            m_base_dt = re.fullmatch(r"\s*([a-z_]\w*)\[__idx_sec\]\s*", expr_part, re.IGNORECASE)
+                            vv_base_dt = vars_map.get(m_base_dt.group(1).lower()) if m_base_dt else None
+                            dt_name_b = (vv_base_dt.ctype or real_type).lower() if vv_base_dt is not None else ""
+                            prev_string_like_b = False
+                            for fld_name, fld_cty in _ACTIVE_DERIVED_TYPES.get(dt_name_b, []):
+                                fld_base = (_derived_field_base_ctype(fld_cty) or real_type).lower()
+                                fld_rank = _derived_field_rank(fld_cty)
+                                if fld_rank == 0:
+                                    sep_expr = '""' if prev_string_like_b and fld_base in {"string", "trim_string"} else '" "'
+                                    _emit_list_directed_scalar_printf(
+                                        out,
+                                        indent + 6,
+                                        f"{expr_part}.{fld_name}",
+                                        fld_base,
+                                        vars_map,
+                                        real_type,
+                                        prefix_expr=f'__first ? "" : {sep_expr}',
+                                    )
+                                    out.append(" " * (indent + 6) + "__first = 0;")
+                                    prev_string_like_b = fld_base in {"string", "trim_string"}
+                                    continue
+                                if fld_rank == 1:
+                                    fld_dims = _derived_field_dim_parts(fld_cty)
+                                    if len(fld_dims) != 1:
+                                        continue
+                                    fld_n = _dim_product_from_parts(
+                                        fld_dims,
+                                        vars_map,
+                                        real_type,
+                                        byref_scalars,
+                                        assumed_extents,
+                                    )
+                                    out.append(" " * (indent + 6) + f"for (int __j_dt = 0; __j_dt < ({fld_n}); ++__j_dt) {{")
+                                    sep_expr = '""' if prev_string_like_b and fld_base in {"string", "trim_string"} else '" "'
+                                    _emit_list_directed_scalar_printf(
+                                        out,
+                                        indent + 9,
+                                        f"{expr_part}.{fld_name}[__j_dt]",
+                                        fld_base,
+                                        vars_map,
+                                        real_type,
+                                        prefix_expr=f'__first ? "" : {sep_expr}',
+                                    )
+                                    out.append(" " * (indent + 9) + "__first = 0;")
+                                    out.append(" " * (indent + 6) + "}")
+                                    prev_string_like_b = fld_base in {"string", "trim_string"}
+                            out.append(" " * (indent + 3) + "}")
+                            continue
                         _emit_list_directed_scalar_printf(
                             out,
                             indent + 6,
