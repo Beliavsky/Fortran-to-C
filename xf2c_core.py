@@ -1289,14 +1289,15 @@ def _fallback_function_result_var(
         scan_lines.append(source_lines[header_ln - 1])
     scan_lines.extend([str(x) for x in unit.get("body_lines", [])])
     func_prefix = r"(?:(?:pure|elemental|impure|recursive|module)\s+)*"
+    func_hdr_prefix = rf"(?:(?:(?:{func_prefix})(?:type\s*\(\s*[a-z_]\w*\s*\)|integer(?:\s*\([^)]*\))?|real(?:\s*\([^)]*\))?|logical|{_CHAR_DECL_RE}|complex(?:\s*\([^)]*\))?|double\s+precision)\s+{func_prefix})|(?:{func_prefix}))"
     for raw in scan_lines:
         code = _strip_comment(str(raw)).strip()
         if not code:
             continue
-        m_type = re.match(rf"^{func_prefix}type\s*\(\s*([a-z_]\w*)\s*\)\s+function\b", code, re.IGNORECASE)
+        m_type = re.match(rf"^(?:{func_prefix}type\s*\(\s*([a-z_]\w*)\s*\)\s+{func_prefix}|{func_prefix}type\s*\(\s*([a-z_]\w*)\s*\)\s+)function\b", code, re.IGNORECASE)
         if m_type:
-            return Var(m_type.group(1).lower())
-        m_int = re.match(rf"^{func_prefix}integer(?:\s*\(\s*(?:kind\s*=\s*)?([a-z_]\w*|\d+)\s*\))?\s+function\b", code, re.IGNORECASE)
+            return Var((m_type.group(1) or m_type.group(2)).lower())
+        m_int = re.match(rf"^(?:{func_prefix}integer(?:\s*\(\s*(?:kind\s*=\s*)?([a-z_]\w*|\d+)\s*\))?\s+{func_prefix}|{func_prefix}integer(?:\s*\(\s*(?:kind\s*=\s*)?([a-z_]\w*|\d+)\s*\))?\s+)function\b", code, re.IGNORECASE)
         if m_int:
             kind_tok = (m_int.group(1) or "").strip().lower()
             cty = "int"
@@ -1308,20 +1309,25 @@ def _fallback_function_result_var(
                 if kind_tok.isdigit():
                     cty = "long long" if int(kind_tok) >= 8 else "int"
             return Var(cty)
-        m_real = re.match(rf"^{func_prefix}real\s*\(\s*(?:kind\s*=\s*)?([a-z_]\w*|\d+)\s*\)\s+function\b", code, re.IGNORECASE)
+        m_real = re.match(rf"^(?:{func_prefix}real\s*\(\s*(?:kind\s*=\s*)?([a-z_]\w*|\d+)\s*\)\s+{func_prefix}|{func_prefix}real\s*\(\s*(?:kind\s*=\s*)?([a-z_]\w*|\d+)\s*\)\s+)function\b", code, re.IGNORECASE)
         if m_real:
             kind_tok = m_real.group(1).lower()
             cty = kind_ctype_map.get(kind_tok, real_type)
             if kind_tok.isdigit():
                 cty = "double" if int(kind_tok) >= 8 else "float"
             return Var(cty)
-        if re.match(rf"^{func_prefix}real(?!\s*\()\s+function\b", code, re.IGNORECASE):
+        if re.match(rf"^(?:{func_prefix}real(?!\s*\()\s+{func_prefix}|{func_prefix}real(?!\s*\()\s+)function\b", code, re.IGNORECASE):
             return Var(real_type)
-        if re.match(rf"^{func_prefix}double\s+precision\s+function\b", code, re.IGNORECASE):
+        if re.match(rf"^(?:{func_prefix}double\s+precision\s+{func_prefix}|{func_prefix}double\s+precision\s+)function\b", code, re.IGNORECASE):
             return Var("double")
-        if re.match(rf"^{func_prefix}logical\s+function\b", code, re.IGNORECASE):
+        if re.match(rf"^(?:{func_prefix}logical\s+{func_prefix}|{func_prefix}logical\s+)function\b", code, re.IGNORECASE):
             return Var("int", is_logical=True)
-        if re.match(rf"^{func_prefix}complex(?:\s*\([^)]*\))?\s+function\b", code, re.IGNORECASE):
+        m_char = re.match(rf"^(?:{func_prefix}{_CHAR_DECL_RE}\s+{func_prefix}|{func_prefix}{_CHAR_DECL_RE}\s+)function\b", code, re.IGNORECASE)
+        if m_char:
+            m_len = re.search(r"character\s*\((?:[^()]|\([^()]*\))*len\s*=\s*([^),]+)|character\s*\(\s*([^),]+)\s*\)", code, re.IGNORECASE)
+            char_len = (m_len.group(1) or m_len.group(2)).strip() if m_len else "*"
+            return Var("char *", char_len=char_len)
+        if re.match(rf"^(?:{func_prefix}complex(?:\s*\([^)]*\))?\s+{func_prefix}|{func_prefix}complex(?:\s*\([^)]*\))?\s+)function\b", code, re.IGNORECASE):
             return Var(_complex_ctype(real_type))
         break
     return None
@@ -14603,6 +14609,8 @@ def _transpile_unit(
         ret_name_c = ret_name if ret_name else implicit_result_name
         ret_lookup = ret_name if ret_name else unit_name_l
         ret_var = _fallback_function_result_var(unit, real_type, kind_ctype_map) or vars_map.get(ret_lookup) or Var(real_type)
+        if use_implicit_result and implicit_result_name not in vars_map:
+            vars_map[implicit_result_name] = Var(**ret_var.__dict__)
         ret_is_array = bool(ret_var.is_array)
         fail_stmt = "return NULL;" if ret_is_array else "return 0;"
         args = []
@@ -14667,6 +14675,8 @@ def _transpile_unit(
             predecl_skip.add(ret_name)
         elif unit_name_l:
             predecl_skip.add(unit_name_l)
+        if use_implicit_result:
+            predecl_skip.add(implicit_result_name)
         for nm, v in _ordered_local_decl_items(vars_map, predecl_skip):
             if not (v.is_param and not v.is_array):
                 continue
@@ -14707,6 +14717,8 @@ def _transpile_unit(
             skip_names.add(ret_name)
         elif unit_name_l:
             skip_names.add(unit_name_l)
+        if use_implicit_result:
+            skip_names.add(implicit_result_name)
         skip_names.update(predeclared_names)
         for nm, v in _ordered_local_decl_items(vars_map, skip_names):
             if v.comment:
