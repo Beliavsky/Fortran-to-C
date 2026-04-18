@@ -1451,16 +1451,34 @@ def _unit_implicit_none_on(unit: Dict[str, object], units: List[Dict[str, object
         if cand_header < header_ln <= cand_end and cand_contains_i and cand_contains_i < header_ln:
             if host_unit is None or cand_header > int(host_unit.get("header_line_no", 0) or 0):
                 host_unit = cand
-    if host_unit is None:
-        return False
-    src = [str(x) for x in host_unit.get("source_lines", [])]
-    h0 = int(host_unit.get("header_line_no", 0) or 0)
-    c0 = int(host_unit.get("contains_line_no", 0) or 0)
-    if not src or h0 <= 0 or c0 <= 0 or c0 <= h0:
-        return False
-    for line in src[h0:c0 - 1]:
-        if _strip_comment(line).strip().lower() == "implicit none":
-            return True
+    if host_unit is not None:
+        src = [str(x) for x in host_unit.get("source_lines", [])]
+        h0 = int(host_unit.get("header_line_no", 0) or 0)
+        c0 = int(host_unit.get("contains_line_no", 0) or 0)
+        if src and h0 > 0 and c0 > 0 and c0 > h0:
+            for line in src[h0:c0 - 1]:
+                if _strip_comment(line).strip().lower() == "implicit none":
+                    return True
+    # Top-level procedures inside a module `contains` block are not represented
+    # as separate host units by the lightweight splitter, so inherit
+    # `implicit none` directly from the surrounding module source when present.
+    full_src = [str(x) for x in unit.get("source_lines", [])]
+    if full_src and 0 < header_ln <= len(full_src):
+        prefix = full_src[:header_ln - 1]
+        contains_idx = None
+        module_idx = None
+        for idx in range(len(prefix) - 1, -1, -1):
+            line = _strip_comment(prefix[idx]).strip().lower()
+            if contains_idx is None and line == "contains":
+                contains_idx = idx
+                continue
+            if contains_idx is not None and re.match(r"^module\s+[a-z_]\w*\s*$", line, re.IGNORECASE):
+                module_idx = idx
+                break
+        if module_idx is not None and contains_idx is not None and module_idx < contains_idx:
+            for line in prefix[module_idx + 1:contains_idx]:
+                if _strip_comment(line).strip().lower() == "implicit none":
+                    return True
     return False
 
 
@@ -2527,7 +2545,7 @@ def _emit_list_directed_1d_value_stream(
     elif cty == 'string':
         out.append(' ' * (indent + 3) + 'int __first = 1;')
         out.append(' ' * (indent + 3) + loop_header + ' {')
-        out.append(' ' * (indent + 6) + f'printf("%s%s", __first ? "" : "", {value_expr});')
+        out.append(' ' * (indent + 6) + f'printf("%s%s", __first ? "" : " ", {value_expr});')
         out.append(' ' * (indent + 6) + '__first = 0;')
         out.append(' ' * (indent + 3) + '}')
         out.append(' ' * (indent + 3) + 'printf("\\n");')
@@ -9091,6 +9109,56 @@ def _extract_scalar_sum(expr: str) -> Optional[tuple[str, str, str]]:
     return pre, found[0], post
 
 
+def _minmax_abs_special_scalar_expr(
+    kind: str,
+    arg_expr: str,
+    vars_map: Dict[str, Var],
+    real_type: str,
+    byref_scalars: Optional[set[str]],
+    assumed_extents: Optional[Dict[str, List[str]]],
+    proc_arg_extent_names: Optional[Dict[str, List[List[str]]]],
+) -> Optional[tuple[str, str]]:
+    m_abs = re.match(r"(?is)^abs\s*\((.*)\)\s*$", arg_expr.strip(), re.IGNORECASE)
+    if not m_abs:
+        return None
+    inner = m_abs.group(1).strip()
+    m_skew = re.match(r"(?is)^([a-z_]\w*)\s*-\s*transpose\s*\(\s*([a-z_]\w*)\s*\)\s*$", inner, re.IGNORECASE)
+    if not m_skew:
+        return None
+    lhs_nm = m_skew.group(1).lower()
+    rhs_nm = m_skew.group(2).lower()
+    if lhs_nm != rhs_nm:
+        return None
+    vv = vars_map.get(lhs_nm)
+    if vv is None or (not vv.is_array):
+        return None
+    dparts = _resolved_dim_parts(vv, lhs_nm, assumed_extents)
+    if len(dparts) != 2:
+        return None
+    d1 = _convert_expr(dparts[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+    d2 = _convert_expr(dparts[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+    red_ctype = (vv.ctype or real_type).lower()
+    if red_ctype == "double":
+        init = "DBL_MAX" if kind == "minval" else "(-DBL_MAX)"
+        abs_fn = "fabs"
+    elif red_ctype == "float":
+        init = "FLT_MAX" if kind == "minval" else "(-FLT_MAX)"
+        abs_fn = "fabsf"
+    else:
+        init = "INT_MAX" if kind == "minval" else "INT_MIN"
+        abs_fn = "abs"
+    cmp = "<" if kind == "minval" else ">"
+    elem = f"{abs_fn}({lhs_nm}[(i_red - 1) + ({d1}) * (j_red - 1)] - {lhs_nm}[(j_red - 1) + ({d1}) * (i_red - 1)])"
+    expr = (
+        f"({{ {red_ctype} __red = {init}; "
+        f"for (int j_red = 1; j_red <= ({d2}); ++j_red) "
+        f"for (int i_red = 1; i_red <= ({d1}); ++i_red) "
+        f"if ({elem} {cmp} __red) __red = {elem}; "
+        f"__red; }})"
+    )
+    return expr, red_ctype
+
+
 def _extract_single_scalar_sum_call_expr(expr: str) -> Optional[tuple[str, str]]:
     placeholder = "__XF2C_SUMCALL__"
     found: List[str] = []
@@ -11585,6 +11653,17 @@ def _convert_expr(
                 return f"({{ {red_ctype} __red = {init}; for (int i_red = 0; i_red < ({red_extent}); ++i_red) __red += {elem_c}; __red; }})"
         if nm in {"minval", "maxval"} and len(args) >= 1:
             arg0s = args[0].strip()
+            special_red = _minmax_abs_special_scalar_expr(
+                nm,
+                arg0s,
+                vars_map,
+                real_type,
+                byref_scalars,
+                assumed_extents,
+                proc_arg_extent_names,
+            )
+            if special_red is not None:
+                return special_red[0]
             m_arr = re.fullmatch(r"[a-z_]\w*", arg0s, re.IGNORECASE)
             if m_arr:
                 arr = m_arr.group(0).lower()
@@ -11606,6 +11685,55 @@ def _convert_expr(
             )
             if sec_red is not None:
                 return sec_red
+            m_abs_red = re.match(r"(?is)^abs\s*\((.*)\)\s*$", arg0s, re.IGNORECASE)
+            if m_abs_red:
+                inner_red = m_abs_red.group(1).strip()
+                m_inner_arr = re.fullmatch(r"[a-z_]\w*", inner_red, re.IGNORECASE)
+                if m_inner_arr:
+                    arr_red = m_inner_arr.group(0).lower()
+                    v_red = vars_map.get(arr_red)
+                    if v_red is not None and v_red.is_array:
+                        red_ctype = (v_red.ctype or real_type).lower()
+                        red_extent = _dim_product_from_parts(
+                            _resolved_dim_parts(v_red, arr_red, assumed_extents),
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                        )
+                        if red_ctype == "double":
+                            elem_c = f"fabs({arr_red}[i_red])"
+                            init = "DBL_MAX" if nm == "minval" else "(-DBL_MAX)"
+                        elif red_ctype == "float":
+                            elem_c = f"fabsf({arr_red}[i_red])"
+                            init = "FLT_MAX" if nm == "minval" else "(-FLT_MAX)"
+                        else:
+                            elem_c = f"abs({arr_red}[i_red])"
+                            init = "INT_MAX" if nm == "minval" else "INT_MIN"
+                        cmp = "<" if nm == "minval" else ">"
+                        return f"({{ {red_ctype} __red = {init}; for (int i_red = 0; i_red < ({red_extent}); ++i_red) if ({elem_c} {cmp} __red) __red = {elem_c}; __red; }})"
+                red_term = _rewrite_rank1_reduction_term(
+                    inner_red,
+                    "i_red",
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                )
+                if red_term is not None:
+                    elem_c, red_extent, red_ctype = red_term
+                    if red_ctype == "double":
+                        elem_c = f"fabs({elem_c})"
+                        init = "DBL_MAX" if nm == "minval" else "(-DBL_MAX)"
+                    elif red_ctype == "float":
+                        elem_c = f"fabsf({elem_c})"
+                        init = "FLT_MAX" if nm == "minval" else "(-FLT_MAX)"
+                    else:
+                        elem_c = f"abs({elem_c})"
+                        init = "INT_MAX" if nm == "minval" else "INT_MIN"
+                    cmp = "<" if nm == "minval" else ">"
+                    return f"({{ {red_ctype} __red = {init}; for (int i_red = 0; i_red < ({red_extent}); ++i_red) if ({elem_c} {cmp} __red) __red = {elem_c}; __red; }})"
             red_term = _rewrite_rank1_reduction_term(
                 arg0s,
                 "i_red",
@@ -15984,6 +16112,17 @@ def _transpile_unit(
             code,
             re.IGNORECASE,
         )
+        m_alloc_char_array = re.match(
+            r"^allocate\s*\(\s*character\s*\(\s*(?:len\s*=\s*)?(.+?)\s*\)\s*::\s*([a-z_]\w*)\s*\((.*)\)\s*\)\s*$",
+            code,
+            re.IGNORECASE,
+        )
+        if m_alloc_char_array:
+            _len_raw = m_alloc_char_array.group(1).strip()
+            target_nm = m_alloc_char_array.group(2).lower()
+            shp_items = [x.strip() for x in _split_args_top_level(m_alloc_char_array.group(3)) if x.strip()]
+            if _emit_allocate_stmt(target_nm, shp_items, "", ""):
+                continue
         if m_alloc_char_scalar:
             len_raw = m_alloc_char_scalar.group(1).strip()
             an = m_alloc_char_scalar.group(2).lower()
@@ -18236,6 +18375,26 @@ def _transpile_unit(
                 if m_minmax_print:
                     kind_mm = m_minmax_print.group(1).lower()
                     arg_mm = m_minmax_print.group(2).strip()
+                    special_mm = _minmax_abs_special_scalar_expr(
+                        kind_mm,
+                        arg_mm,
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+                    if special_mm is not None:
+                        _emit_list_directed_scalar_printf(
+                            out,
+                            indent,
+                            special_mm[0],
+                            special_mm[1],
+                            vars_map,
+                            real_type,
+                            newline=True,
+                        )
+                        continue
                     sec_expr_mm = _minmax_section_scalar_expr(
                         kind_mm,
                         arg_mm,
@@ -18257,6 +18416,75 @@ def _transpile_unit(
                             newline=True,
                         )
                         continue
+                    m_abs_mm = re.match(r"(?is)^abs\s*\((.*)\)\s*$", arg_mm, re.IGNORECASE)
+                    if m_abs_mm:
+                        inner_mm = m_abs_mm.group(1).strip()
+                        m_inner_arr_mm = re.fullmatch(r"[a-z_]\w*", inner_mm, re.IGNORECASE)
+                        if m_inner_arr_mm:
+                            arr_mm = m_inner_arr_mm.group(0).lower()
+                            v_mm = vars_map.get(arr_mm)
+                            if v_mm is not None and v_mm.is_array:
+                                red_ctype_mm = (v_mm.ctype or real_type).lower()
+                                red_extent_mm = _dim_product_from_parts(
+                                    _resolved_dim_parts(v_mm, arr_mm, assumed_extents),
+                                    vars_map,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                )
+                                if red_ctype_mm == "double":
+                                    elem_c_mm = f"fabs({arr_mm}[i_red])"
+                                    init_mm = "DBL_MAX" if kind_mm == "minval" else "(-DBL_MAX)"
+                                elif red_ctype_mm == "float":
+                                    elem_c_mm = f"fabsf({arr_mm}[i_red])"
+                                    init_mm = "FLT_MAX" if kind_mm == "minval" else "(-FLT_MAX)"
+                                else:
+                                    elem_c_mm = f"abs({arr_mm}[i_red])"
+                                    init_mm = "INT_MAX" if kind_mm == "minval" else "INT_MIN"
+                                cmp_mm = "<" if kind_mm == "minval" else ">"
+                                mm_expr_abs = f"({{ {red_ctype_mm} __red = {init_mm}; for (int i_red = 0; i_red < ({red_extent_mm}); ++i_red) if ({elem_c_mm} {cmp_mm} __red) __red = {elem_c_mm}; __red; }})"
+                                _emit_list_directed_scalar_printf(
+                                    out,
+                                    indent,
+                                    mm_expr_abs,
+                                    red_ctype_mm,
+                                    vars_map,
+                                    real_type,
+                                    newline=True,
+                                )
+                                continue
+                        red_term_mm = _rewrite_rank1_reduction_term(
+                            inner_mm,
+                            "i_red",
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        )
+                        if red_term_mm is not None:
+                            elem_c_mm, red_extent_mm, red_ctype_mm = red_term_mm
+                            if red_ctype_mm == "double":
+                                elem_c_mm = f"fabs({elem_c_mm})"
+                                init_mm = "DBL_MAX" if kind_mm == "minval" else "(-DBL_MAX)"
+                            elif red_ctype_mm == "float":
+                                elem_c_mm = f"fabsf({elem_c_mm})"
+                                init_mm = "FLT_MAX" if kind_mm == "minval" else "(-FLT_MAX)"
+                            else:
+                                elem_c_mm = f"abs({elem_c_mm})"
+                                init_mm = "INT_MAX" if kind_mm == "minval" else "INT_MIN"
+                            cmp_mm = "<" if kind_mm == "minval" else ">"
+                            mm_expr_abs = f"({{ {red_ctype_mm} __red = {init_mm}; for (int i_red = 0; i_red < ({red_extent_mm}); ++i_red) if ({elem_c_mm} {cmp_mm} __red) __red = {elem_c_mm}; __red; }})"
+                            _emit_list_directed_scalar_printf(
+                                out,
+                                indent,
+                                mm_expr_abs,
+                                red_ctype_mm,
+                                vars_map,
+                                real_type,
+                                newline=True,
+                            )
+                            continue
                     mm_expr = _convert_expr(items[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                     if mm_expr != items[0]:
                         cty_mm0 = _format_item_ctype(items[0], vars_map, real_type)
@@ -23121,13 +23349,41 @@ def _transpile_unit(
                                         _emit_order_loop(0, indent + 3)
                                         out.append(" " * indent + "}")
                                     else:
-                                        has_implied_do = any(
-                                            _parse_implied_do_item(it) is not None
-                                            for it in src_items
-                                        )
-                                        if has_implied_do:
-                                            # Source contains implied-do(s): delegate to the
-                                            # constructor-fill helper which emits proper C loops.
+                                        has_stream_items = False
+                                        for it in src_items:
+                                            if _parse_implied_do_item(it) is not None:
+                                                has_stream_items = True
+                                                break
+                                            if _array_result_call_info(it, vars_map, real_type, preferred_rank=1) is not None:
+                                                has_stream_items = True
+                                                break
+                                            if _rank1_actual_temp_info(
+                                                it,
+                                                "__reshape_pack_i",
+                                                vars_map,
+                                                real_type,
+                                                lv_r.ctype or real_type,
+                                                byref_scalars,
+                                                assumed_extents,
+                                                proc_arg_extent_names,
+                                            ) is not None:
+                                                has_stream_items = True
+                                                break
+                                            if _rewrite_rank1_view_expr(
+                                                it,
+                                                "__reshape_i",
+                                                vars_map,
+                                                real_type,
+                                                byref_scalars,
+                                                assumed_extents,
+                                                proc_arg_extent_names,
+                                            ) is not None:
+                                                has_stream_items = True
+                                                break
+                                        if has_stream_items:
+                                            # Source contains non-scalar constructor items:
+                                            # delegate to the shared constructor-fill helper
+                                            # which emits the needed loops.
                                             _emit_whole_array_constructor_assignments(
                                                 out, indent, lhs_nm_r, lv_r, src_items,
                                                 vars_map, real_type, byref_scalars,
@@ -23138,7 +23394,7 @@ def _transpile_unit(
                                                 cv = _convert_expr(src_items[k], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                                                 out.append(" " * indent + f"if ({k} < ({n_total})) {lhs_nm_r}[{k}] = {cv};")
                                         pad_n = len(pad_items)
-                                        if pad_n > 0 and not has_implied_do:
+                                        if pad_n > 0 and not has_stream_items:
                                             for pk, pit in enumerate(pad_items):
                                                 cp = _convert_expr(pit, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                                                 out.append(" " * indent + f"{lv_r.ctype} __pad_{pk} = {cp};")
@@ -23152,11 +23408,11 @@ def _transpile_unit(
                                                 out.append(" " * (indent + 3) + "default: break;")
                                                 out.append(" " * (indent + 3) + "}")
                                                 out.append(" " * indent + "}")
-                                        elif not has_implied_do and src_n < 64:
+                                        elif not has_stream_items and src_n < 64:
                                             out.append(" " * indent + f"for (int i_fill = {src_n}; i_fill < ({n_total}); ++i_fill) {{")
                                             out.append(" " * (indent + 3) + f"{lhs_nm_r}[i_fill] = {lhs_nm_r}[i_fill % {src_n}];")
                                             out.append(" " * indent + "}")
-                                        elif not has_implied_do:
+                                        elif not has_stream_items:
                                             out.append(" " * indent + f"for (int i_fill = {src_n}; i_fill < ({n_total}); ++i_fill) {lhs_nm_r}[i_fill] = {lhs_nm_r}[i_fill % {src_n}];")
                                 continue
             # Whole allocatable 1D assignment from section expression:
