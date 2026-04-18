@@ -25347,7 +25347,20 @@ def _transpile_unit(
                 if lv_arr is not None and (lv_arr.is_array or bool(_dim_parts(lv_arr.dim))):
                     # Whole-array assignment lowering.
                     lhs_parts_resolved = _resolved_dim_parts(lv_arr, lhs_nm_arr, assumed_extents) if (lv_arr.is_allocatable or lv_arr.is_pointer or _is_assumed_shape(lv_arr.dim)) else _dim_parts(lv_arr.dim)
-                    m_matmul = re.match(r"^matmul\s*\((.*)\)\s*$", rhs_raw, re.IGNORECASE)
+                    mm_scale_expr = None
+                    m_matmul_scaled = re.match(r"^matmul\s*\((.*)\)\s*/\s*(.+)\s*$", rhs_raw, re.IGNORECASE)
+                    if m_matmul_scaled:
+                        m_matmul = m_matmul_scaled
+                        mm_scale_expr = _convert_expr(
+                            m_matmul_scaled.group(2).strip(),
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        )
+                    else:
+                        m_matmul = re.match(r"^matmul\s*\((.*)\)\s*$", rhs_raw, re.IGNORECASE)
                     if m_matmul:
                         mm_args = [x.strip() for x in _split_args_top_level(m_matmul.group(1)) if x.strip()]
                         if len(mm_args) == 2:
@@ -25371,7 +25384,8 @@ def _transpile_unit(
                                         out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < {ad2}; ++i_fill) {{")
                                         out.append(" " * (indent + 6) + f"{lv_arr.ctype} __red = 0;")
                                         out.append(" " * (indent + 6) + f"for (int k_fill = 0; k_fill < {ad1}; ++k_fill) __red += {an}[k_fill + ({ad1}) * i_fill] * {bn}[k_fill + ({bd1}) * j_fill];")
-                                        out.append(" " * (indent + 6) + f"{lhs_nm_arr}[i_fill + ({ad2}) * j_fill] = __red;")
+                                        assign_rhs = f"(__red / ({mm_scale_expr}))" if mm_scale_expr is not None else "__red"
+                                        out.append(" " * (indent + 6) + f"{lhs_nm_arr}[i_fill + ({ad2}) * j_fill] = {assign_rhs};")
                                         out.append(" " * (indent + 3) + "}")
                                         out.append(" " * indent + "}")
                                         continue
@@ -25389,7 +25403,8 @@ def _transpile_unit(
                                         out.append(" " * indent + f"for (int i_fill = 0; i_fill < {ad2}; ++i_fill) {{")
                                         out.append(" " * (indent + 3) + f"{lv_arr.ctype} __red = 0;")
                                         out.append(" " * (indent + 3) + f"for (int k_fill = 0; k_fill < {ad1}; ++k_fill) __red += {an}[k_fill + ({ad1}) * i_fill] * {bn}[k_fill];")
-                                        out.append(" " * (indent + 3) + f"{lhs_nm_arr}[i_fill] = __red;")
+                                        assign_rhs = f"(__red / ({mm_scale_expr}))" if mm_scale_expr is not None else "__red"
+                                        out.append(" " * (indent + 3) + f"{lhs_nm_arr}[i_fill] = {assign_rhs};")
                                         out.append(" " * indent + "}")
                                         continue
                             if len(lhs_parts_resolved) == 1 and m_left_arr and m_right_arr:
@@ -25406,7 +25421,8 @@ def _transpile_unit(
                                         out.append(" " * indent + f"for (int i_fill = 0; i_fill < {ad1}; ++i_fill) {{")
                                         out.append(" " * (indent + 3) + f"{lv_arr.ctype} __red = 0;")
                                         out.append(" " * (indent + 3) + f"for (int k_fill = 0; k_fill < {ad2}; ++k_fill) __red += {an}[i_fill + ({ad1}) * k_fill] * {bn}[k_fill];")
-                                        out.append(" " * (indent + 3) + f"{lhs_nm_arr}[i_fill] = __red;")
+                                        assign_rhs = f"(__red / ({mm_scale_expr}))" if mm_scale_expr is not None else "__red"
+                                        out.append(" " * (indent + 3) + f"{lhs_nm_arr}[i_fill] = {assign_rhs};")
                                         out.append(" " * indent + "}")
                                         continue
                     lhs_rank = len(lhs_parts_resolved)
