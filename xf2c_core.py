@@ -11190,7 +11190,7 @@ def _convert_expr(
         if nm == "log10" and len(args) >= 1:
             carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             return f"({'log10f' if real_type == 'float' else 'log10'}({carg}))"
-        if nm in {"sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "exp", "log"} and len(args) >= 1:
+        if nm in {"sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "exp", "log", "erf", "erfc"} and len(args) >= 1:
             carg = _convert_expr(args[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             return f"{_math1_name(nm, args[0])}({carg})"
         if nm == "gamma" and len(args) >= 1:
@@ -14818,11 +14818,11 @@ def _transpile_unit(
             out.append(" " * indent + f"/* {doc} */")
         if saw_command_args:
             out.append(" " * indent + "set_command_args_s(argc, argv);")
-        saw_random = any(re.match(r"^\s*call\s+random_number\s*\(", _strip_comment(ln).strip(), re.IGNORECASE) for ln in unit["body_lines"])
-        if saw_random and not _CURRENT_FILE_HAS_EXPLICIT_RANDOM_SEED:
-            out.append(" " * indent + "srand(1);")
         if local_derived_types:
             emit_local_derived_type_typedefs(out, indent, local_derived_types)
+        saw_random = any(re.match(r"^\s*call\s+random_number\s*\(", _strip_comment(ln).strip(), re.IGNORECASE) for ln in unit["body_lines"])
+        if saw_random and not _CURRENT_FILE_HAS_EXPLICIT_RANDOM_SEED:
+            out.append(" " * indent + "gfortran_random_seed_default_i4();")
         for nm, v in _ordered_local_decl_items(vars_map):
             if v.comment:
                 out.append(" " * indent + f"/* {nm}: {v.comment} */")
@@ -15201,12 +15201,23 @@ def _transpile_unit(
             return False
         lhs_raw_w = m_tail.group(1).strip()
         rhs_raw_w = m_tail.group(2).strip()
+        return _emit_simple_where_block(mask_raw, lhs_raw_w, rhs_raw_w, None, None)
+
+    def _emit_simple_where_block(
+        mask_raw: str,
+        lhs_raw_w: str,
+        rhs_raw_w: str,
+        else_lhs_raw: Optional[str],
+        else_rhs_raw: Optional[str],
+    ) -> bool:
         m_lhs_whole = re.match(r"^([a-z_]\w*)$", lhs_raw_w, re.IGNORECASE)
         if not m_lhs_whole:
             return False
         lhs_nm_w = m_lhs_whole.group(1).lower()
         lv_w = vars_map.get(lhs_nm_w)
         if lv_w is None or (not lv_w.is_array):
+            return False
+        if else_lhs_raw is not None and else_lhs_raw.strip().lower() != lhs_nm_w:
             return False
         lhs_parts_w = _resolved_dim_parts(lv_w, lhs_nm_w, assumed_extents)
         if not lhs_parts_w:
@@ -15248,6 +15259,21 @@ def _transpile_unit(
 
         mask_c = _convert_expr(mask_elem, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
         rhs_c = _convert_expr(rhs_elem, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+        else_rhs_c: Optional[str] = None
+        if else_rhs_raw is not None:
+            else_array_names = _collect_array_names(else_rhs_raw)
+            if _has_explicit_subscript(else_rhs_raw, else_array_names):
+                return False
+            for an in else_array_names:
+                vv = vars_map.get(an)
+                if vv is None or (not vv.is_array):
+                    return False
+                if _shape_key(an, vv) != lhs_shape_key:
+                    return False
+            else_elem = else_rhs_raw
+            for an in sorted(else_array_names, key=len, reverse=True):
+                else_elem = re.sub(rf"\b{re.escape(an)}\b", f"{an}[i_fill]", else_elem, flags=re.IGNORECASE)
+            else_rhs_c = _convert_expr(else_elem, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
 
         out.append(" " * indent + f"for (int i_fill = 0; i_fill < {nfill_w}; ++i_fill) {{")
         out.append(" " * (indent + 3) + f"if ({mask_c}) {{")
@@ -15261,11 +15287,26 @@ def _transpile_unit(
                 out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_w}[i_fill], {rhs_c});")
         else:
             out.append(" " * (indent + 6) + f"{lhs_nm_w}[i_fill] = {rhs_c};")
+        if else_rhs_c is not None:
+            out.append(" " * (indent + 3) + "} else {")
+            if (lv_w.ctype or "").lower() == "char *":
+                if lhs_nm_w == ret_name_c or lv_w.is_allocatable or lv_w.is_pointer or _is_assumed_shape(lv_w.dim):
+                    out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_w}[i_fill], {else_rhs_c});")
+                elif lv_w.char_len:
+                    clen_w = _convert_expr(lv_w.char_len, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    out.append(" " * (indent + 6) + f"assign_str({lhs_nm_w}[i_fill], {clen_w}, {else_rhs_c});")
+                else:
+                    out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_w}[i_fill], {else_rhs_c});")
+            else:
+                out.append(" " * (indent + 6) + f"{lhs_nm_w}[i_fill] = {else_rhs_c};")
         out.append(" " * (indent + 3) + "}")
         out.append(" " * indent + "}")
         return True
 
+    skip_body_indices: Set[int] = set()
     for idx, raw in enumerate(unit["body_lines"]):
+        if idx in skip_body_indices:
+            continue
         code_orig = _strip_comment(raw).strip()
         code = code_orig
         if not code:
@@ -16211,35 +16252,14 @@ def _transpile_unit(
                 av = vars_map.get(arr)
                 if av and av.is_array:
                     dparts = _resolved_dim_parts(av, arr, assumed_extents)
-                    rank = max(1, len(dparts))
                     cty = (av.ctype or real_type).lower()
-                    if _CURRENT_FILE_HAS_EXPLICIT_RANDOM_SEED:
-                        n1 = _dim_product_expr(av.dim or "1", vars_map, real_type, byref_scalars, assumed_extents)
-                        fn = "_gfortran_random_r8" if cty == "double" else "_gfortran_random_r4"
-                        out.append(" " * indent + f"for (int i_fill = 0; i_fill < ({n1}); ++i_fill) {fn}(&{arr}[i_fill]);")
-                    else:
-                        suf = "double" if cty == "double" else "float"
-                        if rank >= 3 and len(dparts) >= 3:
-                            d1 = _dim_extent_expr(dparts[0], vars_map, real_type, byref_scalars, assumed_extents)
-                            d2 = _dim_extent_expr(dparts[1], vars_map, real_type, byref_scalars, assumed_extents)
-                            d3 = _dim_extent_expr(dparts[2], vars_map, real_type, byref_scalars, assumed_extents)
-                            out.append(" " * indent + f"fill_rand_3d_{suf}({d1}, {d2}, {d3}, {arr});")
-                        elif rank >= 2 and len(dparts) >= 2:
-                            d1 = _dim_extent_expr(dparts[0], vars_map, real_type, byref_scalars, assumed_extents)
-                            d2 = _dim_extent_expr(dparts[1], vars_map, real_type, byref_scalars, assumed_extents)
-                            out.append(" " * indent + f"fill_rand_2d_{suf}({d1}, {d2}, {arr});")
-                        else:
-                            n1 = _dim_product_expr(av.dim or "1", vars_map, real_type, byref_scalars, assumed_extents)
-                            out.append(" " * indent + f"fill_rand_1d_{suf}({n1}, {arr});")
+                    n1 = _dim_product_expr(av.dim or "1", vars_map, real_type, byref_scalars, assumed_extents)
+                    fn = "_gfortran_random_r8" if cty == "double" else "_gfortran_random_r4"
+                    out.append(" " * indent + f"for (int i_fill = 0; i_fill < ({n1}); ++i_fill) {fn}(&{arr}[i_fill]);")
                 elif av is not None:
                     cty = (av.ctype or real_type).lower()
-                    if _CURRENT_FILE_HAS_EXPLICIT_RANDOM_SEED:
-                        fn = "_gfortran_random_r8" if cty == "double" else "_gfortran_random_r4"
-                        out.append(" " * indent + f"{fn}(&{arr});")
-                    elif cty == "double":
-                        out.append(" " * indent + f"{arr} = (double)rand() / (double)RAND_MAX;")
-                    else:
-                        out.append(" " * indent + f"{arr} = (float)rand() / (float)RAND_MAX;")
+                    fn = "_gfortran_random_r8" if cty == "double" else "_gfortran_random_r4"
+                    out.append(" " * indent + f"{fn}(&{arr});")
                 else:
                     out.append(" " * indent + "/* unsupported random_number target */")
                 continue
@@ -16252,13 +16272,8 @@ def _transpile_unit(
                 if vv is not None:
                     cty = vv.ctype or real_type
                     break
-            if _CURRENT_FILE_HAS_EXPLICIT_RANDOM_SEED:
-                fn = "_gfortran_random_r8" if cty == "double" else "_gfortran_random_r4"
-                out.append(" " * indent + f"{fn}(&{target_c});")
-            elif cty == "double":
-                out.append(" " * indent + f"{target_c} = (double)rand() / (double)RAND_MAX;")
-            else:
-                out.append(" " * indent + f"{target_c} = (float)rand() / (float)RAND_MAX;")
+            fn = "_gfortran_random_r8" if cty == "double" else "_gfortran_random_r4"
+            out.append(" " * indent + f"{fn}(&{target_c});")
             continue
         m_call_rs = re.match(r"^call\s+random_seed(?:\s*\((.*)\))?\s*$", code, re.IGNORECASE)
         if m_call_rs:
@@ -22716,6 +22731,63 @@ def _transpile_unit(
                 continue
             out.append(" " * indent + f"/* unsupported: {code} */")
             continue
+        m_where_block = re.match(r"^where\s*\((.+)\)\s*$", code, re.IGNORECASE)
+        if m_where_block:
+            mask_raw = m_where_block.group(1).strip()
+            then_tail_raw: Optional[str] = None
+            else_tail_raw: Optional[str] = None
+            end_idx: Optional[int] = None
+            j = idx + 1
+            in_else = False
+            unsupported_block = False
+            while j < len(unit["body_lines"]):
+                code_j = _strip_comment(str(unit["body_lines"][j])).strip()
+                if not code_j:
+                    j += 1
+                    continue
+                if re.match(r"^else\s*where(?:\s*\(.+\))?\s*$", code_j, re.IGNORECASE):
+                    if in_else:
+                        unsupported_block = True
+                        break
+                    in_else = True
+                    j += 1
+                    continue
+                if re.match(r"^end\s*where\s*$", code_j, re.IGNORECASE):
+                    end_idx = j
+                    break
+                if re.match(r"^where\s*\(", code_j, re.IGNORECASE):
+                    unsupported_block = True
+                    break
+                if in_else:
+                    if else_tail_raw is not None:
+                        unsupported_block = True
+                        break
+                    else_tail_raw = code_j
+                else:
+                    if then_tail_raw is not None:
+                        unsupported_block = True
+                        break
+                    then_tail_raw = code_j
+                j += 1
+            if (
+                (not unsupported_block)
+                and end_idx is not None
+                and then_tail_raw is not None
+            ):
+                m_then_asn = re.match(r"^(.+?)\s*=\s*(.+)$", then_tail_raw, re.IGNORECASE)
+                m_else_asn = re.match(r"^(.+?)\s*=\s*(.+)$", else_tail_raw or "", re.IGNORECASE) if else_tail_raw is not None else None
+                if m_then_asn and (else_tail_raw is None or m_else_asn):
+                    if _emit_simple_where_block(
+                        mask_raw,
+                        m_then_asn.group(1).strip(),
+                        m_then_asn.group(2).strip(),
+                        m_else_asn.group(1).strip() if m_else_asn else None,
+                        m_else_asn.group(2).strip() if m_else_asn else None,
+                    ):
+                        skip_body_indices.update(range(idx + 1, end_idx + 1))
+                        continue
+            out.append(" " * indent + f"/* unsupported: {code} */")
+            continue
 
         m_ptr_asn = re.match(r"^([a-z_]\w*)\s*=>\s*(.+)$", code, re.IGNORECASE)
         if m_ptr_asn:
@@ -27898,7 +27970,7 @@ def transpile_fortran_to_c(
         '#include "fortran_runtime.h"',
         "",
     ]
-    if _CURRENT_FILE_HAS_EXPLICIT_RANDOM_SEED:
+    if _CURRENT_FILE_HAS_EXPLICIT_RANDOM_SEED or re.search(r"(?i)\bcall\s+random_number(?:\s*\(|\b)", text):
         out.extend(
             [
                 "extern void gfortran_random_seed_default_i4(void);",
@@ -28076,7 +28148,7 @@ def transpile_fortran_to_c(
         "abs", "acos", "acosd", "acosh", "achar", "adjustl", "adjustr", "aimag", "aint", "all", "allocated", "anint", "any",
         "asin", "asind", "asinh", "atan", "atan2", "atanh", "bessel_j0", "bessel_j1", "bessel_y0", "bessel_y1",
         "ceiling", "char", "cmplx", "compiler_options", "compiler_version", "conjg", "cos", "cosd", "cosh", "count", "dble", "digits", "dim",
-        "dot_product", "dprod", "epsilon", "exp", "exponent", "findloc", "floor", "gamma", "huge", "iabs",
+        "dot_product", "dprod", "epsilon", "erf", "erfc", "exp", "exponent", "findloc", "floor", "gamma", "huge", "iabs",
         "iachar", "ichar", "index", "int", "kind", "len", "len_trim", "lbound", "log", "log10", "log_gamma",
         "btest", "ibits", "ibset", "ibclr", "ishft", "ishftc", "iand", "ior", "ieor", "not", "popcnt", "poppar", "leadz", "trailz", "bit_size", "mvbits",
         "matmul", "max", "maxloc", "maxval", "merge", "min", "minloc", "minval", "mod", "modulo", "nint",
@@ -28127,6 +28199,7 @@ def transpile_fortran_to_c(
                 call_stmt_names.add(nm_call)
                 if (
                     nm_call not in known_proc_names
+                    and nm_call not in generic_interfaces
                     and nm_call not in intrinsic_proc_names
                     and nm_call not in _SHARED_RUNTIME_PROCS
                 ):
@@ -28137,6 +28210,7 @@ def transpile_fortran_to_c(
                 if (
                     nm_called in call_stmt_names
                     or nm_called in known_proc_names
+                    or nm_called in generic_interfaces
                     or nm_called in intrinsic_proc_names
                     or nm_called in known_type_names
                     or nm_called in nonproc_paren_names
