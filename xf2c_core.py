@@ -630,6 +630,10 @@ def _infer_actual_signature(expr: str, vars_map: Dict[str, Var], real_type: str)
             if rv.is_logical:
                 return ("logical", bool(rv.is_array), rank)
             return ((rv.ctype or real_type).lower(), bool(rv.is_array), rank)
+        # Do not let scalar calls with array actual arguments fall through to
+        # the generic "expression mentions arrays" rule below.
+        cty = _format_item_ctype(s, vars_map, real_type)
+        return (cty, False, 0)
     expr_tokens = {t.lower() for t in re.findall(r"\b[a-z_]\w*\b", s, flags=re.IGNORECASE)}
     expr_arrays = [tok for tok in sorted(expr_tokens) if tok in vars_map and vars_map[tok].is_array]
     if expr_arrays and not any(re.search(rf"\b{re.escape(an)}\s*\(", s, flags=re.IGNORECASE) for an in expr_arrays):
@@ -950,6 +954,27 @@ def _materialize_rank1_array_expr(
     )
     if npr_expr is None:
         return None
+    direct_view = _rewrite_rank1_view_expr(
+        expr_raw,
+        "i_pr",
+        vars_map,
+        real_type,
+        byref_scalars,
+        assumed_extents,
+        proc_arg_extent_names,
+    )
+    if direct_view is not None:
+        expr_i_direct, npr_direct, expr_cty_direct = direct_view
+        expr_cty = elem_ctype or _c_ctype_for_dummy(expr_cty_direct, real_type)
+        if expr_cty.replace("const ", "").strip() == "char *":
+            return None
+        parts: List[str] = ["({ "]
+        parts.append(f"int __n_arr = {npr_direct}; ")
+        parts.append(f"{expr_cty} *__xf2c_arr = ({expr_cty}*) malloc(sizeof({expr_cty}) * (__n_arr)); ")
+        parts.append("if (!__xf2c_arr && (__n_arr) > 0) exit(1); ")
+        parts.append(f"for (int i_pr = 0; i_pr < __n_arr; ++i_pr) __xf2c_arr[i_pr] = {expr_i_direct}; ")
+        parts.append("__xf2c_arr; })")
+        return npr_direct, "".join(parts)
     ctor_spans = _find_array_constructor_spans(expr_raw)
     sec_spans = _find_rank1_section_call_spans(
         expr_raw,
@@ -15924,6 +15949,32 @@ def _transpile_unit(
                 src_cty = _format_item_ctype(unit_txt, vars_map, real_type)
                 first_raw = items[0].strip()
                 second_raw = items[1].strip()
+                if src_cty in {"char *", "string", "trim_string"}:
+                    scalar_specs: List[tuple[str, str]] = []
+                    ok_scalar_parse = True
+                    for raw_item in (first_raw, second_raw):
+                        vv_item = vars_map.get(raw_item.lower())
+                        if vv_item is None or vv_item.is_array:
+                            ok_scalar_parse = False
+                            break
+                        cty_item = (vv_item.ctype or real_type).lower()
+                        if cty_item == "int":
+                            scalar_specs.append(("%d", f"&{raw_item.lower()}"))
+                        elif cty_item == "float":
+                            scalar_specs.append(("%f", f"&{raw_item.lower()}"))
+                        elif cty_item == "double":
+                            scalar_specs.append(("%lf", f"&{raw_item.lower()}"))
+                        else:
+                            ok_scalar_parse = False
+                            break
+                    if ok_scalar_parse:
+                        scan_fmt = '" ' + " ".join(spec[0] for spec in scalar_specs) + '"'
+                        scan_args = ", ".join(spec[1] for spec in scalar_specs)
+                        if iostat_txt:
+                            out.append(" " * indent + f"{iostat_txt} = (sscanf({src_c}, {scan_fmt}, {scan_args}) == {len(scalar_specs)}) ? 0 : 1;")
+                        else:
+                            out.append(" " * indent + f"if (sscanf({src_c}, {scan_fmt}, {scan_args}) != {len(scalar_specs)}) {fail_stmt}")
+                        continue
                 fv = vars_map.get(first_raw.lower())
                 sv = vars_map.get(second_raw.lower())
                 if (
@@ -15948,6 +15999,68 @@ def _transpile_unit(
                 tgt_cty = _format_item_ctype(tgt_raw, vars_map, real_type)
                 src_cty = _format_item_ctype(unit_txt, vars_map, real_type)
                 tv = vars_map.get(tgt_raw.lower())
+                if src_cty not in {"char *", "string", "trim_string"}:
+                    sig_cty, sig_is_arr, sig_rank = _infer_actual_signature(tgt_raw, vars_map, real_type)
+                    m_tgt_id_rd = re.fullmatch(r"[a-z_]\w*", tgt_raw, re.IGNORECASE)
+                    if m_tgt_id_rd and sig_is_arr and sig_rank == 1 and sig_cty in {"int", "float", "double"}:
+                        extent_args_rd, carg_rd = _expand_assumed_shape_actual_arg(
+                            tgt_raw,
+                            ["__n_read"],
+                            vars_map,
+                            real_type,
+                            _c_ctype_for_dummy("char *" if sig_cty == "string" else sig_cty, real_type),
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        )
+                        if len(extent_args_rd) == 1:
+                            if sig_cty == "int":
+                                helper = "read_ints_unit"
+                            elif sig_cty == "float":
+                                helper = "read_floats_unit"
+                            else:
+                                helper = "read_doubles_unit"
+                            if iostat_txt:
+                                out.append(" " * indent + f"{iostat_txt} = {helper}({src_c}, {extent_args_rd[0]}, {carg_rd});")
+                            else:
+                                out.append(" " * indent + f"if ({helper}({src_c}, {extent_args_rd[0]}, {carg_rd}) != 0) {fail_stmt}")
+                            continue
+                    rank1_view_rd = _rewrite_rank1_view_expr(
+                        tgt_raw,
+                        "__read_i",
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+                    if rank1_view_rd is not None:
+                        elem_expr_rd, n_expr_rd, elem_cty_rd = rank1_view_rd
+                        if elem_cty_rd in {"int", "float", "double"}:
+                            if elem_cty_rd == "int":
+                                helper = "read_ints_unit"
+                            elif elem_cty_rd == "float":
+                                helper = "read_floats_unit"
+                            else:
+                                helper = "read_doubles_unit"
+                            tmp_name = "__read_tmp"
+                            out.append(" " * indent + "{")
+                            out.append(" " * (indent + 3) + f"{elem_cty_rd} *{tmp_name} = ({elem_cty_rd}*) malloc(sizeof({elem_cty_rd}) * ({n_expr_rd}));")
+                            out.append(" " * (indent + 3) + f"if (!{tmp_name} && ({n_expr_rd}) > 0) {fail_stmt}")
+                            if iostat_txt:
+                                out.append(" " * (indent + 3) + f"{iostat_txt} = {helper}({src_c}, {n_expr_rd}, {tmp_name});")
+                                out.append(" " * (indent + 3) + f"if ({iostat_txt} == 0) {{")
+                            else:
+                                out.append(" " * (indent + 3) + f"if ({helper}({src_c}, {n_expr_rd}, {tmp_name}) != 0) {{")
+                                out.append(" " * (indent + 6) + f"free({tmp_name});")
+                                out.append(" " * (indent + 6) + f"{fail_stmt}")
+                                out.append(" " * (indent + 3) + "}")
+                                out.append(" " * (indent + 3) + "{")
+                            out.append(" " * (indent + 6) + f"for (int __read_i = 0; __read_i < ({n_expr_rd}); ++__read_i) {elem_expr_rd} = {tmp_name}[__read_i];")
+                            out.append(" " * (indent + 3) + "}")
+                            out.append(" " * (indent + 3) + f"free({tmp_name});")
+                            out.append(" " * indent + "}")
+                            continue
                 if (
                     src_cty not in {"char *", "string", "trim_string"}
                     and tv is not None
@@ -27392,6 +27505,7 @@ def _extract_module_decl_maps(
         if m_mod and not re.match(r"^module\s+procedure\b", code, re.IGNORECASE):
             current_module = m_mod.group(1).lower()
             before_contains = True
+            type_depth = 0
             module_decl_lines.setdefault(current_module, [])
             continue
         if current_module is None:
@@ -27399,6 +27513,7 @@ def _extract_module_decl_maps(
         if re.match(r"^end\s+module\b", code, re.IGNORECASE):
             current_module = None
             before_contains = False
+            type_depth = 0
             continue
         if re.match(r"^contains\b", code, re.IGNORECASE):
             before_contains = False
