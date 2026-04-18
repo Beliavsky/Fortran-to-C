@@ -10,11 +10,14 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 _CHAR_DECL_RE = r"character(?:\s*\((?:[^()]|\([^()]*\))*\))?"
+_FUNC_TYPE_PREFIX_RE = rf"(?:integer(?:\s*\([^)]*\))?|real(?:\s*\([^)]*\))?|logical|{_CHAR_DECL_RE}|complex(?:\s*\([^)]*\))?|double\s+precision|type\s*\([^)]*\)|class\s*\([^)]*\))"
+_PROC_ATTR_TOKEN_RE = r"(?:pure|elemental|impure|recursive|module)"
+_PROC_ATTR_PREFIX_RE = rf"(?:{_PROC_ATTR_TOKEN_RE})\s+"
+_FUNC_HDR_PREFIX_RE = rf"(?:(?:(?:{_PROC_ATTR_PREFIX_RE})*(?:{_FUNC_TYPE_PREFIX_RE})\s+(?:{_PROC_ATTR_PREFIX_RE})*)|(?:(?:{_PROC_ATTR_PREFIX_RE})*))"
 _ASSIGN_LHS_RE = r"[a-z_]\w*(?:\s*\((?:[^()]|\([^()]*\))*\))?(?:\s*%\s*[a-z_]\w*(?:\s*\((?:[^()]|\([^()]*\))*\))?)*"
 
 PROC_START_RE = re.compile(
-    r"^\s*(?P<prefix>(?:(?:pure|elemental|impure|recursive|module)\s+)*)"
-    rf"(?:(?:integer(?:\s*\([^)]*\))?|real(?:\s*\([^)]*\))?|logical|{_CHAR_DECL_RE}|complex(?:\s*\([^)]*\))?|double\s+precision)\s+)?"
+    rf"^\s*(?P<prefix>{_FUNC_HDR_PREFIX_RE})"
     r"(?P<kind>function|subroutine)\s+"
     r"(?P<name>[a-z][a-z0-9_]*)\s*(?P<arglist>\([^)]*\))?",
     re.IGNORECASE,
@@ -208,7 +211,7 @@ def split_fortran_units_simple(text: str) -> List[Dict[str, object]]:
     stmts = iter_fortran_statements(lines)
 
     proc_hdr_re = re.compile(
-        rf"^(?:(?:pure|elemental|impure|recursive|module)\s+)*(?:(?:integer(?:\s*\([^)]*\))?|real(?:\s*\([^)]*\))?|logical|{_CHAR_DECL_RE}|complex(?:\s*\([^)]*\))?|double\s+precision)\s+)?(function|subroutine)\s+([a-z_]\w*)\s*(\([^)]*\))?(?:\s*result\s*\(\s*([a-z_]\w*)\s*\))?\s*$",
+        rf"^(?:{_FUNC_HDR_PREFIX_RE})(function|subroutine)\s+([a-z_]\w*)\s*(\([^)]*\))?(?:\s*result\s*\(\s*([a-z_]\w*)\s*\))?\s*$",
         re.IGNORECASE,
     )
     prog_hdr_re = re.compile(r"^program\s+([a-z_]\w*)\s*$", re.IGNORECASE)
@@ -396,7 +399,7 @@ def find_implicit_none_undeclared_identifiers(
         "merge", "rank", "trim", "adjustl", "adjustr", "repeat", "scan", "verify", "achar", "char", "iachar", "new_line",
         "compiler_version", "compiler_options",
         "cmplx", "conjg", "aimag",
-        "iand", "ior", "ieor", "ishft",
+        "iand", "ior", "ieor", "ishft", "ishftc", "ibits", "ibset", "ibclr", "btest", "popcnt", "poppar", "leadz", "trailz", "not", "mvbits",
         "selected_real_kind", "selected_int_kind", "digits", "tiny", "maxexponent", "minexponent", "precision", "radix", "range", "bit_size",
         "nearest", "spacing", "exponent", "fraction", "set_exponent", "scale", "storage_size",
         "cosd", "sind", "tand", "acosd", "asind", "bessel_j0", "bessel_j1", "bessel_y0", "bessel_y1", "isnan",
@@ -411,6 +414,10 @@ def find_implicit_none_undeclared_identifiers(
     )
     use_only_re = re.compile(
         r"^\s*use\b.*\bonly\s*:\s*(.+)$",
+        re.IGNORECASE,
+    )
+    use_mod_re = re.compile(
+        r"^\s*use\s*(?:,\s*[a-z_]\w*\s*)*::\s*([a-z_]\w*)\b|^\s*use\s+([a-z_]\w*)\b",
         re.IGNORECASE,
     )
 
@@ -430,6 +437,65 @@ def find_implicit_none_undeclared_identifiers(
             if n:
                 out_n.add(n.group(1).lower())
         return out_n
+
+    def _module_name_from_use(code: str) -> Optional[str]:
+        m = use_mod_re.match(code)
+        if not m:
+            return None
+        return (m.group(1) or m.group(2) or "").lower() or None
+
+    def _module_export_map() -> Dict[str, Set[str]]:
+        out_map: Dict[str, Set[str]] = {}
+        src_lines = text.splitlines()
+        i = 0
+        while i < len(src_lines):
+            code = strip_comment(src_lines[i]).strip()
+            m_mod = re.match(r"^module\s+([a-z_]\w*)\b", code, re.IGNORECASE)
+            if not m_mod or code.lower().startswith("module procedure"):
+                i += 1
+                continue
+            mod_name = m_mod.group(1).lower()
+            declared_here: Set[str] = set()
+            explicit_public: Set[str] = set()
+            explicit_private: Set[str] = set()
+            default_private = False
+            j = i + 1
+            while j < len(src_lines):
+                stmt = strip_comment(src_lines[j]).strip()
+                if not stmt:
+                    j += 1
+                    continue
+                low = stmt.lower()
+                if low == "contains" or re.match(r"^end\s+module\b", low):
+                    break
+                if declish_re.match(stmt):
+                    declared_here.update(parse_declared_names_from_decl(stmt))
+                    j += 1
+                    continue
+                if re.match(r"^public\s*::", low):
+                    explicit_public.update(parse_declared_names_from_decl(stmt.replace("public", "integer", 1)))
+                    j += 1
+                    continue
+                if re.match(r"^private\s*::", low):
+                    explicit_private.update(parse_declared_names_from_decl(stmt.replace("private", "integer", 1)))
+                    j += 1
+                    continue
+                if low == "private":
+                    default_private = True
+                j += 1
+            if explicit_public:
+                exports = set(explicit_public)
+            elif default_private:
+                exports = set()
+            else:
+                exports = set(declared_here)
+            exports -= explicit_private
+            out_map[mod_name] = exports
+            i = j + 1
+            continue
+        return out_map
+
+    module_exports = _module_export_map()
 
     def _host_declared_before_unit(u: Dict[str, object]) -> Set[str]:
         """Collect names host-associated from enclosing units/modules."""
@@ -463,7 +529,13 @@ def find_implicit_none_undeclared_identifiers(
                     continue
                 if declish_re.match(c):
                     out_n.update(parse_declared_names_from_decl(c))
-                out_n.update(_names_from_use_only(c))
+                only_names = _names_from_use_only(c)
+                if only_names:
+                    out_n.update(only_names)
+                else:
+                    mod = _module_name_from_use(c)
+                    if mod:
+                        out_n.update(module_exports.get(mod, set()))
 
         # nearest enclosing module start before unit
         mod_start = None
@@ -490,7 +562,13 @@ def find_implicit_none_undeclared_identifiers(
                 continue
             if declish_re.match(c):
                 out_n.update(parse_declared_names_from_decl(c))
-            out_n.update(_names_from_use_only(c))
+            only_names = _names_from_use_only(c)
+            if only_names:
+                out_n.update(only_names)
+            else:
+                mod = _module_name_from_use(c)
+                if mod:
+                    out_n.update(module_exports.get(mod, set()))
         return out_n
 
     def _strip_string_literals(s: str) -> str:
@@ -569,12 +647,12 @@ def find_implicit_none_undeclared_identifiers(
                         start_idx = -1
                 continue
             if depth > 0:
-                m_sub = re.match(r"^(?:(?:pure|elemental|impure|recursive|module)\s+)*subroutine\s+([a-z_]\w*)\b", low)
+                m_sub = re.match(rf"^(?:{_FUNC_HDR_PREFIX_RE})subroutine\s+([a-z_]\w*)\b", low)
                 if m_sub:
                     names.add(m_sub.group(1).lower())
                     continue
                 m_fun = re.match(
-                    rf"^(?:(?:pure|elemental|impure|recursive|module)\s+)*(?:(?:integer(?:\s*\([^)]*\))?|real(?:\s*\([^)]*\))?|logical|{_CHAR_DECL_RE}|complex(?:\s*\([^)]*\))?|double\s+precision)\s+)?function\s+([a-z_]\w*)\b",
+                    rf"^(?:{_FUNC_HDR_PREFIX_RE})function\s+([a-z_]\w*)\b",
                     low,
                 )
                 if m_fun:
@@ -639,7 +717,12 @@ def find_implicit_none_undeclared_identifiers(
                 continue
             line_no = line_nos[idx] if idx < len(line_nos) else -1
             lhs, rhs = code.split("::", 1)
+            decl_type_names = {
+                m.group(1).lower()
+                for m in re.finditer(r"\b(?:type|class)\s*\(\s*([a-z_]\w*)\s*\)", lhs + " " + rhs, flags=re.IGNORECASE)
+            }
             scan_txt = _strip_string_literals(lhs + " " + rhs)
+            scan_txt = re.sub(r"\b(?:type|class)\s*\([^)]*\)", " ", scan_txt, flags=re.IGNORECASE)
             scan_txt = re.sub(r"%\s*[a-z_]\w*", "", scan_txt, flags=re.IGNORECASE)
             scan_txt = _strip_numeric_kind_suffixes(scan_txt)
             kw_arg_names = {m.group(1).lower() for m in re.finditer(r"\b([a-z_]\w*)\s*=", scan_txt, flags=re.IGNORECASE)}
@@ -647,7 +730,7 @@ def find_implicit_none_undeclared_identifiers(
                 t = tok.lower()
                 if t in kw_arg_names:
                     continue
-                if t in known_decl or t in known or t in defined_operator_names or t in keywords or t in intrinsics:
+                if t in decl_type_names or t in known_decl or t in known or t in defined_operator_names or t in keywords or t in intrinsics:
                     continue
                 if re.fullmatch(r"[de]\d*", t):
                     continue
@@ -873,12 +956,12 @@ def validate_fortran_basic_statements(text: str, *, std: str = "") -> List[str]:
                 errs.append(f"line {lineno}: unexpected end program")
             continue
         m_fun = re.match(
-            rf"^(?:(?:pure|elemental|impure|recursive|module)\s+)*(?:(?:integer(?:\s*\([^)]*\))?|real(?:\s*\([^)]*\))?|logical|{_CHAR_DECL_RE}|complex(?:\s*\([^)]*\))?|double\s+precision)\s+)?function\s+[a-z_]\w*(?:\s*\([^)]*\))?\s*(?:result\s*\(\s*[a-z_]\w*\s*\))?\s*$",
+            rf"^(?:{_FUNC_HDR_PREFIX_RE})function\s+[a-z_]\w*(?:\s*\([^)]*\))?\s*(?:result\s*\(\s*[a-z_]\w*\s*\))?\s*$",
             low,
         )
         if m_fun:
             m_name = re.match(
-                rf"^(?:(?:pure|elemental|impure|recursive|module)\s+)*(?:(?:integer(?:\s*\([^)]*\))?|real(?:\s*\([^)]*\))?|logical|{_CHAR_DECL_RE}|complex(?:\s*\([^)]*\))?|double\s+precision)\s+)?function\s+([a-z_]\w*)\b",
+                rf"^(?:{_FUNC_HDR_PREFIX_RE})function\s+([a-z_]\w*)\b",
                 low,
             )
             if m_name:
@@ -897,7 +980,7 @@ def validate_fortran_basic_statements(text: str, *, std: str = "") -> List[str]:
                 errs.append(f"line {lineno}: unexpected end function")
             continue
         m_sub = re.match(
-            r"^(?:(?:pure|elemental|impure|recursive|module)\s+)*subroutine\s+([a-z_]\w*)(?:\s*\([^)]*\))?\s*$",
+            rf"^(?:{_FUNC_HDR_PREFIX_RE})subroutine\s+([a-z_]\w*)(?:\s*\([^)]*\))?\s*$",
             low,
         )
         if m_sub:
@@ -998,7 +1081,7 @@ def validate_fortran_basic_statements(text: str, *, std: str = "") -> List[str]:
             if not unit_stack:
                 in_implicit_main = True
             continue
-        if re.match(r"^deallocate\s*\(\s*[a-z_]\w*(?:\s*,\s*[a-z_]\w*)*\s*\)\s*$", low):
+        if re.match(rf"^deallocate\s*\(\s*{_ALLOCATABLE_REF_RE}(?:\s*,\s*(?:{_ALLOCATABLE_REF_RE}|(?:stat|errmsg)\s*=\s*[^,()]+))*\s*\)\s*$", low):
             if not unit_stack:
                 in_implicit_main = True
             continue
@@ -1082,7 +1165,7 @@ def validate_fortran_basic_statements(text: str, *, std: str = "") -> List[str]:
             if not unit_stack:
                 in_implicit_main = True
             continue
-        if re.match(r"^if\s*\(\s*allocated\s*\(\s*[a-z_]\w*\s*\)\s*\)\s*deallocate\s*\(\s*[a-z_]\w*(?:\s*,\s*[a-z_]\w*)*\s*\)\s*$", low):
+        if re.match(rf"^if\s*\(\s*allocated\s*\(\s*{_ALLOCATABLE_REF_RE}\s*\)\s*\)\s*deallocate\s*\(\s*{_ALLOCATABLE_REF_RE}(?:\s*,\s*(?:{_ALLOCATABLE_REF_RE}|(?:stat|errmsg)\s*=\s*[^,()]+))*\s*\)\s*$", low):
             if not unit_stack:
                 in_implicit_main = True
             continue
@@ -1114,7 +1197,19 @@ def validate_fortran_basic_statements(text: str, *, std: str = "") -> List[str]:
             if not unit_stack:
                 in_implicit_main = True
             continue
+        if re.match(r"^dimension(?:\s*::\s*|\s+).+$", low):
+            if not unit_stack:
+                in_implicit_main = True
+            continue
+        if re.match(r"^external(?:\s*::\s*|\s+).+$", low):
+            if not unit_stack:
+                in_implicit_main = True
+            continue
         if re.match(r'^print\s*\*\s*$', low):
+            if not unit_stack:
+                in_implicit_main = True
+            continue
+        if re.match(r'^print\s*(?:\([^)]*\)|"(?:[^"]|"")*"|\'(?:[^\']|\'\')*\')\s*$', low):
             if not unit_stack:
                 in_implicit_main = True
             continue
@@ -1135,6 +1230,18 @@ def validate_fortran_basic_statements(text: str, *, std: str = "") -> List[str]:
                 in_implicit_main = True
             continue
         if re.match(r"^where\s*\(.+\)\s+.+$", low):
+            if not unit_stack:
+                in_implicit_main = True
+            continue
+        if re.match(r"^where\s*\(.+\)\s*$", low):
+            if not unit_stack:
+                in_implicit_main = True
+            continue
+        if re.match(r"^else\s*where(?:\s*\(.+\))?\s*$", low):
+            if not unit_stack:
+                in_implicit_main = True
+            continue
+        if re.match(r"^end\s*where\s*$", low):
             if not unit_stack:
                 in_implicit_main = True
             continue
@@ -2981,12 +3088,13 @@ def simplify_real_int_casts_in_mixed_expr(lines: List[str]) -> List[str]:
 
 
 _END_PROGRAM_UNIT_RE = re.compile(r"^\s*end\s+(program|function|subroutine)\b", re.IGNORECASE)
+_ALLOCATABLE_REF_RE = r"[a-z_]\w*(?:\s*%\s*[a-z_]\w*)*"
 _DEALLOC_SIMPLE_RE = re.compile(
-    r"^\s*deallocate\s*\(\s*[a-z_]\w*(?:\s*,\s*[a-z_]\w*)*\s*\)\s*$",
+    rf"^\s*deallocate\s*\(\s*{_ALLOCATABLE_REF_RE}(?:\s*,\s*(?:{_ALLOCATABLE_REF_RE}|(?:stat|errmsg)\s*=\s*[^,()]+))*\s*\)\s*$",
     re.IGNORECASE,
 )
 _IF_ALLOC_DEALLOC_RE = re.compile(
-    r"^\s*if\s*\(\s*allocated\s*\(\s*[a-z_]\w*\s*\)\s*\)\s*deallocate\s*\(\s*[a-z_]\w*(?:\s*,\s*[a-z_]\w*)*\s*\)\s*$",
+    rf"^\s*if\s*\(\s*allocated\s*\(\s*{_ALLOCATABLE_REF_RE}\s*\)\s*\)\s*deallocate\s*\(\s*{_ALLOCATABLE_REF_RE}(?:\s*,\s*(?:{_ALLOCATABLE_REF_RE}|(?:stat|errmsg)\s*=\s*[^,()]+))*\s*\)\s*$",
     re.IGNORECASE,
 )
 
@@ -6045,7 +6153,11 @@ def parse_procedures(lines: List[str]) -> List[Procedure]:
 
         m_start = PROC_START_RE.match(low)
         if m_start:
-            attrs = set(m_start.group("prefix").split()) if m_start.group("prefix") else set()
+            attrs = {
+                tok.lower()
+                for tok in (m_start.group("prefix") or "").split()
+                if tok.lower() in {"pure", "elemental", "impure", "recursive", "module"}
+            }
             parent = stack[-1].name if stack else None
             dummy_names = parse_arglist(m_start.group("arglist"))
             m_result = re.search(r"\bresult\s*\(\s*([a-z][a-z0-9_]*)\s*\)", low, re.IGNORECASE)
