@@ -7405,6 +7405,9 @@ def _rewrite_rank1_view_expr(
     assumed_extents: Optional[Dict[str, List[str]]],
     proc_arg_extent_names: Optional[Dict[str, List[List[str]]]],
 ) -> Optional[tuple[str, str, str]]:
+    scalar_call_repls: Dict[str, str] = {}
+    scalar_call_seq = 0
+
     def _is_string_like_expr_local(text: str) -> bool:
         t = text.strip()
         if _is_fortran_string_literal(t):
@@ -7445,6 +7448,19 @@ def _rewrite_rank1_view_expr(
     )
     if direct_term is not None:
         return direct_term
+    top_call = _match_whole_name_call(expr_rw.strip())
+    if top_call is not None:
+        top_sig = _infer_actual_signature(expr_rw.strip(), vars_map, real_type)
+        top_name = top_call[0].lower()
+        top_args = [x.strip() for x in _split_args_top_level(top_call[1]) if x.strip()]
+        top_resolved = _resolve_generic_proc_name(top_name, top_args, vars_map, real_type)
+        top_known_proc = (_proc_result_var(top_resolved) is not None) or bool(_ACTIVE_GENERIC_BINDINGS.get(top_name))
+        if (
+            top_sig is not None
+            and (not top_sig[1] or top_sig[2] != 1)
+            and (top_name in _SCALAR_REDUCTION_INTRINSICS or top_known_proc)
+        ):
+            return None
 
     def _rewrite_ctor_views(text: str) -> Optional[str]:
         nonlocal base_extent, base_ctype
@@ -7559,14 +7575,60 @@ def _rewrite_rank1_view_expr(
         return "".join(out_parts)
 
     def _rw(name: str, inner: str) -> Optional[str]:
-        nonlocal base_extent, base_ctype
+        nonlocal base_extent, base_ctype, scalar_call_seq
+        call_text = f"{name}({inner})"
         # Scalar-reducing intrinsics return a scalar even when their argument is an array.
         # Convert the whole call to C now so that _rewrite_named_calls does NOT recurse into
         # the inner argument and incorrectly expand array sections element-wise.
-        if name.lower() in _SCALAR_REDUCTION_INTRINSICS:
-            return _convert_expr(f"{name}({inner})", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+        lname = name.lower()
+        if lname in _SCALAR_REDUCTION_INTRINSICS:
+            marker = f"__xf2c_scalar_call_{scalar_call_seq}__"
+            scalar_call_seq += 1
+            scalar_call_repls[marker] = _convert_expr(call_text, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return marker
+        if lname in {"fabs", "fabsf", "trim_s", "adjustl_s", "adjustr_s"}:
+            inner_view = _rewrite_rank1_view_expr(
+                inner,
+                idx_name,
+                vars_map,
+                real_type,
+                byref_scalars,
+                assumed_extents,
+                proc_arg_extent_names,
+            )
+            if inner_view is not None:
+                elem_inner, extent_inner, cty_inner = inner_view
+                if base_extent is None:
+                    base_extent = extent_inner
+                    base_ctype = cty_inner
+                else:
+                    extent_cmp = _simplify_int_expr_text(
+                        _convert_expr(extent_inner, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    ).replace(" ", "").lower()
+                    base_cmp = _simplify_int_expr_text(
+                        _convert_expr(base_extent, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    ).replace(" ", "").lower()
+                    if extent_cmp != base_cmp:
+                        extent_val = _eval_int_expr(extent_cmp)
+                        base_val = _eval_int_expr(base_cmp)
+                        if extent_val is not None and base_val is not None and extent_val != base_val:
+                            return None
+                return f"{name}({elem_inner})"
+        call_sig = _infer_actual_signature(call_text, vars_map, real_type)
+        resolved_name = _resolve_generic_proc_name(name, [inner], vars_map, real_type)
+        known_proc = (_proc_result_var(resolved_name) is not None) or bool(_ACTIVE_GENERIC_BINDINGS.get(lname))
+        if (
+            known_proc
+            and call_sig is not None
+            and (not call_sig[1] or call_sig[2] != 1)
+            and lname not in _ELEMENTAL_SCALAR_INTRINSICS
+        ):
+            marker = f"__xf2c_scalar_call_{scalar_call_seq}__"
+            scalar_call_seq += 1
+            scalar_call_repls[marker] = call_text
+            return marker
         term = _rank1_view_term(
-            f"{name}({inner})",
+            call_text,
             idx_name,
             vars_map,
             real_type,
@@ -7823,6 +7885,8 @@ def _rewrite_rank1_view_expr(
             return f"{name}({', '.join(rest0)})" if rest0 else f"{name}()"
 
         expr_rw = _rewrite_named_calls(expr_rw, _drop_extent_leading_arg)
+    for marker, scalar_c in scalar_call_repls.items():
+        expr_rw = expr_rw.replace(marker, scalar_c)
     elem_c = _convert_expr(
         expr_rw,
         vars_map,
@@ -9404,7 +9468,14 @@ def _rewrite_rank2_reduction_term(
             expr_rw,
             flags=re.IGNORECASE,
         )
-    return expr_rw
+    return _convert_expr(
+        expr_rw,
+        vars_map,
+        real_type,
+        byref_scalars,
+        assumed_extents,
+        proc_arg_extent_names,
+    )
 
 
 def _rewrite_assumed_shape_calls(
@@ -11646,6 +11717,17 @@ def _convert_expr(
                         return "1.0f"
                     if t0.startswith("integer"):
                         return "1"
+            m_len_trim_arr = re.match(r"^\s*len_trim\s*\(\s*([a-z_]\w*)\s*\)\s*$", arg0s, re.IGNORECASE)
+            if m_len_trim_arr:
+                arr = m_len_trim_arr.group(1).lower()
+                v = vars_map.get(arr)
+                if v is not None and v.is_array and (v.ctype or "").lower() == "char *":
+                    dparts = _resolved_dim_parts(v, arr, assumed_extents)
+                    if len(dparts) == 1:
+                        n1 = _dim_product_from_parts(dparts, vars_map, real_type, byref_scalars, assumed_extents)
+                        if nm == "product":
+                            return f"({{ int __red = 1; for (int i_red = 0; i_red < ({n1}); ++i_red) __red *= len_trim_s({arr}[i_red]); __red; }})"
+                        return f"({{ int __red = 0; for (int i_red = 0; i_red < ({n1}); ++i_red) __red += len_trim_s({arr}[i_red]); __red; }})"
             m_arr = re.fullmatch(r"[a-z_]\w*", arg0s, re.IGNORECASE)
             if m_arr:
                 arr = m_arr.group(0).lower()
@@ -26511,17 +26593,27 @@ def _transpile_unit(
                     same_shape = False
                     rhs_ref_parts = None
                     if rhs_array_names:
-                        rv0 = vars_map_work.get(rhs_array_names[0])
+                        ref_name = None
+                        for an_ref in rhs_array_names:
+                            vv_ref = vars_map_work.get(an_ref)
+                            if vv_ref is not None and len(_resolved_dim_parts(vv_ref, an_ref, assumed_extents)) == len(lhs_parts_resolved):
+                                ref_name = an_ref
+                                break
+                        if ref_name is None:
+                            ref_name = rhs_array_names[0]
+                        rv0 = vars_map_work.get(ref_name)
                         if rv0 is not None:
-                            rhs_ref_parts = _resolved_dim_parts(rv0, rhs_array_names[0], assumed_extents)
+                            rhs_ref_parts = _resolved_dim_parts(rv0, ref_name, assumed_extents)
                         if lv_arr.is_allocatable:
                             same_shape = bool(rhs_ref_parts) and all(
                                 (
                                     vars_map_work.get(an) is not None
+                                and len(_resolved_dim_parts(vars_map_work.get(an), an, assumed_extents)) == len(rhs_ref_parts)
                                 and tuple(p.replace(" ", "").lower() for p in _resolved_dim_parts(vars_map_work.get(an), an, assumed_extents))
                                 == tuple(p.replace(" ", "").lower() for p in rhs_ref_parts)
                             )
                             for an in rhs_array_names
+                            if len(_resolved_dim_parts(vars_map_work.get(an), an, assumed_extents)) == len(rhs_ref_parts)
                         )
                         elif not lv_arr.is_pointer:
                             lhs_shape = tuple(
@@ -26531,23 +26623,90 @@ def _transpile_unit(
                             same_shape = all(
                                 (
                                     vars_map_work.get(an) is not None
+                                    and len(_resolved_dim_parts(vars_map_work.get(an), an, assumed_extents)) == len(lhs_parts_resolved)
                                     and tuple(
                                         _convert_expr(p, vars_map_work, real_type, byref_scalars, assumed_extents, proc_arg_extent_names).replace(" ", "").lower()
                                         for p in _resolved_dim_parts(vars_map_work.get(an), an, assumed_extents)
                                     ) == lhs_shape
                                 )
                                 for an in rhs_array_names
+                                if len(_resolved_dim_parts(vars_map_work.get(an), an, assumed_extents)) == len(lhs_parts_resolved)
                             )
                         else:
                             lhs_shape = tuple(p.replace(" ", "").lower() for p in lhs_parts_resolved)
                             same_shape = all(
                                 (
                                     vars_map_work.get(an) is not None
+                                    and len(_resolved_dim_parts(vars_map_work.get(an), an, assumed_extents)) == len(lhs_parts_resolved)
                                     and tuple(p.replace(" ", "").lower() for p in _resolved_dim_parts(vars_map_work.get(an), an, assumed_extents)) == lhs_shape
                                 )
                                 for an in rhs_array_names
+                                if len(_resolved_dim_parts(vars_map_work.get(an), an, assumed_extents)) == len(lhs_parts_resolved)
                             )
                     if (not explicit_subscript) and same_shape:
+                        if len(lhs_parts_resolved) == 2:
+                            rhs_elem2 = _rewrite_rank2_reduction_term(
+                                rhs_expr_work,
+                                1,
+                                "j_fill",
+                                "i_fill",
+                                vars_map_work,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
+                            if rhs_elem2 is not None:
+                                lhs_d1_expr = _convert_expr(
+                                    lhs_parts_resolved[0],
+                                    vars_map,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                    proc_arg_extent_names,
+                                )
+                                lhs_d2_expr = _convert_expr(
+                                    lhs_parts_resolved[1],
+                                    vars_map,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                    proc_arg_extent_names,
+                                )
+                                if lv_arr.is_allocatable or lv_arr.is_pointer:
+                                    shp_c = [_convert_expr(p, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names) for p in (rhs_ref_parts or lhs_parts_resolved)]
+                                    nfill = _dim_product_from_parts(
+                                        shp_c,
+                                        vars_map,
+                                        real_type,
+                                        byref_scalars,
+                                        assumed_extents,
+                                    )
+                                    if lv_arr.is_allocatable:
+                                        out.append(" " * indent + f"if ({lhs_nm_arr}) free({lhs_nm_arr});")
+                                        out.append(" " * indent + f"{lhs_nm_arr} = ({lv_arr.ctype}*) malloc(sizeof({lv_arr.ctype}) * ({nfill}));")
+                                        out.append(" " * indent + f"if (!{lhs_nm_arr} && ({nfill}) > 0) {fail_stmt}")
+                                    ext_vals = shp_c
+                                    for k, en in enumerate(_alloc_extent_names(lhs_nm_arr, 2)):
+                                        out.append(" " * indent + f"{en} = {ext_vals[k]};")
+                                    lhs_d1_expr = ext_vals[0]
+                                    lhs_d2_expr = ext_vals[1]
+                                out.extend(pre_same_shape)
+                                out.append(" " * indent + f"for (int j_fill = 0; j_fill < {lhs_d2_expr}; ++j_fill) {{")
+                                out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < {lhs_d1_expr}; ++i_fill) {{")
+                                if (lv_arr.ctype or "").lower() == "char *":
+                                    if lhs_nm_arr == ret_name_c or lv_arr.is_allocatable or lv_arr.is_pointer or _is_assumed_shape(lv_arr.dim):
+                                        out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_arr}[i_fill + ({lhs_d1_expr}) * j_fill], {rhs_elem2});")
+                                    elif lv_arr.char_len:
+                                        out.append(" " * (indent + 6) + f"assign_str({lhs_nm_arr}[i_fill + ({lhs_d1_expr}) * j_fill], {_convert_expr(lv_arr.char_len, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)}, {rhs_elem2});")
+                                    else:
+                                        out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_arr}[i_fill + ({lhs_d1_expr}) * j_fill], {rhs_elem2});")
+                                else:
+                                    out.append(" " * (indent + 6) + f"{lhs_nm_arr}[i_fill + ({lhs_d1_expr}) * j_fill] = {rhs_elem2};")
+                                out.append(" " * (indent + 3) + "}")
+                                out.append(" " * indent + "}")
+                                out.extend(post_same_shape)
+                                continue
                         rank1_view = _rewrite_rank1_view_expr(
                             rhs_expr_work,
                             "i_fill",
