@@ -163,6 +163,20 @@ def _optional_char_actual_wrapper(expr: str, intent: Optional[str]) -> str:
     return f"((char*[]){{(char*)({expr})}})"
 
 
+_OMITTED_ACTUAL_SENTINEL = "__XF2C_OMITTED__"
+_CTOR_TEMP_COUNTER = 0
+
+
+def _is_omitted_actual(arg: str) -> bool:
+    return arg.strip() == _OMITTED_ACTUAL_SENTINEL
+
+
+def _next_ctor_tmp(base_name: str) -> str:
+    global _CTOR_TEMP_COUNTER
+    _CTOR_TEMP_COUNTER += 1
+    return f"__{base_name}_{_CTOR_TEMP_COUNTER}"
+
+
 def _convert_optional_call_expr_global(
     callee: str,
     raw_args: List[str],
@@ -196,7 +210,7 @@ def _convert_optional_call_expr_global(
         opt = opts[k] if k < len(opts) else False
         cty = _c_ctype_for_dummy(ctypes[k] if k < len(ctypes) else real_type, real_type)
         arrk = is_arr[k] if k < len(is_arr) else False
-        if k >= len(raw_args):
+        if k >= len(raw_args) or _is_omitted_actual(raw_args[k]):
             if k < len(extent_lists):
                 cargs.extend(["0"] * len(extent_lists[k]))
             cargs.append("NULL" if opt else "0")
@@ -582,6 +596,11 @@ def _infer_actual_signature(expr: str, vars_map: Dict[str, Var], real_type: str)
             if vv.is_logical:
                 return ("logical", bool(vv.is_array), rank)
             return ((vv.ctype or real_type).lower(), bool(vv.is_array), rank)
+    m_c_ctor = re.fullmatch(r"\(\s*([a-z_]\w*)\s*\)\s*\{.*\}", s, re.IGNORECASE | re.DOTALL)
+    if m_c_ctor:
+        cty = m_c_ctor.group(1).lower()
+        if cty in _ACTIVE_DERIVED_TYPES:
+            return (cty, False, 0)
     comp_sig = _derived_component_array_signature(s, vars_map, real_type)
     if comp_sig is not None:
         return comp_sig
@@ -643,6 +662,8 @@ def _infer_actual_signature(expr: str, vars_map: Dict[str, Var], real_type: str)
         return ("int", True, 1)
     if m_call:
         call_nm = m_call.group(1).lower()
+        if call_nm in _ACTIVE_DERIVED_TYPES:
+            return (call_nm, False, 0)
         if call_nm == "reshape":
             raw_args_reshape = [x.strip() for x in _split_args_top_level(m_call.group(2)) if x.strip()]
             if len(raw_args_reshape) >= 2:
@@ -3668,8 +3689,16 @@ def _expr_derived_type(expr: str, vars_map: Dict[str, Var]) -> Optional[str]:
             if cty in _ACTIVE_DERIVED_TYPES:
                 return cty
         return None
+    m_c_ctor = re.fullmatch(r"\(\s*([a-z_]\w*)\s*\)\s*\{.*\}", s, re.IGNORECASE | re.DOTALL)
+    if m_c_ctor:
+        cty = m_c_ctor.group(1).lower()
+        if cty in _ACTIVE_DERIVED_TYPES:
+            return cty
     m_call = re.fullmatch(r"([a-z_]\w*)\s*\((.*)\)", s, re.IGNORECASE)
     if m_call:
+        ctor_name = m_call.group(1).lower()
+        if ctor_name in _ACTIVE_DERIVED_TYPES:
+            return ctor_name
         call_args = [x.strip() for x in _split_args_top_level(m_call.group(2)) if x.strip()]
         callee = _resolve_generic_proc_name(m_call.group(1), call_args, vars_map, "float")
         rv = _proc_result_var(callee)
@@ -3731,6 +3760,40 @@ def _resolve_type_bound_proc_name(
 
 
 def _rewrite_type_bound_calls(expr: str, vars_map: Dict[str, Var], real_type: str) -> str:
+    def _positionalize_bound_actuals(proc_name: str, args: List[str]) -> List[str]:
+        if not any(re.match(r'^\s*[a-z_]\w*\s*=', a, re.IGNORECASE) for a in args):
+            return list(args)
+        arg_names = _ACTIVE_PROC_ARG_NAMES.get(proc_name.lower(), [])
+        if len(arg_names) <= 1:
+            return list(args)
+        tail_names = arg_names[1:]
+        ordered: List[Optional[str]] = [None] * len(tail_names)
+        next_pos = 0
+        extras: List[str] = []
+        for a in args:
+            m_kw = re.match(r'^\s*([a-z_]\w*)\s*=\s*(.+)$', a, re.IGNORECASE)
+            if m_kw:
+                key = m_kw.group(1).lower()
+                if key in tail_names:
+                    ordered[tail_names.index(key)] = m_kw.group(2).strip()
+                    continue
+            while next_pos < len(ordered) and ordered[next_pos] is not None:
+                next_pos += 1
+            if next_pos < len(ordered):
+                ordered[next_pos] = a.strip()
+                next_pos += 1
+            else:
+                extras.append(a.strip())
+        last_present = -1
+        for i, val in enumerate(ordered):
+            if val is not None:
+                last_present = i
+        ordered_text = [
+            (val if val is not None else _OMITTED_ACTUAL_SENTINEL)
+            for val in ordered[: last_present + 1]
+        ]
+        return ordered_text + extras
+
     def _rewrite_bound_self_arg(obj_expr: str, proc_name: Optional[str] = None) -> str:
         obj_rw = _rewrite_type_bound_calls(obj_expr, vars_map, real_type)
         m_id = re.fullmatch(r"([a-z_]\w*)", obj_expr.strip(), re.IGNORECASE)
@@ -3806,8 +3869,10 @@ def _rewrite_type_bound_calls(expr: str, vars_map: Dict[str, Var], real_type: st
                         raw_args = _split_args_top_level(inner) if inner.strip() else []
                         proc_name = _resolve_type_bound_proc_name(obj_expr, method_name, raw_args, vars_map, real_type)
                         if proc_name:
+                            raw_args = _positionalize_bound_actuals(proc_name, raw_args)
                             obj_rw = _rewrite_bound_self_arg(obj_expr, proc_name)
-                            call_args = f"{obj_rw}, {inner_rw}" if inner_rw.strip() else obj_rw
+                            inner_pos = ", ".join(raw_args)
+                            call_args = f"{obj_rw}, {inner_pos}" if inner_pos.strip() else obj_rw
                             out.append(f"{_c_proc_name(proc_name)}({call_args})")
                             i = close_pos + 1
                             rewritten = True
@@ -3841,26 +3906,91 @@ def _emit_allocatable_component_array_ctor(
     byref_scalars: set[str],
     assumed_extents: Dict[str, List[str]],
     proc_arg_extent_names: Dict[str, List[List[str]]],
+    fail_stmt: str,
 ) -> bool:
     if (not _is_allocatable_derived_field(fld_spec)) or _derived_field_rank(fld_spec) != 1:
         return False
     base = _derived_field_base_ctype(fld_spec)
-    comp_expr = f"{comp_parent_expr}.{fld_name}"
-    n_ctor = len([x for x in ctor_items if x.strip()])
+    parent_text = comp_parent_expr.strip()
+    if parent_text.endswith(f".{fld_name}") or parent_text.endswith(f"->{fld_name}"):
+        comp_expr = parent_text
+    else:
+        comp_expr = f"{parent_text}.{fld_name}"
+    ctor_items_nz = [x.strip() for x in ctor_items if x.strip()]
+    ctor_count_terms = [
+        _array_constructor_item_count_expr(
+            _parse_implied_do_item(raw) if raw else raw,
+            vars_map,
+            real_type,
+            byref_scalars,
+            assumed_extents,
+            proc_arg_extent_names,
+        )
+        for raw in ctor_items_nz
+    ]
+    ctor_alloc_terms = [
+        _array_constructor_item_alloc_bound_expr(
+            _parse_implied_do_item(raw) if raw else raw,
+            vars_map,
+            real_type,
+            byref_scalars,
+            assumed_extents,
+            proc_arg_extent_names,
+        )
+        for raw in ctor_items_nz
+    ]
+    n_ctor = _sum_count_terms(ctor_alloc_terms) if ctor_alloc_terms else "0"
     out.append(' ' * indent + f'if ({comp_expr}) free({comp_expr});')
     if base == 'char *':
-        out.append(' ' * indent + f'{comp_expr} = (char**) malloc(sizeof(char*) * {n_ctor});')
+        out.append(' ' * indent + f'{comp_expr} = (char**) calloc(({n_ctor}), sizeof(char*));')
     else:
         out.append(' ' * indent + f'{comp_expr} = ({base}*) malloc(sizeof({base}) * {n_ctor});')
-    out.append(' ' * indent + f'if (!{comp_expr} && {n_ctor} > 0) return 1;')
-    out.append(' ' * indent + f'{_derived_alloc_field_extent_exprs(comp_expr, fld_name, 1)[0]} = {n_ctor};')
-    for k, it in enumerate([x.strip() for x in ctor_items if x.strip()]):
+    out.append(' ' * indent + f'if (!{comp_expr} && {n_ctor} > 0) {fail_stmt}')
+    lhs_extent = _derived_alloc_field_extent_exprs(comp_expr, fld_name, 1)[0]
+    out.append(' ' * indent + f'{lhs_extent} = {n_ctor};')
+    fill_name = _next_ctor_tmp("ctor_fill")
+    out.append(' ' * indent + f'int {fill_name} = 0;')
+    loop_seq = 0
+    for it in ctor_items_nz:
+        cv = _convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+        if cv == comp_expr:
+            idx_name = f"__ctor_i_{loop_seq}"
+            loop_seq += 1
+            out.append(' ' * indent + f'for (int {idx_name} = 0; {idx_name} < {lhs_extent}; ++{idx_name}) {{')
+            if base == 'char *':
+                out.append(' ' * (indent + 3) + f'assign_str_alloc(&{comp_expr}[{fill_name}], {comp_expr}[{idx_name}]);')
+            else:
+                out.append(' ' * (indent + 3) + f'{comp_expr}[{fill_name}] = {comp_expr}[{idx_name}];')
+            out.append(' ' * (indent + 3) + f'{fill_name} += 1;')
+            out.append(' ' * indent + '}')
+            continue
+        rhs_view = _rewrite_rank1_view_expr(
+            it,
+            "__ctor_i",
+            vars_map,
+            real_type,
+            byref_scalars,
+            assumed_extents,
+            proc_arg_extent_names,
+        )
+        if rhs_view is not None:
+            rhs_elem, rhs_extent, _ = rhs_view
+            idx_name = f"__ctor_i_{loop_seq}"
+            loop_seq += 1
+            rhs_elem = re.sub(r"\b__ctor_i\b", idx_name, rhs_elem)
+            out.append(' ' * indent + f'for (int {idx_name} = 0; {idx_name} < ({rhs_extent}); ++{idx_name}) {{')
+            if base == 'char *':
+                out.append(' ' * (indent + 3) + f'assign_str_alloc(&{comp_expr}[{fill_name}], {rhs_elem});')
+            else:
+                out.append(' ' * (indent + 3) + f'{comp_expr}[{fill_name}] = {rhs_elem};')
+            out.append(' ' * (indent + 3) + f'{fill_name} += 1;')
+            out.append(' ' * indent + '}')
+            continue
         if base == 'char *':
-            cv = _convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-            out.append(' ' * indent + f'{comp_expr}[{k}] = strdup({cv});')
+            out.append(' ' * indent + f'assign_str_alloc(&{comp_expr}[{fill_name}], {cv});')
         else:
-            cv = _convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-            out.append(' ' * indent + f'{comp_expr}[{k}] = {cv};')
+            out.append(' ' * indent + f'{comp_expr}[{fill_name}] = {cv};')
+        out.append(' ' * indent + f'{fill_name} += 1;')
     return True
 
 
@@ -5294,7 +5424,7 @@ def _emit_whole_array_constructor_assignments(
     proc_arg_extent_names: Optional[Dict[str, List[List[str]]]],
     use_heap_string_slots: bool = False,
 ) -> None:
-    fill_name = "__ctor_fill"
+    fill_name = _next_ctor_tmp("ctor_fill")
     loop_seq = 0
     char_len_expr = None
     if lhs_var.char_len:
@@ -7245,6 +7375,40 @@ def _section_shape_exprs(
     return out
 
 
+def _extract_operator_bindings(text: str) -> Dict[str, List[str]]:
+    out: Dict[str, List[str]] = {}
+    lines = text.splitlines()
+    interface_depth = 0
+    current_op: Optional[str] = None
+    for raw in lines:
+        line = _strip_comment(raw).strip()
+        if not line:
+            continue
+        low = line.lower()
+        if low.startswith("interface"):
+            interface_depth += 1
+            if interface_depth == 1:
+                m = re.match(r"(?i)^interface\s+operator\s*\(([^)]*)\)\s*$", line)
+                if m:
+                    current_op = m.group(1).strip().lower()
+            continue
+        if low.startswith("end interface"):
+            if interface_depth == 1:
+                current_op = None
+            interface_depth = max(0, interface_depth - 1)
+            continue
+        if interface_depth == 1 and current_op:
+            m = re.match(r"(?i)^module\s+procedure\s+(.+)$", line)
+            if m:
+                names = [x.strip().lower() for x in _split_args_top_level(m.group(1)) if x.strip()]
+                if names:
+                    out.setdefault(current_op, [])
+                    for name in names:
+                        if name not in out[current_op]:
+                            out[current_op].append(name)
+    return out
+
+
 def _derived_component_array_signature(
     expr: str,
     vars_map: Dict[str, Var],
@@ -7499,6 +7663,8 @@ def _rewrite_rank1_view_expr(
 ) -> Optional[tuple[str, str, str]]:
     scalar_call_repls: Dict[str, str] = {}
     scalar_call_seq = 0
+    if _is_fortran_string_literal(expr.strip()):
+        return None
 
     def _is_string_like_expr_local(text: str) -> bool:
         t = text.strip()
@@ -15111,6 +15277,13 @@ def _transpile_unit(
             if v.is_param and (not v.is_array) and v.init is not None
         }
     derived_type_ranges = _local_derived_type_index_ranges(unit) if local_derived_types else []
+    explicit_local_names = _explicit_declared_names_in_unit(unit)
+    local_field_names: set[str] = set()
+    for _dt_fields in local_derived_types.values():
+        for _fld_name, _fld_spec in _dt_fields:
+            local_field_names.add(_fld_name.lower())
+    leaked_field_names = local_field_names - explicit_local_names
+    blocked_field_names = set(local_field_names)
     global _ACTIVE_DERIVED_TYPES
     active_derived_types = dict(_ACTIVE_DERIVED_TYPES)
     active_derived_types.update(local_derived_types)
@@ -15242,6 +15415,7 @@ def _transpile_unit(
         arg_names_lower = {a.lower() for a in unit.get("args", [])}
         predeclared_names: set[str] = set()
         predecl_skip = set(arg_names_lower)
+        predecl_skip.update(blocked_field_names)
         if ret_name:
             predecl_skip.add(ret_name)
         elif unit_name_l:
@@ -15289,6 +15463,7 @@ def _transpile_unit(
                     else:
                         out.append(" " * indent + f"{ret_var.ctype} {ret_name_c};")
         skip_names = set(arg_names_lower)
+        skip_names.update(blocked_field_names)
         if ret_name:
             skip_names.add(ret_name)
         elif unit_name_l:
@@ -15364,6 +15539,7 @@ def _transpile_unit(
             for k, en in enumerate(exts, start=1):
                 out.append(" " * indent + f"/* {en}: extent of {arr_name} (dimension {k}) */")
         arg_names_lower = {a.lower() for a in unit.get("args", [])}
+        arg_names_lower.update(blocked_field_names)
         for nm, v in _ordered_local_decl_items(vars_map, arg_names_lower):
             if v.comment:
                 out.append(" " * indent + f"/* {nm}: {v.comment} */")
@@ -15399,7 +15575,8 @@ def _transpile_unit(
         saw_random = any(re.match(r"^\s*call\s+random_number\s*\(", _strip_comment(ln).strip(), re.IGNORECASE) for ln in unit["body_lines"])
         if saw_random and not _CURRENT_FILE_HAS_EXPLICIT_RANDOM_SEED:
             out.append(" " * indent + "gfortran_random_seed_default_i4();")
-        for nm, v in _ordered_local_decl_items(vars_map):
+        main_skip_names = set(blocked_field_names)
+        for nm, v in _ordered_local_decl_items(vars_map, main_skip_names):
             if v.comment:
                 out.append(" " * indent + f"/* {nm}: {v.comment} */")
             out.append(" " * indent + _emit_decl(nm, v, vars_map, real_type, True, assumed_extents=assumed_extents))
@@ -15407,6 +15584,8 @@ def _transpile_unit(
                 for en in _alloc_extent_names(nm, max(1, len(_dim_parts(v.dim)))):
                     out.append(" " * indent + f"int {en} = 0;")
         for nm, v in vars_map.items():
+            if nm in blocked_field_names:
+                continue
             if v.is_array:
                 if v.is_module_var:
                     continue
@@ -15580,7 +15759,7 @@ def _transpile_unit(
             opt = opts[k] if k < len(opts) else False
             cty = _c_ctype_for_dummy(ctypes[k] if k < len(ctypes) else real_type, real_type)
             arrk = is_arr[k] if k < len(is_arr) else False
-            if k >= len(raw_args):
+            if k >= len(raw_args) or _is_omitted_actual(raw_args[k]):
                 if k < len(extent_lists):
                     cargs.extend(["0"] * len(extent_lists[k]))
                 cargs.append("NULL" if opt else "0")
@@ -17242,7 +17421,7 @@ def _transpile_unit(
                     post_call: List[str] = []
                     n_expected = max(len(modes), len(opts))
                     for k in range(n_expected):
-                        if k >= len(fargs):
+                        if k >= len(fargs) or _is_omitted_actual(fargs[k]):
                             exts = extent_lists[k] if k < len(extent_lists) else []
                             cargs.extend(["0"] * len(exts))
                             cargs.append("NULL" if (k < len(opts) and opts[k]) else "0")
@@ -17640,7 +17819,7 @@ def _transpile_unit(
             post_call: List[str] = []
             n_expected = max(len(modes), len(opts), len(fargs))
             for k in range(n_expected):
-                if k >= len(fargs):
+                if k >= len(fargs) or _is_omitted_actual(fargs[k]):
                     exts = extent_lists[k] if k < len(extent_lists) else []
                     cargs.extend(["0"] * len(exts))
                     if k < len(opts) and opts[k]:
@@ -21098,7 +21277,7 @@ def _transpile_unit(
                                 n_expected_arr = max(len(modes_arr), len(opts_arr), len(ctypes_arr), len(is_arrs_arr), len(raw_args))
                                 for k in range(n_expected_arr):
                                     exts = extent_lists[k] if k < len(extent_lists) else []
-                                    if k >= len(raw_args):
+                                    if k >= len(raw_args) or _is_omitted_actual(raw_args[k]):
                                         cargs.extend(["0"] * len(exts))
                                         cargs.append("NULL" if (k < len(opts_arr) and opts_arr[k]) else "0")
                                         continue
@@ -23729,6 +23908,7 @@ def _transpile_unit(
                         byref_scalars,
                         assumed_extents,
                         proc_arg_extent_names,
+                        fail_stmt,
                     ):
                         continue
             if '%' in lhs_raw:
@@ -23770,6 +23950,93 @@ def _transpile_unit(
                                 out.append(" " * (indent + 3) + f"assign_str_alloc(&{lhs_comp_c}[i_fill], {rhs_ptr}[i_fill]);")
                             else:
                                 out.append(" " * (indent + 3) + f"{lhs_comp_c}[i_fill] = {rhs_ptr}[i_fill];")
+                            out.append(" " * indent + "}")
+                            continue
+            m_lhs_comp_cols = re.match(
+                r"^\s*([a-z_]\w*(?:%[a-z_]\w*)+)\s*\(\s*:\s*,\s*([^)]+)\s*\)\s*$",
+                lhs_raw,
+                re.IGNORECASE,
+            )
+            m_lhs_comp_rows = re.match(
+                r"^\s*([a-z_]\w*(?:%[a-z_]\w*)+)\s*\(\s*([^)]+)\s*,\s*:\s*\)\s*$",
+                lhs_raw,
+                re.IGNORECASE,
+            )
+            if m_lhs_comp_cols or m_lhs_comp_rows:
+                comp_raw = (m_lhs_comp_cols.group(1) if m_lhs_comp_cols else m_lhs_comp_rows.group(1)).strip()
+                comp_parts = [x.strip().lower() for x in comp_raw.split('%') if x.strip()]
+                if len(comp_parts) >= 2:
+                    fld_name = comp_parts[-1]
+                    fld_spec = _derived_field_spec(comp_parts[0], comp_parts[1:], vars_map)
+                    if fld_spec is not None and _is_allocatable_derived_field(fld_spec) and _derived_field_rank(fld_spec) == 2:
+                        lhs_comp_c = _convert_expr(comp_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        lhs_exts = _derived_alloc_field_extent_exprs(lhs_comp_c, fld_name, 2)
+                        fld_base = (_derived_field_base_ctype(fld_spec) or real_type)
+                        rhs_temp = _rank1_actual_temp_info(
+                            rhs_raw,
+                            "p_fill",
+                            vars_map,
+                            real_type,
+                            fld_base,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        )
+                        rhs_view = None if rhs_temp is not None else _rewrite_rank1_view_expr(
+                            rhs_raw,
+                            "p_fill",
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        )
+                        if rhs_temp is not None or rhs_view is not None:
+                            out.append(" " * indent + "{")
+                            rhs_extent = None
+                            rhs_elem = None
+                            tmp_rhs = "__rhs_tmp"
+                            rhs_copy_extent = None
+                            if rhs_temp is not None:
+                                kind_tag, rhs_decl_cty, rhs_extent, rhs_payload = rhs_temp
+                                out.append(" " * (indent + 3) + f"{rhs_decl_cty} *{tmp_rhs} = ({rhs_decl_cty}*) malloc(sizeof({rhs_decl_cty}) * ({rhs_extent}));")
+                                out.append(" " * (indent + 3) + f"if (!{tmp_rhs} && ({rhs_extent}) > 0) {fail_stmt}")
+                                if kind_tag == "pack":
+                                    src_elem, mask_elem = rhs_payload.split('@@', 1)
+                                    idx_n = _new_tmp_name("p_pack")
+                                    fill_n = f"__pack_fill_{idx_n}"
+                                    src_elem = re.sub(r"\bp_fill\b", idx_n, src_elem)
+                                    mask_elem = re.sub(r"\bp_fill\b", idx_n, mask_elem)
+                                    out.append(" " * (indent + 3) + f"int {fill_n} = 0;")
+                                    out.append(" " * (indent + 3) + f"for (int {idx_n} = 0; {idx_n} < ({rhs_extent}); ++{idx_n}) {{")
+                                    out.append(" " * (indent + 6) + f"if ({mask_elem}) {tmp_rhs}[{fill_n}++] = {src_elem};")
+                                    out.append(" " * (indent + 3) + "}")
+                                    rhs_copy_extent = fill_n
+                                else:
+                                    out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < ({rhs_extent}); ++p_fill) {tmp_rhs}[p_fill] = {rhs_payload};")
+                                    rhs_copy_extent = rhs_extent
+                                rhs_elem = f"{tmp_rhs}[p_fill]"
+                            else:
+                                rhs_elem, rhs_extent, _ = rhs_view
+                                rhs_copy_extent = rhs_extent
+                            if m_lhs_comp_cols:
+                                jcol_c = _convert_expr(m_lhs_comp_cols.group(2), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < ({rhs_copy_extent}); ++p_fill) {{")
+                                if fld_base.lower() == "char *":
+                                    out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_comp_c}[p_fill + ({lhs_exts[0]}) * (({jcol_c}) - 1)], {rhs_elem});")
+                                else:
+                                    out.append(" " * (indent + 6) + f"{lhs_comp_c}[p_fill + ({lhs_exts[0]}) * (({jcol_c}) - 1)] = {rhs_elem};")
+                                out.append(" " * (indent + 3) + "}")
+                            else:
+                                irow_c = _convert_expr(m_lhs_comp_rows.group(2), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < ({rhs_copy_extent}); ++p_fill) {{")
+                                if fld_base.lower() == "char *":
+                                    out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_comp_c}[(({irow_c}) - 1) + ({lhs_exts[0]}) * p_fill], {rhs_elem});")
+                                else:
+                                    out.append(" " * (indent + 6) + f"{lhs_comp_c}[(({irow_c}) - 1) + ({lhs_exts[0]}) * p_fill] = {rhs_elem};")
+                                out.append(" " * (indent + 3) + "}")
+                            if rhs_temp is not None:
+                                out.append(" " * (indent + 3) + f"free({tmp_rhs});")
                             out.append(" " * indent + "}")
                             continue
             m_lhs_whole_comp_sec = re.match(r"^([a-z_]\w*)$", lhs_raw, re.IGNORECASE)
@@ -26269,12 +26536,39 @@ def _transpile_unit(
                                 if shape_ok and base_extent is not None and rank1_arrays:
                                     src_elem = src_raw
                                     mask_elem = mask_raw
+                                    src_ptr_name: Optional[str] = None
+                                    src_extent_name: Optional[str] = None
+                                    src_sig_cty, src_sig_is_arr, src_sig_rank = _infer_actual_signature(src_raw, vars_map, real_type)
+                                    if src_sig_is_arr and src_sig_rank == 1 and not any(
+                                        re.search(rf"\b{re.escape(an)}\b", src_raw, flags=re.IGNORECASE) for an in rank1_arrays
+                                    ):
+                                        src_extent_args_pack, src_carg_pack = _expand_assumed_shape_actual_arg(
+                                            src_raw,
+                                            ["1"],
+                                            vars_map,
+                                            real_type,
+                                            lv_arr.ctype or real_type,
+                                            byref_scalars,
+                                            assumed_extents,
+                                            proc_arg_extent_names,
+                                        )
+                                        if src_extent_args_pack:
+                                            src_extent_name = "__src_pack_n"
+                                            src_ptr_name = "__src_pack"
+                                            base_extent = src_extent_args_pack[0]
                                     for an in sorted(rank1_arrays, key=len, reverse=True):
                                         src_elem = re.sub(rf"\b{re.escape(an)}\b", f"{an}[i_fill]", src_elem, flags=re.IGNORECASE)
                                         mask_elem = re.sub(rf"\b{re.escape(an)}\b", f"{an}[i_fill]", mask_elem, flags=re.IGNORECASE)
-                                    src_c = _convert_expr(src_elem, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                    src_c = (
+                                        f"{src_ptr_name}[i_fill]"
+                                        if src_ptr_name is not None
+                                        else _convert_expr(src_elem, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                    )
                                     mask_c = _convert_expr(mask_elem, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                                     out.append(" " * indent + "{")
+                                    if src_ptr_name is not None and src_extent_name is not None:
+                                        out.append(" " * (indent + 3) + f"int {src_extent_name} = {base_extent};")
+                                        out.append(" " * (indent + 3) + f"{lv_arr.ctype} *{src_ptr_name} = {src_carg_pack};")
                                     out.append(" " * (indent + 3) + "int pack_n = 0;")
                                     out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < ({base_extent}); ++i_fill) if ({mask_c}) ++pack_n;")
                                     if lv_arr.is_allocatable:
@@ -26289,6 +26583,8 @@ def _transpile_unit(
                                     out.append(" " * (indent + 9) + "++j_fill;")
                                     out.append(" " * (indent + 6) + "}")
                                     out.append(" " * (indent + 3) + "}")
+                                    if src_ptr_name is not None:
+                                        out.append(" " * (indent + 3) + f"free({src_ptr_name});")
                                     out.append(" " * indent + "}")
                                     continue
                     rhs_view = _rewrite_rank1_view_expr(
@@ -26637,7 +26933,7 @@ def _transpile_unit(
                             n_expected = max(len(extent_lists), len(ctypes_call), len(opts_call), len(modes_call), len(is_arr_call), len(raw_args))
                             for k in range(n_expected):
                                 exts = extent_lists[k] if k < len(extent_lists) else []
-                                if k >= len(raw_args):
+                                if k >= len(raw_args) or _is_omitted_actual(raw_args[k]):
                                     cargs.extend(["0"] * len(exts))
                                     cargs.append("NULL" if (k < len(opts_call) and opts_call[k]) else "0")
                                     continue
@@ -27161,7 +27457,7 @@ def _transpile_unit(
                             n_expected_arr = max(len(modes_arr), len(opts_arr), len(ctypes_arr), len(is_arrs_arr), len(raw_args_arr))
                             for k in range(n_expected_arr):
                                 exts = extent_lists_arr[k] if k < len(extent_lists_arr) else []
-                                if k >= len(raw_args_arr):
+                                if k >= len(raw_args_arr) or _is_omitted_actual(raw_args_arr[k]):
                                     cargs_arr.extend(["0"] * len(exts))
                                     cargs_arr.append("NULL" if (k < len(opts_arr) and opts_arr[k]) else "0")
                                     continue
@@ -27954,7 +28250,7 @@ def _transpile_unit(
                     n_expected = max(len(extent_lists), len(ctypes_call), len(opts_call), len(modes_call), len(is_arr_call), len(raw_args))
                     for k in range(n_expected):
                         exts = extent_lists[k] if k < len(extent_lists) else []
-                        if k >= len(raw_args):
+                        if k >= len(raw_args) or _is_omitted_actual(raw_args[k]):
                             cargs.extend(["0"] * len(exts))
                             cargs.append("NULL" if (k < len(opts_call) and opts_call[k]) else "0")
                             continue
@@ -28284,7 +28580,7 @@ def _transpile_unit(
                         n_expected_arr = max(len(modes_arr), len(opts_arr), len(ctypes_arr), len(is_arrs_arr))
                         for k in range(n_expected_arr):
                             exts = extent_lists_arr[k] if k < len(extent_lists_arr) else []
-                            if k >= len(raw_args_arr):
+                            if k >= len(raw_args_arr) or _is_omitted_actual(raw_args_arr[k]):
                                 cargs_arr.extend(["0"] * len(exts))
                                 cargs_arr.append("NULL" if (k < len(opts_arr) and opts_arr[k]) else "0")
                                 continue
@@ -28665,6 +28961,8 @@ def _transpile_unit(
         out.append("}")
     else:
         for nm, v in vars_map.items():
+            if nm in blocked_field_names:
+                continue
             if v.is_module_var:
                 continue
             if v.is_array and ((v.is_allocatable) or (unit["kind"] == "program" and _main_fixed_array_uses_heap(v))):
@@ -28867,9 +29165,13 @@ def _enclosing_module_name_for_unit(unit: Dict[str, object]) -> Optional[str]:
 def _explicit_declared_names_in_unit(unit: Dict[str, object]) -> set[str]:
     names: set[str] = set()
     body_lines_in: List[str] = list(unit.get("body_lines", []))
+    type_ranges = _local_derived_type_index_ranges(unit)
     merged_body_lines: List[str] = []
     i_merge = 0
     while i_merge < len(body_lines_in):
+        if _index_in_ranges(i_merge, type_ranges):
+            i_merge += 1
+            continue
         raw_merge = str(body_lines_in[i_merge])
         code_merge = _strip_comment(raw_merge).rstrip()
         merged = raw_merge
@@ -28877,6 +29179,8 @@ def _explicit_declared_names_in_unit(unit: Dict[str, object]) -> set[str]:
             j_merge = i_merge
             pieces = [code_merge.rstrip()]
             while j_merge + 1 < len(body_lines_in):
+                if _index_in_ranges(j_merge + 1, type_ranges):
+                    break
                 next_code = _strip_comment(str(body_lines_in[j_merge + 1])).strip()
                 if not next_code:
                     j_merge += 1
@@ -30034,6 +30338,7 @@ def transpile_fortran_to_c(
     type_bound_bindings = _extract_type_bound_bindings(text)
     type_bound_generic_bindings = _extract_type_bound_generic_bindings(text)
     type_bound_write_bindings = _extract_type_bound_write_bindings(text)
+    operator_bindings_raw = _extract_operator_bindings(text)
 
     global _ACTIVE_DERIVED_TYPES, _ACTIVE_PROC_RESULTS, _ACTIVE_GENERIC_BINDINGS, _ACTIVE_OPERATOR_BINDINGS, _ACTIVE_TYPE_BOUND_BINDINGS, _ACTIVE_TYPE_BOUND_GENERIC_BINDINGS, _ACTIVE_TYPE_BOUND_WRITE_BINDINGS, _ACTIVE_PROC_ARG_CTYPES, _ACTIVE_PROC_ARG_IS_ARRAY, _ACTIVE_PROC_ARG_ASSUMED_RANKS, _ACTIVE_PROC_ARG_MODES, _ACTIVE_PROC_ARG_OPTIONAL, _ACTIVE_PROC_ARG_INTENTS, _ACTIVE_PROC_ARG_NAMES, _ACTIVE_PROC_IS_ELEMENTAL, _ACTIVE_C_PROC_NAMES, _ACTIVE_CURRENT_MODULE, _ACTIVE_CURRENT_UNIT
     _ACTIVE_DERIVED_TYPES = dict(global_derived_types)
@@ -30044,6 +30349,12 @@ def transpile_fortran_to_c(
         for k, v in generic_interfaces.items()
         if re.match(r"^operator\s*\([^)]*\)\s*$", k, re.IGNORECASE)
     }
+    for op_sym, procs in operator_bindings_raw.items():
+        bucket = _ACTIVE_OPERATOR_BINDINGS.setdefault(op_sym.lower(), [])
+        for proc in procs:
+            proc_l = proc.lower()
+            if proc_l not in bucket:
+                bucket.append(proc_l)
     _ACTIVE_TYPE_BOUND_BINDINGS = {
         dt.lower(): {name.lower(): proc.lower() for name, proc in methods.items()}
         for dt, methods in type_bound_bindings.items()
