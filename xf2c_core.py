@@ -7324,6 +7324,11 @@ def _rank1_view_term(
             if m_name_comp:
                 nm = m_name_comp.group(0).lower()
                 vv = vars_map.get(nm)
+                if vv is not None and (not vv.is_array):
+                    fld_last = parts_comp[-1]
+                    extent_exprs = _derived_alloc_field_extent_exprs(f"{nm}{field_suffix}", fld_last, 1)
+                    if extent_exprs:
+                        return f"{nm}{field_suffix}[{idx_name}]", extent_exprs[0], comp_sig[0]
                 if vv is not None and vv.is_array:
                     dps = _resolved_dim_parts(vv, nm, assumed_extents)
                     if len(dps) == 1:
@@ -11683,6 +11688,60 @@ def _convert_expr(
                 pos, op = hit
                 lhs_raw = arg0[:pos].strip()
                 rhs_raw = arg0[pos + len(op):].strip()
+                lhs_view = _rewrite_rank1_view_expr(
+                    lhs_raw,
+                    "i_red",
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                )
+                rhs_view = _rewrite_rank1_view_expr(
+                    rhs_raw,
+                    "i_red",
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                )
+                if lhs_view is not None or rhs_view is not None:
+                    lhs_elem = lhs_view[0] if lhs_view is not None else _convert_expr(
+                        lhs_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names
+                    )
+                    rhs_elem = rhs_view[0] if rhs_view is not None else _convert_expr(
+                        rhs_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names
+                    )
+                    red_extent = lhs_view[1] if lhs_view is not None else rhs_view[1]
+                    lhs_sig_raw = _infer_actual_signature(lhs_raw, vars_map, real_type)
+                    rhs_sig_raw = _infer_actual_signature(rhs_raw, vars_map, real_type)
+                    resolved = None
+                    for cand in _ACTIVE_OPERATOR_BINDINGS.get(op, []):
+                        exp_ctys = _ACTIVE_PROC_ARG_CTYPES.get(cand, [])
+                        exp_is_array = _ACTIVE_PROC_ARG_IS_ARRAY.get(cand, [])
+                        if len(exp_ctys) != 2:
+                            continue
+                        if any(bool(x) for x in exp_is_array[:2]):
+                            continue
+                        lhs_cty = lhs_sig_raw[0] if lhs_sig_raw is not None else real_type
+                        rhs_cty = rhs_sig_raw[0] if rhs_sig_raw is not None else real_type
+                        if _compatibility_score(lhs_cty, exp_ctys[0]) < 0:
+                            continue
+                        if _compatibility_score(rhs_cty, exp_ctys[1]) < 0:
+                            continue
+                        resolved = cand
+                        break
+                    if resolved:
+                        red_extent_c = _convert_expr(
+                            red_extent,
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        )
+                        return f"({{ int red = 0; for(int i_red = 0; i_red < ({red_extent_c}); ++i_red) if({resolved}({lhs_elem}, {rhs_elem})) {{ red = 1; break; }} red; }})"
                 lhs_v = vars_map.get(lhs_raw.lower()) if re.fullmatch(r"[a-z_]\w*", lhs_raw, re.IGNORECASE) else None
                 rhs_v = vars_map.get(rhs_raw.lower()) if re.fullmatch(r"[a-z_]\w*", rhs_raw, re.IGNORECASE) else None
                 arr_v = None
@@ -13349,6 +13408,30 @@ def _ordered_local_decl_items(
     return items
 
 
+def _emit_local_decl_stmt(
+    nm: str,
+    v: Var,
+    vars_map: Dict[str, Var],
+    real_type: str,
+    assumed_extents: Optional[Dict[str, List[str]]] = None,
+) -> str:
+    stmt = _emit_decl(nm, v, vars_map, real_type, False, assumed_extents=assumed_extents)
+    cty = (v.ctype or "").strip().lower()
+    scalar_builtin = {"int", "double", "float", "bool", "char *", "char*", "double complex", "float complex", "void"}
+    if (
+        (not v.is_array)
+        and (not v.is_param)
+        and (not v.is_external)
+        and (not v.is_pointer)
+        and cty
+        and cty not in scalar_builtin
+        and stmt.endswith(";")
+        and "=" not in stmt
+    ):
+        stmt = stmt[:-1] + " = {0};"
+    return stmt
+
+
 def _main_fixed_array_uses_heap(v: Var) -> bool:
     if (not v.is_array) or v.is_allocatable or v.is_pointer or v.init is not None:
         return False
@@ -14891,7 +14974,11 @@ def _transpile_unit(
         if use_implicit_result and implicit_result_name not in vars_map:
             vars_map[implicit_result_name] = Var(**ret_var.__dict__)
         ret_is_array = bool(ret_var.is_array)
-        fail_stmt = "return NULL;" if ret_is_array else "return 0;"
+        if ret_is_array:
+            fail_stmt = "return NULL;"
+        else:
+            ret_ct = (ret_var.ctype or "").strip()
+            fail_stmt = f"return ({ret_ct}){{0}};" if ret_ct and ret_ct.lower() not in {"int", "double", "float", "bool", "char *"} else "return 0;"
         args = []
         proc_name = str(unit.get("name", "")).lower()
         host_child_assoc = _ACTIVE_HOST_CHILD_VARS.get(int(unit.get("header_line_no", 0) or 0))
@@ -14990,7 +15077,12 @@ def _transpile_unit(
                 if (ret_var.ctype or "").lower() == "char *" and ret_var.char_len and (not ret_var.is_allocatable) and (not ret_var.is_pointer):
                     out.append(" " * indent + _emit_decl(ret_name_c, ret_var, vars_map, real_type, False, assumed_extents=assumed_extents))
                 else:
-                    out.append(" " * indent + f"{ret_var.ctype} {ret_name_c};")
+                    ret_cty = (ret_var.ctype or "").strip().lower()
+                    scalar_builtin = {"int", "double", "float", "bool", "char *", "char*", "double complex", "float complex", "void"}
+                    if ret_cty and ret_cty not in scalar_builtin:
+                        out.append(" " * indent + f"{ret_var.ctype} {ret_name_c} = {{0}};")
+                    else:
+                        out.append(" " * indent + f"{ret_var.ctype} {ret_name_c};")
         skip_names = set(arg_names_lower)
         if ret_name:
             skip_names.add(ret_name)
@@ -15002,7 +15094,7 @@ def _transpile_unit(
         for nm, v in _ordered_local_decl_items(vars_map, skip_names):
             if v.comment:
                 out.append(" " * indent + f"/* {nm}: {v.comment} */")
-            out.append(" " * indent + _emit_decl(nm, v, vars_map, real_type, False, assumed_extents=assumed_extents))
+            out.append(" " * indent + _emit_local_decl_stmt(nm, v, vars_map, real_type, assumed_extents=assumed_extents))
             if (v.is_allocatable or v.is_pointer) and v.is_array:
                 for en in _alloc_extent_names(nm, max(1, len(_dim_parts(v.dim)))):
                     out.append(" " * indent + f"int {en} = 0;")
@@ -15070,7 +15162,7 @@ def _transpile_unit(
         for nm, v in _ordered_local_decl_items(vars_map, arg_names_lower):
             if v.comment:
                 out.append(" " * indent + f"/* {nm}: {v.comment} */")
-            out.append(" " * indent + _emit_decl(nm, v, vars_map, real_type, False, assumed_extents=assumed_extents))
+            out.append(" " * indent + _emit_local_decl_stmt(nm, v, vars_map, real_type, assumed_extents=assumed_extents))
             if (v.is_allocatable or v.is_pointer) and v.is_array:
                 for en in _alloc_extent_names(nm, max(1, len(_dim_parts(v.dim)))):
                     out.append(" " * indent + f"int {en} = 0;")
@@ -23769,44 +23861,45 @@ def _transpile_unit(
                                 rhs = _convert_expr(rhs_expr_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                                 nname = _alloc_len_name(lhs_nm)
                                 self_ref = lhs_nm in rhs_tokens
+                                sec_len_tmp = "__xf2c_sec_len_tmp"
                                 out.append(" " * indent + "{")
-                                out.append(" " * (indent + 3) + "int __n_tmp = 0;")
+                                out.append(" " * (indent + 3) + f"int {sec_len_tmp} = 0;")
                                 out.append(" " * (indent + 3) + f"if ({st0} > 0) {{")
-                                out.append(" " * (indent + 6) + f"for (int i_fill = {lo0}; i_fill <= {hi0}; i_fill += {st0}) ++__n_tmp;")
+                                out.append(" " * (indent + 6) + f"for (int i_fill = {lo0}; i_fill <= {hi0}; i_fill += {st0}) ++{sec_len_tmp};")
                                 out.append(" " * (indent + 3) + "} else {")
-                                out.append(" " * (indent + 6) + f"for (int i_fill = {lo0}; i_fill >= {hi0}; i_fill += {st0}) ++__n_tmp;")
+                                out.append(" " * (indent + 6) + f"for (int i_fill = {lo0}; i_fill >= {hi0}; i_fill += {st0}) ++{sec_len_tmp};")
                                 out.append(" " * (indent + 3) + "}")
                                 if self_ref:
                                     if (lv0.ctype or "").lower() == "char *":
-                                        out.append(" " * (indent + 3) + "char **__rhs_tmp = (char**) malloc(sizeof(char*) * __n_tmp);")
-                                        out.append(" " * (indent + 3) + f"if (!__rhs_tmp && __n_tmp > 0) {fail_stmt}")
-                                        out.append(" " * (indent + 3) + "for (int p_fill = 0; p_fill < __n_tmp; ++p_fill) __rhs_tmp[p_fill] = NULL;")
-                                        out.append(" " * (indent + 3) + "for (int p_fill = 0; p_fill < __n_tmp; ++p_fill) {")
+                                        out.append(" " * (indent + 3) + f"char **__rhs_tmp = (char**) malloc(sizeof(char*) * {sec_len_tmp});")
+                                        out.append(" " * (indent + 3) + f"if (!__rhs_tmp && {sec_len_tmp} > 0) {fail_stmt}")
+                                        out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < {sec_len_tmp}; ++p_fill) __rhs_tmp[p_fill] = NULL;")
+                                        out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < {sec_len_tmp}; ++p_fill) {{")
                                         out.append(" " * (indent + 6) + f"assign_str_alloc(&__rhs_tmp[p_fill], {rhs});")
                                         out.append(" " * (indent + 3) + "}")
                                         out.append(" " * (indent + 3) + f"if ({lhs_nm}) free_str_array({lhs_nm}, {nname});")
                                         out.append(" " * (indent + 3) + f"{lhs_nm} = __rhs_tmp;")
                                     else:
-                                        out.append(" " * (indent + 3) + f"{lv0.ctype} *__rhs_tmp = ({lv0.ctype}*) malloc(sizeof({lv0.ctype}) * __n_tmp);")
-                                        out.append(" " * (indent + 3) + f"if (!__rhs_tmp && __n_tmp > 0) {fail_stmt}")
-                                        out.append(" " * (indent + 3) + "for (int p_fill = 0; p_fill < __n_tmp; ++p_fill) {")
+                                        out.append(" " * (indent + 3) + f"{lv0.ctype} *__rhs_tmp = ({lv0.ctype}*) malloc(sizeof({lv0.ctype}) * {sec_len_tmp});")
+                                        out.append(" " * (indent + 3) + f"if (!__rhs_tmp && {sec_len_tmp} > 0) {fail_stmt}")
+                                        out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < {sec_len_tmp}; ++p_fill) {{")
                                         out.append(" " * (indent + 6) + f"__rhs_tmp[p_fill] = {rhs};")
                                         out.append(" " * (indent + 3) + "}")
                                         out.append(" " * (indent + 3) + f"if ({lhs_nm}) free({lhs_nm});")
                                         out.append(" " * (indent + 3) + f"{lhs_nm} = __rhs_tmp;")
-                                    out.append(" " * (indent + 3) + f"{nname} = __n_tmp;")
+                                    out.append(" " * (indent + 3) + f"{nname} = {sec_len_tmp};")
                                 else:
                                     if (lv0.ctype or "").lower() == "char *":
                                         out.append(" " * (indent + 3) + f"if ({lhs_nm}) free_str_array({lhs_nm}, {nname});")
-                                        out.append(" " * (indent + 3) + f"{lhs_nm} = (char**) malloc(sizeof(char*) * __n_tmp);")
-                                        out.append(" " * (indent + 3) + f"if (!{lhs_nm} && __n_tmp > 0) {fail_stmt}")
-                                        out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < __n_tmp; ++p_fill) {lhs_nm}[p_fill] = NULL;")
+                                        out.append(" " * (indent + 3) + f"{lhs_nm} = (char**) malloc(sizeof(char*) * {sec_len_tmp});")
+                                        out.append(" " * (indent + 3) + f"if (!{lhs_nm} && {sec_len_tmp} > 0) {fail_stmt}")
+                                        out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < {sec_len_tmp}; ++p_fill) {lhs_nm}[p_fill] = NULL;")
                                     else:
                                         out.append(" " * (indent + 3) + f"if ({lhs_nm}) free({lhs_nm});")
-                                        out.append(" " * (indent + 3) + f"{lhs_nm} = ({lv0.ctype}*) malloc(sizeof({lv0.ctype}) * __n_tmp);")
-                                        out.append(" " * (indent + 3) + f"if (!{lhs_nm} && __n_tmp > 0) {fail_stmt}")
-                                    out.append(" " * (indent + 3) + f"{nname} = __n_tmp;")
-                                    out.append(" " * (indent + 3) + "for (int p_fill = 0; p_fill < __n_tmp; ++p_fill) {")
+                                        out.append(" " * (indent + 3) + f"{lhs_nm} = ({lv0.ctype}*) malloc(sizeof({lv0.ctype}) * {sec_len_tmp});")
+                                        out.append(" " * (indent + 3) + f"if (!{lhs_nm} && {sec_len_tmp} > 0) {fail_stmt}")
+                                    out.append(" " * (indent + 3) + f"{nname} = {sec_len_tmp};")
+                                    out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < {sec_len_tmp}; ++p_fill) {{")
                                     if (lv0.ctype or "").lower() == "char *":
                                         out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm}[p_fill], {rhs});")
                                     else:
@@ -25362,6 +25455,68 @@ def _transpile_unit(
                         base_ext_sec = _dim_extent_expr(d0, vars_map, real_type, byref_scalars, assumed_extents)
                         hi = f"(({base_lo_sec}) + ({base_ext_sec}) - 1)"
                     st = _convert_expr(st_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    temp_info = _rank1_actual_temp_info(
+                        rhs_raw,
+                        "p_fill",
+                        vars_map,
+                        real_type,
+                        lv_sec.ctype,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+                    if temp_info is not None:
+                        kind_tag, rhs_decl_cty, rhs_extent, rhs_payload = temp_info
+                        tmp_rhs = "__rhs_tmp"
+                        out.append(" " * indent + "{")
+                        out.append(" " * (indent + 3) + f"{rhs_decl_cty} *{tmp_rhs} = ({rhs_decl_cty}*) malloc(sizeof({rhs_decl_cty}) * ({rhs_extent}));")
+                        out.append(" " * (indent + 3) + f"if (!{tmp_rhs} && ({rhs_extent}) > 0) {fail_stmt}")
+                        if kind_tag == "pack":
+                            src_elem, mask_elem = rhs_payload.split("@@", 1)
+                            idx_n = _new_tmp_name("p_pack")
+                            fill_n = f"__pack_fill_{idx_n}"
+                            src_elem = re.sub(r"\bp_fill\b", idx_n, src_elem)
+                            mask_elem = re.sub(r"\bp_fill\b", idx_n, mask_elem)
+                            out.append(" " * (indent + 3) + f"int {fill_n} = 0;")
+                            out.append(" " * (indent + 3) + f"for (int {idx_n} = 0; {idx_n} < ({rhs_extent}); ++{idx_n}) {{")
+                            out.append(" " * (indent + 6) + f"if ({mask_elem}) {tmp_rhs}[{fill_n}++] = {src_elem};")
+                            out.append(" " * (indent + 3) + "}")
+                            rhs_copy_extent = fill_n
+                        else:
+                            out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < ({rhs_extent}); ++p_fill) {tmp_rhs}[p_fill] = {rhs_payload};")
+                            rhs_copy_extent = rhs_extent
+                        out.append(" " * (indent + 3) + f"if ({st} > 0) {{")
+                        out.append(" " * (indent + 6) + f"for (int i_fill = {lo}, p_fill = 0; p_fill < ({rhs_copy_extent}); i_fill += {st}, ++p_fill) {{")
+                        if (lv_sec.ctype or "").lower() == "char *":
+                            if lhs_nm_sec == ret_name_c:
+                                out.append(" " * (indent + 9) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {tmp_rhs}[p_fill]);")
+                            elif lv_sec.is_allocatable or _is_assumed_shape(lv_sec.dim):
+                                out.append(" " * (indent + 9) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {tmp_rhs}[p_fill]);")
+                            elif lv_sec.char_len:
+                                out.append(" " * (indent + 9) + f"assign_str({lhs_nm_sec}[i_fill - 1], {_simplify_int_expr_text(lv_sec.char_len)}, {tmp_rhs}[p_fill]);")
+                            else:
+                                out.append(" " * (indent + 9) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {tmp_rhs}[p_fill]);")
+                        else:
+                            out.append(" " * (indent + 9) + f"{lhs_nm_sec}[i_fill - 1] = {tmp_rhs}[p_fill];")
+                        out.append(" " * (indent + 6) + "}")
+                        out.append(" " * (indent + 3) + "} else {")
+                        out.append(" " * (indent + 6) + f"for (int i_fill = {lo}, p_fill = 0; p_fill < ({rhs_copy_extent}); i_fill += {st}, ++p_fill) {{")
+                        if (lv_sec.ctype or "").lower() == "char *":
+                            if lhs_nm_sec == ret_name_c:
+                                out.append(" " * (indent + 9) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {tmp_rhs}[p_fill]);")
+                            elif lv_sec.is_allocatable or _is_assumed_shape(lv_sec.dim):
+                                out.append(" " * (indent + 9) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {tmp_rhs}[p_fill]);")
+                            elif lv_sec.char_len:
+                                out.append(" " * (indent + 9) + f"assign_str({lhs_nm_sec}[i_fill - 1], {_simplify_int_expr_text(lv_sec.char_len)}, {tmp_rhs}[p_fill]);")
+                            else:
+                                out.append(" " * (indent + 9) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {tmp_rhs}[p_fill]);")
+                        else:
+                            out.append(" " * (indent + 9) + f"{lhs_nm_sec}[i_fill - 1] = {tmp_rhs}[p_fill];")
+                        out.append(" " * (indent + 6) + "}")
+                        out.append(" " * (indent + 3) + "}")
+                        out.append(" " * (indent + 3) + f"free({tmp_rhs});")
+                        out.append(" " * indent + "}")
+                        continue
                     rhs_view = _rewrite_rank1_view_expr(
                         rhs_raw,
                         "p_fill",
@@ -27123,12 +27278,273 @@ def _transpile_unit(
                         out.extend(post_same_shape)
                         continue
             m_lhs_name = re.match(r"^([a-z_]\w*)$", lhs_raw, re.IGNORECASE)
+            if m_lhs_name:
+                lhs_nm = m_lhs_name.group(1).lower()
+                lv = vars_map.get(lhs_nm)
+                if lv is not None and lv.is_array:
+                    rhs_comp_sig = _derived_component_array_signature(
+                        rhs_raw,
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+                    lhs_rank_ctor = max(1, len(_resolved_dim_parts(lv, lhs_nm, assumed_extents)))
+                    if (
+                        rhs_comp_sig is not None
+                        and rhs_comp_sig[1]
+                        and rhs_comp_sig[2] == lhs_rank_ctor
+                        and re.fullmatch(r"\s*[a-z_]\w*(?:%[a-z_]\w*)+\s*", rhs_raw, re.IGNORECASE)
+                    ):
+                        rhs_c_ctor = _convert_expr(
+                            rhs_raw,
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        )
+                        fld_last_ctor = rhs_raw.split("%")[-1].strip().lower()
+                        rhs_exts_ctor = _derived_alloc_field_extent_exprs(rhs_c_ctor, fld_last_ctor, lhs_rank_ctor)
+                        lhs_exts_ctor = _alloc_extent_names(lhs_nm, lhs_rank_ctor)
+                        rhs_total_ctor = _extent_product_from_exprs(rhs_exts_ctor)
+                        if lv.is_allocatable or lv.is_pointer:
+                            out.append(" " * indent + f"if ({lhs_nm}) free({lhs_nm});")
+                            if (lv.ctype or "").lower() == "char *":
+                                out.append(" " * indent + f"{lhs_nm} = (char**) malloc(sizeof(char*) * ({rhs_total_ctor}));")
+                            elif (lv.ctype or "").lower() in _ACTIVE_DERIVED_TYPES:
+                                out.append(" " * indent + f"{lhs_nm} = ({lv.ctype}*) calloc(({rhs_total_ctor}), sizeof({lv.ctype}));")
+                            else:
+                                out.append(" " * indent + f"{lhs_nm} = ({lv.ctype}*) malloc(sizeof({lv.ctype}) * ({rhs_total_ctor}));")
+                            out.append(" " * indent + f"if (!{lhs_nm} && ({rhs_total_ctor}) > 0) {fail_stmt}")
+                        for k_ctor, en_ctor in enumerate(lhs_exts_ctor):
+                            out.append(" " * indent + f"{en_ctor} = {rhs_exts_ctor[k_ctor]};")
+                        out.append(" " * indent + f"for (int i_fill = 0; i_fill < {rhs_total_ctor}; ++i_fill) {{")
+                        if (lv.ctype or "").lower() == "char *":
+                            out.append(" " * (indent + 3) + f"assign_str_alloc(&{lhs_nm}[i_fill], {rhs_c_ctor}[i_fill]);")
+                        else:
+                            out.append(" " * (indent + 3) + f"{lhs_nm}[i_fill] = {rhs_c_ctor}[i_fill];")
+                        out.append(" " * indent + "}")
+                        continue
             m_rhs_call = re.match(r"^([a-z_]\w*)\s*\((.*)\)\s*$", rhs_raw, re.IGNORECASE)
             if m_lhs_name and m_rhs_call:
                 lhs_nm = m_lhs_name.group(1).lower()
-                raw_args = _split_args_top_level(m_rhs_call.group(2).strip()) if m_rhs_call.group(2).strip() else []
-                callee = _resolve_generic_proc_name(m_rhs_call.group(1), raw_args, vars_map, real_type)
                 lv = vars_map.get(lhs_nm)
+                ctor_nm = m_rhs_call.group(1).lower()
+                raw_args = _split_args_top_level(m_rhs_call.group(2).strip()) if m_rhs_call.group(2).strip() else []
+                if (
+                    lv is not None
+                    and (not lv.is_array)
+                    and ((lv.ctype or "").lower() == ctor_nm)
+                    and ctor_nm in _ACTIVE_DERIVED_TYPES
+                ):
+                    ctor_fields = _ACTIVE_DERIVED_TYPES.get(ctor_nm, [])
+                    ctor_named: Dict[str, str] = {}
+                    ctor_positional: List[str] = []
+                    field_names_l = {fld.lower() for fld, _ in ctor_fields}
+                    for arg_ctor in raw_args:
+                        m_kw_ctor = re.match(r"^\s*([a-z_]\w*)\s*=\s*(.*)$", arg_ctor, re.IGNORECASE)
+                        if m_kw_ctor and m_kw_ctor.group(1).lower() in field_names_l:
+                            ctor_named[m_kw_ctor.group(1).lower()] = m_kw_ctor.group(2).strip()
+                        else:
+                            ctor_positional.append(arg_ctor)
+                    pos_idx_ctor = 0
+                    for fld_name, fld_spec in ctor_fields:
+                        rhs_fld = ctor_named.get(fld_name.lower())
+                        if rhs_fld is None and pos_idx_ctor < len(ctor_positional):
+                            rhs_fld = ctor_positional[pos_idx_ctor]
+                            pos_idx_ctor += 1
+                        if rhs_fld is None:
+                            continue
+                        fld_rank = _derived_field_rank(fld_spec)
+                        fld_base = (_derived_field_base_ctype(fld_spec) or real_type).lower()
+                        lhs_comp = f"{lhs_nm}.{fld_name}"
+                        if fld_rank == 0:
+                            rhs_c = _convert_expr(
+                                rhs_fld,
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
+                            if fld_base == "char *":
+                                out.append(" " * indent + f"assign_str_alloc(&{lhs_comp}, {rhs_c});")
+                            else:
+                                out.append(" " * indent + f"{lhs_comp} = {rhs_c};")
+                            continue
+                        m_rows_all_ctor = re.match(
+                            r"^\s*([a-z_]\w*(?:%[a-z_]\w*)+)\s*\(\s*([a-z_]\w*)\s*,\s*:\s*\)\s*$",
+                            rhs_fld,
+                            re.IGNORECASE,
+                        )
+                        m_cols_all_ctor = re.match(
+                            r"^\s*([a-z_]\w*(?:%[a-z_]\w*)+)\s*\(\s*:\s*,\s*([a-z_]\w*)\s*\)\s*$",
+                            rhs_fld,
+                            re.IGNORECASE,
+                        )
+                        m_vecsub_ctor = re.match(
+                            r"^\s*([a-z_]\w*(?:%[a-z_]\w*)+)\s*\(\s*([a-z_]\w*)\s*\)\s*$",
+                            rhs_fld,
+                            re.IGNORECASE,
+                        )
+                        if fld_rank == 1 and m_vecsub_ctor:
+                            base_expr_ctor = m_vecsub_ctor.group(1).strip()
+                            idx_nm_ctor = m_vecsub_ctor.group(2).lower()
+                            idx_v_ctor = vars_map.get(idx_nm_ctor)
+                            idx_n_ctor = (
+                                _alloc_extent_names(idx_nm_ctor, 1)[0]
+                                if idx_v_ctor is not None and (idx_v_ctor.is_allocatable or idx_v_ctor.is_pointer)
+                                else _dim_product_expr(
+                                    (idx_v_ctor.dim if idx_v_ctor is not None else "1"),
+                                    vars_map,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                )
+                            )
+                            base_c_ctor = _convert_expr(
+                                base_expr_ctor,
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
+                            lhs_exts_ctor = _derived_alloc_field_extent_exprs(lhs_nm, fld_name, 1)
+                            out.append(" " * indent + f"if ({lhs_comp}) free({lhs_comp});")
+                            if fld_base == "char *":
+                                out.append(" " * indent + f"{lhs_comp} = (char**) malloc(sizeof(char*) * ({idx_n_ctor}));")
+                            else:
+                                out.append(" " * indent + f"{lhs_comp} = ({fld_base}*) malloc(sizeof({fld_base}) * ({idx_n_ctor}));")
+                            out.append(" " * indent + f"if (!{lhs_comp} && ({idx_n_ctor}) > 0) {fail_stmt}")
+                            out.append(" " * indent + f"{lhs_exts_ctor[0]} = {idx_n_ctor};")
+                            out.append(" " * indent + f"for (int i_fill = 0; i_fill < ({idx_n_ctor}); ++i_fill) {{")
+                            if fld_base == "char *":
+                                out.append(
+                                    " " * (indent + 3)
+                                    + f"assign_str_alloc(&{lhs_comp}[i_fill], {base_c_ctor}[{idx_nm_ctor}[i_fill] - 1]);"
+                                )
+                            else:
+                                out.append(
+                                    " " * (indent + 3)
+                                    + f"{lhs_comp}[i_fill] = {base_c_ctor}[{idx_nm_ctor}[i_fill] - 1];"
+                                )
+                            out.append(" " * indent + "}")
+                            continue
+                        if fld_rank == 2 and m_rows_all_ctor:
+                            base_expr_ctor = m_rows_all_ctor.group(1).strip()
+                            idx_nm_ctor = m_rows_all_ctor.group(2).lower()
+                            idx_v_ctor = vars_map.get(idx_nm_ctor)
+                            idx_n_ctor = (
+                                _alloc_extent_names(idx_nm_ctor, 1)[0]
+                                if idx_v_ctor is not None and (idx_v_ctor.is_allocatable or idx_v_ctor.is_pointer)
+                                else _dim_product_expr(
+                                    (idx_v_ctor.dim if idx_v_ctor is not None else "1"),
+                                    vars_map,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                )
+                            )
+                            base_c_ctor = _convert_expr(
+                                base_expr_ctor,
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
+                            fld_last_ctor = base_expr_ctor.split("%")[-1].strip().lower()
+                            base_exts_ctor = _derived_alloc_field_extent_exprs(base_c_ctor, fld_last_ctor, 2)
+                            lhs_exts_ctor = _derived_alloc_field_extent_exprs(lhs_nm, fld_name, 2)
+                            out.append(" " * indent + f"if ({lhs_comp}) free({lhs_comp});")
+                            out.append(" " * indent + f"{lhs_comp} = ({fld_base}*) malloc(sizeof({fld_base}) * ({idx_n_ctor}) * ({base_exts_ctor[1]}));")
+                            out.append(" " * indent + f"if (!{lhs_comp} && (({idx_n_ctor}) * ({base_exts_ctor[1]})) > 0) {fail_stmt}")
+                            out.append(" " * indent + f"{lhs_exts_ctor[0]} = {idx_n_ctor};")
+                            out.append(" " * indent + f"{lhs_exts_ctor[1]} = {base_exts_ctor[1]};")
+                            out.append(" " * indent + f"for (int j_fill = 0; j_fill < ({base_exts_ctor[1]}); ++j_fill) {{")
+                            out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < ({idx_n_ctor}); ++i_fill) {{")
+                            out.append(
+                                " " * (indent + 6)
+                                + f"{lhs_comp}[i_fill + ({idx_n_ctor}) * j_fill] = {base_c_ctor}[{idx_nm_ctor}[i_fill] - 1 + ({base_exts_ctor[0]}) * j_fill];"
+                            )
+                            out.append(" " * (indent + 3) + "}")
+                            out.append(" " * indent + "}")
+                            continue
+                        if fld_rank == 2 and m_cols_all_ctor:
+                            base_expr_ctor = m_cols_all_ctor.group(1).strip()
+                            idx_nm_ctor = m_cols_all_ctor.group(2).lower()
+                            idx_v_ctor = vars_map.get(idx_nm_ctor)
+                            idx_n_ctor = (
+                                _alloc_extent_names(idx_nm_ctor, 1)[0]
+                                if idx_v_ctor is not None and (idx_v_ctor.is_allocatable or idx_v_ctor.is_pointer)
+                                else _dim_product_expr(
+                                    (idx_v_ctor.dim if idx_v_ctor is not None else "1"),
+                                    vars_map,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                )
+                            )
+                            base_c_ctor = _convert_expr(
+                                base_expr_ctor,
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
+                            fld_last_ctor = base_expr_ctor.split("%")[-1].strip().lower()
+                            base_exts_ctor = _derived_alloc_field_extent_exprs(base_c_ctor, fld_last_ctor, 2)
+                            lhs_exts_ctor = _derived_alloc_field_extent_exprs(lhs_nm, fld_name, 2)
+                            out.append(" " * indent + f"if ({lhs_comp}) free({lhs_comp});")
+                            out.append(" " * indent + f"{lhs_comp} = ({fld_base}*) malloc(sizeof({fld_base}) * ({base_exts_ctor[0]}) * ({idx_n_ctor}));")
+                            out.append(" " * indent + f"if (!{lhs_comp} && (({base_exts_ctor[0]}) * ({idx_n_ctor})) > 0) {fail_stmt}")
+                            out.append(" " * indent + f"{lhs_exts_ctor[0]} = {base_exts_ctor[0]};")
+                            out.append(" " * indent + f"{lhs_exts_ctor[1]} = {idx_n_ctor};")
+                            out.append(" " * indent + f"for (int j_fill = 0; j_fill < ({idx_n_ctor}); ++j_fill) {{")
+                            out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < ({base_exts_ctor[0]}); ++i_fill) {{")
+                            out.append(
+                                " " * (indent + 6)
+                                + f"{lhs_comp}[i_fill + ({base_exts_ctor[0]}) * j_fill] = {base_c_ctor}[i_fill + ({base_exts_ctor[0]}) * ({idx_nm_ctor}[j_fill] - 1)];"
+                            )
+                            out.append(" " * (indent + 3) + "}")
+                            out.append(" " * indent + "}")
+                            continue
+                        rhs_exts, rhs_ptr = _expand_assumed_shape_actual_arg(
+                            rhs_fld,
+                            _derived_alloc_field_extent_exprs(lhs_nm, fld_name, fld_rank),
+                            vars_map,
+                            real_type,
+                            fld_base,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        )
+                        if not rhs_exts:
+                            continue
+                        rhs_total = _extent_product_from_exprs(rhs_exts)
+                        out.append(" " * indent + f"if ({lhs_comp}) free({lhs_comp});")
+                        if fld_base == "char *":
+                            out.append(" " * indent + f"{lhs_comp} = (char**) malloc(sizeof(char*) * ({rhs_total}));")
+                        else:
+                            if fld_base in _ACTIVE_DERIVED_TYPES:
+                                out.append(" " * indent + f"{lhs_comp} = ({fld_base}*) calloc(({rhs_total}), sizeof({fld_base}));")
+                            else:
+                                out.append(" " * indent + f"{lhs_comp} = ({fld_base}*) malloc(sizeof({fld_base}) * ({rhs_total}));")
+                        out.append(" " * indent + f"if (!{lhs_comp} && ({rhs_total}) > 0) {fail_stmt}")
+                        for k_ctor, en_ctor in enumerate(_derived_alloc_field_extent_exprs(lhs_nm, fld_name, fld_rank)):
+                            out.append(" " * indent + f"{en_ctor} = {rhs_exts[k_ctor]};")
+                        out.append(" " * indent + f"for (int i_fill = 0; i_fill < {rhs_total}; ++i_fill) {{")
+                        if fld_base == "char *":
+                            out.append(" " * (indent + 3) + f"assign_str_alloc(&{lhs_comp}[i_fill], {rhs_ptr}[i_fill]);")
+                        else:
+                            out.append(" " * (indent + 3) + f"{lhs_comp}[i_fill] = {rhs_ptr}[i_fill];")
+                            out.append(" " * indent + "}")
+                    continue
+                callee = _resolve_generic_proc_name(m_rhs_call.group(1), raw_args, vars_map, real_type)
                 callee_key = _proc_key_local(callee)
                 if lv is not None and lv.is_array and callee_key in array_result_funcs:
                     raw_args = _normalize_actual_args(callee, raw_args, proc_arg_names)
