@@ -7328,7 +7328,15 @@ def _rank1_view_term(
                     fld_last = parts_comp[-1]
                     extent_exprs = _derived_alloc_field_extent_exprs(f"{nm}{field_suffix}", fld_last, 1)
                     if extent_exprs:
-                        return f"{nm}{field_suffix}[{idx_name}]", extent_exprs[0], comp_sig[0]
+                        base_comp_c = _convert_expr(
+                            s,
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        )
+                        return f"{base_comp_c}[{idx_name}]", extent_exprs[0], comp_sig[0]
                 if vv is not None and vv.is_array:
                     dps = _resolved_dim_parts(vv, nm, assumed_extents)
                     if len(dps) == 1:
@@ -9971,6 +9979,137 @@ def _expand_assumed_shape_actual_arg(
                 npr_expr, carg_expr = mat_expr
                 extent_args.append(npr_expr)
                 return extent_args, carg_expr
+        m_comp_sec = re.match(
+            r"^\s*([a-z_]\w*(?:%[a-z_]\w*)+)\s*\((.*)\)\s*$",
+            a_strip,
+            re.IGNORECASE,
+        )
+        comp_sig = _derived_component_array_signature(
+            a_strip,
+            vars_map,
+            real_type,
+            byref_scalars,
+            assumed_extents,
+            proc_arg_extent_names,
+        )
+        if m_comp_sec and comp_sig is not None and comp_sig[1]:
+            base_chain = m_comp_sec.group(1).strip()
+            idx_parts = _split_args_top_level(m_comp_sec.group(2))
+            comp_rank = comp_sig[2]
+            if len(idx_parts) == len(exts) == comp_rank and comp_rank in (1, 2):
+                base_cty = dummy_ctype or comp_sig[0]
+                base_c = _convert_expr(
+                    base_chain,
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                )
+                fld_last = base_chain.split("%")[-1].strip().lower()
+                dps = _derived_alloc_field_extent_exprs(base_c, fld_last, comp_rank)
+                if len(dps) == comp_rank:
+                    if comp_rank == 1:
+                        idx_txt = idx_parts[0].strip()
+                        ctor_items = _array_constructor_items(idx_txt)
+                        m_idx_arr = re.fullmatch(r"[a-z_]\w*", idx_txt, re.IGNORECASE)
+                        idx_v = vars_map.get(m_idx_arr.group(0).lower()) if m_idx_arr else None
+                        base_lo = _dim_lb_expr(dps[0], vars_map, real_type, byref_scalars, assumed_extents)
+                        if ctor_items is not None:
+                            ctor_init = ", ".join(
+                                _convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                for it in ctor_items
+                            )
+                            extent_args.append(str(len(ctor_items)))
+                            return extent_args, f"({{ int __idx_sec0[] = {{{ctor_init}}}; int __n_sec0 = {len(ctor_items)}; {base_cty} *__tmp_sec = ({base_cty}*) malloc(sizeof({base_cty}) * __n_sec0); if (!__tmp_sec && __n_sec0 > 0) exit(1); for (int __i_sec0 = 0; __i_sec0 < __n_sec0; ++__i_sec0) __tmp_sec[__i_sec0] = {base_c}[__idx_sec0[__i_sec0] - ({base_lo})]; __tmp_sec; }})"
+                        if idx_v is not None and idx_v.is_array and len(_resolved_dim_parts(idx_v, m_idx_arr.group(0).lower(), assumed_extents)) == 1:
+                            idx_arr = _convert_expr(idx_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            idx_n = _dim_extent_expr(
+                                _resolved_dim_parts(idx_v, m_idx_arr.group(0).lower(), assumed_extents)[0],
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                            )
+                            extent_args.append(idx_n)
+                            return extent_args, f"({{ int __n_sec0 = {idx_n}; {base_cty} *__tmp_sec = ({base_cty}*) malloc(sizeof({base_cty}) * __n_sec0); if (!__tmp_sec && __n_sec0 > 0) exit(1); for (int __i_sec0 = 0; __i_sec0 < __n_sec0; ++__i_sec0) __tmp_sec[__i_sec0] = {base_c}[{idx_arr}[__i_sec0] - ({base_lo})]; __tmp_sec; }})"
+                        sp = _split_colon_top_level(idx_txt)
+                        base_ext = _dim_extent_expr(dps[0], vars_map, real_type, byref_scalars, assumed_extents)
+                        base_hi = f"(({base_lo}) + ({base_ext}) - 1)"
+                        if ":" in idx_txt:
+                            lo = _convert_expr((sp[0] if len(sp) >= 1 else "").strip() or base_lo, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            hi = _convert_expr((sp[1] if len(sp) >= 2 else "").strip() or base_hi, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            st = _convert_expr((sp[2] if len(sp) >= 3 else "").strip() or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            n_sec = _section_count_expr(lo, hi, st)
+                            extent_args.append(n_sec)
+                            return extent_args, f"({{ int __n_sec0 = {n_sec}; {base_cty} *__tmp_sec = ({base_cty}*) malloc(sizeof({base_cty}) * __n_sec0); if (!__tmp_sec && __n_sec0 > 0) exit(1); for (int __i_sec0 = 0; __i_sec0 < __n_sec0; ++__i_sec0) __tmp_sec[__i_sec0] = {base_c}[((({lo}) + __i_sec0 * ({st})) - ({base_lo}))]; __tmp_sec; }})"
+                    if comp_rank == 2:
+                        idx_exprs: List[str] = []
+                        prelude_parts: List[str] = []
+                        ok_materialize = False
+                        for dim_i, idx_txt in enumerate(idx_parts):
+                            idx_txt = idx_txt.strip()
+                            loop_var = "__i_sec0" if dim_i == 0 else "__i_sec1"
+                            ctor_items = _array_constructor_items(idx_txt)
+                            m_idx_arr = re.fullmatch(r"[a-z_]\w*", idx_txt, re.IGNORECASE)
+                            idx_v = vars_map.get(m_idx_arr.group(0).lower()) if m_idx_arr else None
+                            if ctor_items is not None:
+                                ctor_init = ", ".join(
+                                    _convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                    for it in ctor_items
+                                )
+                                arr_name = "__idx_sec0" if dim_i == 0 else "__idx_sec1"
+                                prelude_parts.append(f"int {arr_name}[] = {{{ctor_init}}}; ")
+                                extent_args.append(str(len(ctor_items)))
+                                idx_exprs.append(f"{arr_name}[{loop_var}]")
+                                ok_materialize = True
+                                continue
+                            if idx_v is not None and idx_v.is_array and len(_resolved_dim_parts(idx_v, m_idx_arr.group(0).lower(), assumed_extents)) == 1:
+                                arr_name = _convert_expr(idx_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                extent_args.append(
+                                    _dim_extent_expr(
+                                        _resolved_dim_parts(idx_v, m_idx_arr.group(0).lower(), assumed_extents)[0],
+                                        vars_map,
+                                        real_type,
+                                        byref_scalars,
+                                        assumed_extents,
+                                    )
+                                )
+                                idx_exprs.append(f"{arr_name}[{loop_var}]")
+                                ok_materialize = True
+                                continue
+                            sp = _split_colon_top_level(idx_txt)
+                            base_lo = _dim_lb_expr(dps[dim_i], vars_map, real_type, byref_scalars, assumed_extents)
+                            base_ext = _dim_extent_expr(dps[dim_i], vars_map, real_type, byref_scalars, assumed_extents)
+                            base_hi = f"(({base_lo}) + ({base_ext}) - 1)"
+                            if ":" in idx_txt:
+                                lo = _convert_expr((sp[0] if len(sp) >= 1 else "").strip() or base_lo, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                hi = _convert_expr((sp[1] if len(sp) >= 2 else "").strip() or base_hi, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                st = _convert_expr((sp[2] if len(sp) >= 3 else "").strip() or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                extent_args.append(_section_count_expr(lo, hi, st))
+                                idx_exprs.append(f"(({lo}) + ({loop_var}) * ({st}))")
+                                ok_materialize = True
+                                continue
+                            idx_exprs.append(_convert_expr(idx_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names))
+                            extent_args.append("1")
+                        if ok_materialize:
+                            lin_src = _fortran_sub_to_linear(idx_exprs, dps, vars_map, real_type, byref_scalars, assumed_extents)
+                            n0_expr = extent_args[0]
+                            n1_expr = extent_args[1]
+                            return extent_args, (
+                                "({ "
+                                + "".join(prelude_parts)
+                                + f"int __n_sec0 = {n0_expr}; "
+                                + f"int __n_sec1 = {n1_expr}; "
+                                + f"{base_cty} *__tmp_sec = ({base_cty}*) malloc(sizeof({base_cty}) * (__n_sec0) * (__n_sec1)); "
+                                + f"if (!__tmp_sec && (__n_sec0) * (__n_sec1) > 0) exit(1); "
+                                + "for (int __i_sec1 = 0; __i_sec1 < __n_sec1; ++__i_sec1) { "
+                                + "for (int __i_sec0 = 0; __i_sec0 < __n_sec0; ++__i_sec0) { "
+                                + f"__tmp_sec[__i_sec0 + (__n_sec0) * __i_sec1] = {base_c}[{lin_src}]; "
+                                + "} "
+                                + "} "
+                                + "__tmp_sec; })"
+                            )
         m_sec = _match_whole_name_call(a_strip)
         if m_sec:
             nm = m_sec[0].lower()
@@ -10744,6 +10883,11 @@ def _convert_expr(
                             parts = [x.strip() for x in chain.split("%") if x.strip()]
                             spec = _derived_field_spec(parts[0], [x.lower() for x in parts[1:]], vars_map) if len(parts) >= 2 else None
                             dparts = _derived_field_dim_parts(spec or "")
+                            if spec is not None and _is_allocatable_derived_field(spec):
+                                fld_rank = _derived_field_rank(spec)
+                                if fld_rank > 0:
+                                    comp_c = re.sub(r"\s*%\s*", ".", chain)
+                                    dparts = _derived_alloc_field_extent_exprs(comp_c, parts[-1].lower(), fld_rank)
                             if idx_parts and dparts:
                                 if any(":" in part for part in idx_parts):
                                     out_arr.append(s[i : close + 1])
@@ -23526,6 +23670,128 @@ def _transpile_unit(
                         proc_arg_extent_names,
                     ):
                         continue
+            if '%' in lhs_raw:
+                parts = [x.strip().lower() for x in lhs_raw.split('%') if x.strip()]
+                if len(parts) >= 2:
+                    fld_name = parts[-1]
+                    fld_spec = _derived_field_spec(parts[0], parts[1:], vars_map)
+                    if fld_spec is not None and _is_allocatable_derived_field(fld_spec):
+                        fld_rank = _derived_field_rank(fld_spec)
+                        lhs_base_raw = "%".join(parts[:-1])
+                        lhs_base_c = _convert_expr(lhs_base_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        lhs_comp_c = _convert_expr(lhs_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        lhs_exts = _derived_alloc_field_extent_exprs(lhs_comp_c, fld_name, fld_rank)
+                        rhs_exts, rhs_ptr = _expand_assumed_shape_actual_arg(
+                            rhs_raw,
+                            lhs_exts,
+                            vars_map,
+                            real_type,
+                            _derived_field_base_ctype(fld_spec) or real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        )
+                        if rhs_exts and len(rhs_exts) == fld_rank:
+                            fld_base = (_derived_field_base_ctype(fld_spec) or real_type).lower()
+                            rhs_total = _extent_product_from_exprs(rhs_exts)
+                            out.append(" " * indent + f"if ({lhs_comp_c}) free({lhs_comp_c});")
+                            if fld_base == "char *":
+                                out.append(" " * indent + f"{lhs_comp_c} = (char**) malloc(sizeof(char*) * ({rhs_total}));")
+                            elif fld_base in _ACTIVE_DERIVED_TYPES:
+                                out.append(" " * indent + f"{lhs_comp_c} = ({fld_base}*) calloc(({rhs_total}), sizeof({fld_base}));")
+                            else:
+                                out.append(" " * indent + f"{lhs_comp_c} = ({fld_base}*) malloc(sizeof({fld_base}) * ({rhs_total}));")
+                            out.append(" " * indent + f"if (!{lhs_comp_c} && ({rhs_total}) > 0) {fail_stmt}")
+                            for k_comp, en_comp in enumerate(lhs_exts):
+                                out.append(" " * indent + f"{en_comp} = {rhs_exts[k_comp]};")
+                            out.append(" " * indent + f"for (int i_fill = 0; i_fill < ({rhs_total}); ++i_fill) {{")
+                            if fld_base == "char *":
+                                out.append(" " * (indent + 3) + f"assign_str_alloc(&{lhs_comp_c}[i_fill], {rhs_ptr}[i_fill]);")
+                            else:
+                                out.append(" " * (indent + 3) + f"{lhs_comp_c}[i_fill] = {rhs_ptr}[i_fill];")
+                            out.append(" " * indent + "}")
+                            continue
+            m_lhs_whole_comp_sec = re.match(r"^([a-z_]\w*)$", lhs_raw, re.IGNORECASE)
+            if m_lhs_whole_comp_sec:
+                lhs_nm_comp_sec = m_lhs_whole_comp_sec.group(1).lower()
+                lv_comp_sec = vars_map.get(lhs_nm_comp_sec)
+                m_rhs_rows_comp = re.match(
+                    r"^\s*([a-z_]\w*(?:%[a-z_]\w*)+)\s*\(\s*([a-z_]\w*)\s*,\s*:\s*\)\s*$",
+                    rhs_raw,
+                    re.IGNORECASE,
+                )
+                m_rhs_cols_comp = re.match(
+                    r"^\s*([a-z_]\w*(?:%[a-z_]\w*)+)\s*\(\s*:\s*,\s*([a-z_]\w*)\s*\)\s*$",
+                    rhs_raw,
+                    re.IGNORECASE,
+                )
+                if lv_comp_sec is not None and lv_comp_sec.is_array and lv_comp_sec.is_allocatable and len(_dim_parts(lv_comp_sec.dim)) == 2:
+                    if m_rhs_rows_comp:
+                        base_expr_comp = m_rhs_rows_comp.group(1).strip()
+                        idx_nm_comp = m_rhs_rows_comp.group(2).lower()
+                        idx_v_comp = vars_map.get(idx_nm_comp)
+                        if idx_v_comp is not None:
+                            idx_n_comp = (
+                                _alloc_extent_names(idx_nm_comp, 1)[0]
+                                if idx_v_comp.is_allocatable or idx_v_comp.is_pointer
+                                else _dim_product_expr(
+                                    idx_v_comp.dim if idx_v_comp.dim else "1",
+                                    vars_map,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                )
+                            )
+                            base_c_comp = _convert_expr(base_expr_comp, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            fld_last_comp = base_expr_comp.split("%")[-1].strip().lower()
+                            base_exts_comp = _derived_alloc_field_extent_exprs(base_c_comp, fld_last_comp, 2)
+                            out.append(" " * indent + f"if ({lhs_nm_comp_sec}) free({lhs_nm_comp_sec});")
+                            out.append(" " * indent + f"{lhs_nm_comp_sec} = ({lv_comp_sec.ctype}*) malloc(sizeof({lv_comp_sec.ctype}) * ({idx_n_comp}) * ({base_exts_comp[1]}));")
+                            out.append(" " * indent + f"if (!{lhs_nm_comp_sec} && (({idx_n_comp}) * ({base_exts_comp[1]})) > 0) {fail_stmt}")
+                            out.append(" " * indent + f"{_alloc_extent_names(lhs_nm_comp_sec, 2)[0]} = {idx_n_comp};")
+                            out.append(" " * indent + f"{_alloc_extent_names(lhs_nm_comp_sec, 2)[1]} = {base_exts_comp[1]};")
+                            out.append(" " * indent + f"for (int j_fill = 0; j_fill < ({base_exts_comp[1]}); ++j_fill) {{")
+                            out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < ({idx_n_comp}); ++i_fill) {{")
+                            out.append(
+                                " " * (indent + 6)
+                                + f"{lhs_nm_comp_sec}[i_fill + ({idx_n_comp}) * j_fill] = {base_c_comp}[{idx_nm_comp}[i_fill] - 1 + ({base_exts_comp[0]}) * j_fill];"
+                            )
+                            out.append(" " * (indent + 3) + "}")
+                            out.append(" " * indent + "}")
+                            continue
+                    if m_rhs_cols_comp:
+                        base_expr_comp = m_rhs_cols_comp.group(1).strip()
+                        idx_nm_comp = m_rhs_cols_comp.group(2).lower()
+                        idx_v_comp = vars_map.get(idx_nm_comp)
+                        if idx_v_comp is not None:
+                            idx_n_comp = (
+                                _alloc_extent_names(idx_nm_comp, 1)[0]
+                                if idx_v_comp.is_allocatable or idx_v_comp.is_pointer
+                                else _dim_product_expr(
+                                    idx_v_comp.dim if idx_v_comp.dim else "1",
+                                    vars_map,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                )
+                            )
+                            base_c_comp = _convert_expr(base_expr_comp, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            fld_last_comp = base_expr_comp.split("%")[-1].strip().lower()
+                            base_exts_comp = _derived_alloc_field_extent_exprs(base_c_comp, fld_last_comp, 2)
+                            out.append(" " * indent + f"if ({lhs_nm_comp_sec}) free({lhs_nm_comp_sec});")
+                            out.append(" " * indent + f"{lhs_nm_comp_sec} = ({lv_comp_sec.ctype}*) malloc(sizeof({lv_comp_sec.ctype}) * ({base_exts_comp[0]}) * ({idx_n_comp}));")
+                            out.append(" " * indent + f"if (!{lhs_nm_comp_sec} && (({base_exts_comp[0]}) * ({idx_n_comp})) > 0) {fail_stmt}")
+                            out.append(" " * indent + f"{_alloc_extent_names(lhs_nm_comp_sec, 2)[0]} = {base_exts_comp[0]};")
+                            out.append(" " * indent + f"{_alloc_extent_names(lhs_nm_comp_sec, 2)[1]} = {idx_n_comp};")
+                            out.append(" " * indent + f"for (int j_fill = 0; j_fill < ({idx_n_comp}); ++j_fill) {{")
+                            out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < ({base_exts_comp[0]}); ++i_fill) {{")
+                            out.append(
+                                " " * (indent + 6)
+                                + f"{lhs_nm_comp_sec}[i_fill + ({base_exts_comp[0]}) * j_fill] = {base_c_comp}[i_fill + ({base_exts_comp[0]}) * ({idx_nm_comp}[j_fill] - 1)];"
+                            )
+                            out.append(" " * (indent + 3) + "}")
+                            out.append(" " * indent + "}")
+                            continue
             # x = reshape([..], [..]) for allocatable arrays.
             m_lhs_whole = re.match(r"^([a-z_]\w*)$", lhs_raw, re.IGNORECASE)
             m_rhs_reshape = re.match(r"^reshape\s*\((.*)\)\s*$", rhs_raw, re.IGNORECASE)
@@ -27384,6 +27650,11 @@ def _transpile_unit(
                             rhs_fld,
                             re.IGNORECASE,
                         )
+                        m_vecvec_ctor = re.match(
+                            r"^\s*([a-z_]\w*(?:%[a-z_]\w*)+)\s*\(\s*([a-z_]\w*)\s*,\s*([a-z_]\w*)\s*\)\s*$",
+                            rhs_fld,
+                            re.IGNORECASE,
+                        )
                         m_vecsub_ctor = re.match(
                             r"^\s*([a-z_]\w*(?:%[a-z_]\w*)+)\s*\(\s*([a-z_]\w*)\s*\)\s*$",
                             rhs_fld,
@@ -27470,6 +27741,68 @@ def _transpile_unit(
                                 " " * (indent + 6)
                                 + f"{lhs_comp}[i_fill + ({idx_n_ctor}) * j_fill] = {base_c_ctor}[{idx_nm_ctor}[i_fill] - 1 + ({base_exts_ctor[0]}) * j_fill];"
                             )
+                            out.append(" " * (indent + 3) + "}")
+                            out.append(" " * indent + "}")
+                            continue
+                        if fld_rank == 2 and m_vecvec_ctor:
+                            base_expr_ctor = m_vecvec_ctor.group(1).strip()
+                            row_idx_nm_ctor = m_vecvec_ctor.group(2).lower()
+                            col_idx_nm_ctor = m_vecvec_ctor.group(3).lower()
+                            row_idx_v_ctor = vars_map.get(row_idx_nm_ctor)
+                            col_idx_v_ctor = vars_map.get(col_idx_nm_ctor)
+                            row_n_ctor = (
+                                _alloc_extent_names(row_idx_nm_ctor, 1)[0]
+                                if row_idx_v_ctor is not None and (row_idx_v_ctor.is_allocatable or row_idx_v_ctor.is_pointer)
+                                else _dim_product_expr(
+                                    (row_idx_v_ctor.dim if row_idx_v_ctor is not None else "1"),
+                                    vars_map,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                )
+                            )
+                            col_n_ctor = (
+                                _alloc_extent_names(col_idx_nm_ctor, 1)[0]
+                                if col_idx_v_ctor is not None and (col_idx_v_ctor.is_allocatable or col_idx_v_ctor.is_pointer)
+                                else _dim_product_expr(
+                                    (col_idx_v_ctor.dim if col_idx_v_ctor is not None else "1"),
+                                    vars_map,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                )
+                            )
+                            base_c_ctor = _convert_expr(
+                                base_expr_ctor,
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
+                            fld_last_ctor = base_expr_ctor.split("%")[-1].strip().lower()
+                            base_exts_ctor = _derived_alloc_field_extent_exprs(base_c_ctor, fld_last_ctor, 2)
+                            lhs_exts_ctor = _derived_alloc_field_extent_exprs(lhs_nm, fld_name, 2)
+                            out.append(" " * indent + f"if ({lhs_comp}) free({lhs_comp});")
+                            if fld_base == "char *":
+                                out.append(" " * indent + f"{lhs_comp} = (char**) malloc(sizeof(char*) * ({row_n_ctor}) * ({col_n_ctor}));")
+                            else:
+                                out.append(" " * indent + f"{lhs_comp} = ({fld_base}*) malloc(sizeof({fld_base}) * ({row_n_ctor}) * ({col_n_ctor}));")
+                            out.append(" " * indent + f"if (!{lhs_comp} && (({row_n_ctor}) * ({col_n_ctor})) > 0) {fail_stmt}")
+                            out.append(" " * indent + f"{lhs_exts_ctor[0]} = {row_n_ctor};")
+                            out.append(" " * indent + f"{lhs_exts_ctor[1]} = {col_n_ctor};")
+                            out.append(" " * indent + f"for (int j_fill = 0; j_fill < ({col_n_ctor}); ++j_fill) {{")
+                            out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < ({row_n_ctor}); ++i_fill) {{")
+                            if fld_base == "char *":
+                                out.append(
+                                    " " * (indent + 6)
+                                    + f"assign_str_alloc(&{lhs_comp}[i_fill + ({row_n_ctor}) * j_fill], {base_c_ctor}[{row_idx_nm_ctor}[i_fill] - 1 + ({base_exts_ctor[0]}) * ({col_idx_nm_ctor}[j_fill] - 1)]);"
+                                )
+                            else:
+                                out.append(
+                                    " " * (indent + 6)
+                                    + f"{lhs_comp}[i_fill + ({row_n_ctor}) * j_fill] = {base_c_ctor}[{row_idx_nm_ctor}[i_fill] - 1 + ({base_exts_ctor[0]}) * ({col_idx_nm_ctor}[j_fill] - 1)];"
+                                )
                             out.append(" " * (indent + 3) + "}")
                             out.append(" " * indent + "}")
                             continue
