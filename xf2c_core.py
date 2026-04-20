@@ -256,7 +256,7 @@ def _convert_optional_call_expr_global(
         )
         cargs.extend(extent_args)
         if mode == "value":
-            cargs.append(cexpr)
+            cargs.append(_pass_value_actual_expr(a, cexpr, vars_map, cty, byref_scalars))
             continue
         if exts:
             cargs.append(cexpr)
@@ -309,6 +309,66 @@ def _pass_byref_actual_name(
     if nm in byref_scalars:
         return nm
     return f"&{nm}"
+
+
+def _pass_value_actual_expr(
+    raw_actual: str,
+    cexpr: str,
+    vars_map: Dict[str, "Var"],
+    expected_ctype: Optional[str],
+    byref_scalars: Optional[Set[str]] = None,
+) -> str:
+    m_id = re.match(r"^\s*([a-z_]\w*)\s*$", raw_actual, re.IGNORECASE)
+    if not m_id:
+        return cexpr
+    nm = m_id.group(1).lower()
+    vv = vars_map.get(nm)
+    exp_cty = (expected_ctype or "").strip().lower().replace("const ", "").strip()
+    vv_is_ptr = (
+        vv is not None
+        and (
+            vv.is_pointer
+            or (vv.ctype or "").strip().endswith("*")
+            or (byref_scalars is not None and nm in byref_scalars)
+        )
+    )
+    if vv_is_ptr and vv is not None and (not vv.is_array) and exp_cty in _ACTIVE_DERIVED_TYPES:
+        return f"(*{nm})"
+    return cexpr
+
+
+def _call_needs_value_actual_conversion(
+    callee: str,
+    raw_args: List[str],
+    vars_map: Dict[str, "Var"],
+    real_type: str,
+    byref_scalars: Optional[Set[str]] = None,
+) -> bool:
+    cl = callee.lower()
+    modes = _ACTIVE_PROC_ARG_MODES.get(cl, [])
+    ctypes = _ACTIVE_PROC_ARG_CTYPES.get(cl, [])
+    raw_args = _normalize_actual_args(callee, raw_args, _ACTIVE_PROC_ARG_NAMES)
+    for k, a in enumerate(raw_args):
+        if k < len(modes) and modes[k] != "value":
+            continue
+        m_id = re.match(r"^\s*([a-z_]\w*)\s*$", a, re.IGNORECASE)
+        if not m_id:
+            continue
+        nm = m_id.group(1).lower()
+        vv = vars_map.get(nm)
+        cty = _c_ctype_for_dummy(ctypes[k] if k < len(ctypes) else real_type, real_type)
+        cty_norm = (cty or "").strip().lower().replace("const ", "").strip()
+        vv_is_ptr = (
+            vv is not None
+            and (
+                vv.is_pointer
+                or (vv.ctype or "").strip().endswith("*")
+                or (byref_scalars is not None and nm in byref_scalars)
+            )
+        )
+        if vv_is_ptr and vv is not None and (not vv.is_array) and cty_norm in _ACTIVE_DERIVED_TYPES:
+            return True
+    return False
 
 
 def _complex_ctype(real_type: str) -> str:
@@ -5277,7 +5337,7 @@ def _emit_whole_array_constructor_assignments(
                 arrk_arr = is_arrs_arr[k_arr] if k_arr < len(is_arrs_arr) else False
                 cty_arr = _c_ctype_for_dummy(ctypes_arr[k_arr] if k_arr < len(ctypes_arr) else real_type, real_type)
                 if mode_arr == "value":
-                    cargs_arr.append(carg_arr)
+                    cargs_arr.append(_pass_value_actual_expr(a_arr, carg_arr, vars_map, cty_arr, byref_scalars))
                 else:
                     if exts_arr:
                         cargs_arr.append(carg_arr)
@@ -11031,6 +11091,7 @@ def _convert_expr(
             or any(_ACTIVE_PROC_ARG_OPTIONAL.get(resolved, []))
             or any(extent_lists_resolved)
             or any((r or 0) > 0 for r in assumed_ranks_resolved)
+            or _call_needs_value_actual_conversion(resolved, args, vars_map, real_type, byref_scalars)
         ):
             return _convert_optional_call_expr_global(
                 resolved,
@@ -15538,7 +15599,7 @@ def _transpile_unit(
             )
             cargs.extend(extent_args)
             if mode == "value":
-                cargs.append(cexpr)
+                cargs.append(_pass_value_actual_expr(a, cexpr, vars_map, cty, byref_scalars))
                 continue
             m_id = re.match(r"^\s*([a-z_]\w*)\s*$", a, re.IGNORECASE)
             if m_id:
@@ -17674,7 +17735,7 @@ def _transpile_unit(
                                 arrk_arr = is_arrs_arr[i_arr] if i_arr < len(is_arrs_arr) else False
                                 cty_arr = _c_ctype_for_dummy(ctypes_arr[i_arr] if i_arr < len(ctypes_arr) else real_type, real_type)
                                 if mode_arr == "value":
-                                    cargs_arr.append(carg_arr)
+                                    cargs_arr.append(_pass_value_actual_expr(a_arr, carg_arr, vars_map, cty_arr, byref_scalars))
                                 else:
                                     if exts_arr:
                                         cargs_arr.append(carg_arr)
@@ -21057,7 +21118,7 @@ def _transpile_unit(
                                     arrk_arr = is_arrs_arr[k] if k < len(is_arrs_arr) else False
                                     cty_arr = _c_ctype_for_dummy(ctypes_arr[k] if k < len(ctypes_arr) else real_type, real_type)
                                     if mode_arr == "value":
-                                        cargs.append(carg)
+                                        cargs.append(_pass_value_actual_expr(a_raw, carg, vars_map, cty_arr, byref_scalars))
                                     else:
                                         m_id_arr = re.match(r"^\s*([a-z_]\w*)\s*$", a_raw, re.IGNORECASE)
                                         if m_id_arr:
@@ -26699,7 +26760,7 @@ def _transpile_unit(
                                 arrk_arr = is_arr_call[k] if k < len(is_arr_call) else False
                                 cty_arr = _c_ctype_for_dummy(ctypes_call[k] if k < len(ctypes_call) else real_type, real_type)
                                 if mode_arr == "value":
-                                    cargs.append(carg)
+                                    cargs.append(_pass_value_actual_expr(a, carg, vars_map, cty_arr, byref_scalars))
                                 else:
                                     m_id_arr = re.match(r"^\s*([a-z_]\w*)\s*$", a, re.IGNORECASE)
                                     if m_id_arr:
@@ -27149,7 +27210,7 @@ def _transpile_unit(
                                             cargs_arr.append(f"((char *[] ){{{elems_arr}}})".replace("[] ", "[]"))
                                             continue
                                 if mode_arr == "value":
-                                    cargs_arr.append(carg)
+                                    cargs_arr.append(_pass_value_actual_expr(a, carg, vars_map, cty_arr, byref_scalars))
                                 else:
                                     nested_arr_call = _extract_single_array_result_call_expr(a.strip(), vars_map, real_type)
                                     if exts and len(exts) >= 2 and nested_arr_call is not None:
@@ -27188,7 +27249,7 @@ def _transpile_unit(
                                                 arrk_nested = is_arrs_nested[j_nested] if j_nested < len(is_arrs_nested) else False
                                                 cty_nested = _c_ctype_for_dummy(ctypes_nested[j_nested] if j_nested < len(ctypes_nested) else real_type, real_type)
                                                 if mode_nested == "value":
-                                                    cargs_nested.append(carg_nested)
+                                                    cargs_nested.append(_pass_value_actual_expr(a_nested, carg_nested, vars_map, cty_nested, byref_scalars))
                                                 else:
                                                     m_id_nested = re.match(r"^\s*([a-z_]\w*)\s*$", a_nested, re.IGNORECASE)
                                                     if m_id_nested:
@@ -27915,7 +27976,7 @@ def _transpile_unit(
                         arrk_arr = is_arr_call[k] if k < len(is_arr_call) else False
                         cty_arr = _c_ctype_for_dummy(ctypes_call[k] if k < len(ctypes_call) else real_type, real_type)
                         if mode_arr == "value":
-                            cargs.append(carg)
+                            cargs.append(_pass_value_actual_expr(a, carg, vars_map, cty_arr, byref_scalars))
                         else:
                             m_id_arr = re.match(r"^\s*([a-z_]\w*)\s*$", a, re.IGNORECASE)
                             if m_id_arr:
@@ -28245,7 +28306,7 @@ def _transpile_unit(
                             arrk_arr = is_arrs_arr[k] if k < len(is_arrs_arr) else False
                             cty_arr = _c_ctype_for_dummy(ctypes_arr[k] if k < len(ctypes_arr) else real_type, real_type)
                             if mode_arr == "value":
-                                cargs_arr.append(carg)
+                                cargs_arr.append(_pass_value_actual_expr(a, carg, vars_map, cty_arr, byref_scalars))
                             else:
                                 m_id_arr = re.match(r"^\s*([a-z_]\w*)\s*$", a, re.IGNORECASE)
                                 if m_id_arr:
