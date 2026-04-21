@@ -24447,6 +24447,14 @@ def _transpile_unit(
                             and "%" not in rhs_expr_try_pre
                             and ":" not in rhs_expr_try_pre
                         ):
+                            rhs_expr_c_pre = _convert_expr(
+                                rhs_expr_try_pre,
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
                             out.append(" " * indent + f"if ({lhs_comp_c_pre}) free({lhs_comp_c_pre});")
                             out.append(" " * indent + f"{lhs_comp_c_pre} = ({fld_base_pre}*) malloc(sizeof({fld_base_pre}) * ({rhs_row_count_pre}) * ({rhs_col_extent_pre}));")
                             out.append(" " * indent + f"if (!{lhs_comp_c_pre} && (({rhs_row_count_pre}) * ({rhs_col_extent_pre})) > 0) {fail_stmt}")
@@ -24454,7 +24462,7 @@ def _transpile_unit(
                             out.append(" " * indent + f"{lhs_exts_pre[1]} = {rhs_col_extent_pre};")
                             out.append(" " * indent + f"for (int j_fill = 0; j_fill < ({rhs_col_extent_pre}); ++j_fill) {{")
                             out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < ({rhs_row_count_pre}); ++i_fill) {{")
-                            out.append(" " * (indent + 6) + f"{lhs_comp_c_pre}[i_fill + ({rhs_row_count_pre}) * j_fill] = {rhs_expr_try_pre};")
+                            out.append(" " * (indent + 6) + f"{lhs_comp_c_pre}[i_fill + ({rhs_row_count_pre}) * j_fill] = {rhs_expr_c_pre};")
                             out.append(" " * (indent + 3) + "}")
                             out.append(" " * indent + "}")
                             continue
