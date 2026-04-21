@@ -24355,17 +24355,21 @@ def _transpile_unit(
                                             proc_arg_extent_names,
                                         )
                                         lhs_exts = _derived_alloc_field_extent_exprs(lhs_comp_c, fld_name, 1)
-                                        idx_n_comp = (
-                                            _alloc_extent_names(idx_nm_comp, 1)[0]
-                                            if idx_v_comp.is_allocatable or idx_v_comp.is_pointer
-                                            else _dim_product_expr(
-                                                idx_v_comp.dim if idx_v_comp.dim else "1",
+                                        if idx_v_comp.is_allocatable or idx_v_comp.is_pointer:
+                                            idx_n_comp = _alloc_extent_names(idx_nm_comp, 1)[0]
+                                        else:
+                                            idx_dims_comp = _resolved_dim_parts(
+                                                idx_v_comp,
+                                                idx_nm_comp,
+                                                assumed_extents,
+                                            )
+                                            idx_n_comp = _dim_product_from_parts(
+                                                idx_dims_comp if idx_dims_comp else ["1"],
                                                 vars_map,
                                                 real_type,
                                                 byref_scalars,
                                                 assumed_extents,
                                             )
-                                        )
                                         out.append(" " * indent + "{")
                                         if fld_base == "char *":
                                             out.append(" " * (indent + 3) + f"char **__rhs_tmp = (char**) calloc((size_t)({idx_n_comp}), sizeof(char*));")
