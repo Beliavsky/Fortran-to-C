@@ -24393,6 +24393,158 @@ def _transpile_unit(
                             else:
                                 out.append(" " * indent + f"{lhs_elem_c} = {rhs_c};")
                             continue
+            m_lhs_plain_sec2 = re.match(r"^\s*([a-z_]\w*)\s*\(\s*([^,]+)\s*,\s*([^)]+)\s*\)\s*$", lhs_raw, re.IGNORECASE)
+            has_rhs_rank2_section = bool(re.search(r"[a-z_]\w*\s*\([^)]*,[^)]*\)", rhs_raw, re.IGNORECASE))
+            has_rhs_rank1_only_section = bool(re.search(r"[a-z_]\w*\s*\(\s*[^,()]*:[^,()]*\s*\)", rhs_raw, re.IGNORECASE))
+            if m_lhs_plain_sec2 and ":" in lhs_raw and ":" in rhs_raw and has_rhs_rank2_section and not has_rhs_rank1_only_section:
+                lhs_nm_sec2 = m_lhs_plain_sec2.group(1).lower()
+                lv_sec2 = vars_map.get(lhs_nm_sec2)
+                if lv_sec2 is not None and lv_sec2.is_array and len(_resolved_dim_parts(lv_sec2, lhs_nm_sec2, assumed_extents)) == 2:
+                    dparts_sec2 = _resolved_dim_parts(lv_sec2, lhs_nm_sec2, assumed_extents)
+                    sec1 = m_lhs_plain_sec2.group(2).strip()
+                    sec2 = m_lhs_plain_sec2.group(3).strip()
+                    sp1 = _split_colon_top_level(sec1)
+                    sp2 = _split_colon_top_level(sec2)
+                    # Keep scalar+section cases on the older rank-1 row/column
+                    # handlers below. This fast path is only for true rank-2
+                    # section assignments/expressions.
+                    if len(sp1) >= 2 and len(sp2) >= 2:
+                        lb1 = _dim_lb_expr(dparts_sec2[0], vars_map, real_type, byref_scalars, assumed_extents)
+                        ex1 = _dim_extent_expr(dparts_sec2[0], vars_map, real_type, byref_scalars, assumed_extents)
+                        hi1_base = f"(({lb1}) + ({ex1}) - 1)"
+                        lb2 = _dim_lb_expr(dparts_sec2[1], vars_map, real_type, byref_scalars, assumed_extents)
+                        ex2 = _dim_extent_expr(dparts_sec2[1], vars_map, real_type, byref_scalars, assumed_extents)
+                        hi2_base = f"(({lb2}) + ({ex2}) - 1)"
+                        lo1 = _convert_expr((sp1[0] if len(sp1) >= 1 else "").strip() or lb1, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        hi1 = _convert_expr((sp1[1] if len(sp1) >= 2 else "").strip() or hi1_base, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        st1 = _convert_expr((sp1[2] if len(sp1) >= 3 else "").strip() or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        lo2 = _convert_expr((sp2[0] if len(sp2) >= 1 else "").strip() or lb2, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        hi2 = _convert_expr((sp2[1] if len(sp2) >= 2 else "").strip() or hi2_base, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        st2 = _convert_expr((sp2[2] if len(sp2) >= 3 else "").strip() or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        rhs_hits = 0
+                        def _repl_plain_rhs_sec2(mm: re.Match[str]) -> str:
+                            nonlocal rhs_hits
+                            arr_nm = mm.group(1).lower()
+                            sub1 = mm.group(2).strip()
+                            sub2 = mm.group(3).strip()
+                            rv = vars_map.get(arr_nm)
+                            if rv is None or (not rv.is_array) or len(_resolved_dim_parts(rv, arr_nm, assumed_extents)) != 2:
+                                return mm.group(0)
+                            dps = _resolved_dim_parts(rv, arr_nm, assumed_extents)
+                            rlb1 = _dim_lb_expr(dps[0], vars_map, real_type, byref_scalars, assumed_extents)
+                            rex1 = _dim_extent_expr(dps[0], vars_map, real_type, byref_scalars, assumed_extents)
+                            rhi1 = f"(({rlb1}) + ({rex1}) - 1)"
+                            rlb2 = _dim_lb_expr(dps[1], vars_map, real_type, byref_scalars, assumed_extents)
+                            rex2 = _dim_extent_expr(dps[1], vars_map, real_type, byref_scalars, assumed_extents)
+                            rhi2 = f"(({rlb2}) + ({rex2}) - 1)"
+                            rsp1 = _split_colon_top_level(sub1)
+                            rsp2 = _split_colon_top_level(sub2)
+                            if len(rsp1) < 2 and len(rsp2) < 2:
+                                return mm.group(0)
+                            s1 = f"(({rlb1}) + i1_fill)" if sub1 == ":" else (
+                                f"(({_convert_expr((rsp1[0] if len(rsp1) >= 1 else '').strip() or rlb1, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)}) + (i1_fill * ({_convert_expr((rsp1[2] if len(rsp1) >= 3 else '').strip() or '1', vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)})))"
+                                if len(rsp1) >= 2 else _convert_expr(sub1, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            )
+                            s2 = f"(({rlb2}) + i2_fill)" if sub2 == ":" else (
+                                f"(({_convert_expr((rsp2[0] if len(rsp2) >= 1 else '').strip() or rlb2, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)}) + (i2_fill * ({_convert_expr((rsp2[2] if len(rsp2) >= 3 else '').strip() or '1', vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)})))"
+                                if len(rsp2) >= 2 else _convert_expr(sub2, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            )
+                            rhs_hits += 1
+                            ridx = _fortran_sub_to_linear([s1, s2], dps, vars_map, real_type, byref_scalars, assumed_extents)
+                            return f"{arr_nm}[{ridx}]"
+                        rhs_expr_sec = re.sub(
+                            r"([a-z_]\w*)\s*\(\s*([^,]+)\s*,\s*([^)]+)\s*\)",
+                            _repl_plain_rhs_sec2,
+                            rhs_raw,
+                            flags=re.IGNORECASE,
+                        )
+                        if rhs_hits > 0:
+                            rhs_expr_sec = _convert_expr(rhs_expr_sec, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            lhs_idx = _fortran_sub_to_linear(
+                                [f"(({lo1}) + (i1_fill * ({st1})))", f"(({lo2}) + (i2_fill * ({st2})))"],
+                                dparts_sec2,
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                            )
+                            out.append(" " * indent + f"for (int i2_fill = 0; i2_fill < {_section_count_expr(lo2, hi2, st2)}; ++i2_fill) {{")
+                            out.append(" " * (indent + 3) + f"for (int i1_fill = 0; i1_fill < {_section_count_expr(lo1, hi1, st1)}; ++i1_fill) {{")
+                            out.append(" " * (indent + 6) + f"{lhs_nm_sec2}[{lhs_idx}] = {rhs_expr_sec};")
+                            out.append(" " * (indent + 3) + "}")
+                            out.append(" " * indent + "}")
+                            continue
+            m_lhs_plain_whole2 = re.match(r"^\s*([a-z_]\w*)\s*$", lhs_raw, re.IGNORECASE)
+            if m_lhs_plain_whole2 and ":" in rhs_raw and has_rhs_rank2_section and not has_rhs_rank1_only_section:
+                lhs_nm_whole2 = m_lhs_plain_whole2.group(1).lower()
+                lv_whole2 = vars_map.get(lhs_nm_whole2)
+                if lv_whole2 is not None and lv_whole2.is_array and (not lv_whole2.is_allocatable) and (not lv_whole2.is_pointer) and len(_resolved_dim_parts(lv_whole2, lhs_nm_whole2, assumed_extents)) == 2:
+                    dparts_whole2 = _resolved_dim_parts(lv_whole2, lhs_nm_whole2, assumed_extents)
+                    rhs_hits_whole2 = 0
+                    rhs_count1_whole2 = None
+                    rhs_count2_whole2 = None
+                    def _repl_plain_rhs_whole2(mm: re.Match[str]) -> str:
+                        nonlocal rhs_hits_whole2, rhs_count1_whole2, rhs_count2_whole2
+                        arr_nm = mm.group(1).lower()
+                        sub1 = mm.group(2).strip()
+                        sub2 = mm.group(3).strip()
+                        rv = vars_map.get(arr_nm)
+                        if rv is None or (not rv.is_array) or len(_resolved_dim_parts(rv, arr_nm, assumed_extents)) != 2:
+                            return mm.group(0)
+                        dps = _resolved_dim_parts(rv, arr_nm, assumed_extents)
+                        lb1 = _dim_lb_expr(dps[0], vars_map, real_type, byref_scalars, assumed_extents)
+                        ex1 = _dim_extent_expr(dps[0], vars_map, real_type, byref_scalars, assumed_extents)
+                        hi1 = f"(({lb1}) + ({ex1}) - 1)"
+                        lb2 = _dim_lb_expr(dps[1], vars_map, real_type, byref_scalars, assumed_extents)
+                        ex2 = _dim_extent_expr(dps[1], vars_map, real_type, byref_scalars, assumed_extents)
+                        hi2 = f"(({lb2}) + ({ex2}) - 1)"
+                        sp1 = _split_colon_top_level(sub1)
+                        sp2 = _split_colon_top_level(sub2)
+                        if len(sp1) < 2 and len(sp2) < 2:
+                            return mm.group(0)
+                        lo1 = _convert_expr((sp1[0] if len(sp1) >= 1 else "").strip() or lb1, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        hi1c = _convert_expr((sp1[1] if len(sp1) >= 2 else "").strip() or hi1, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        st1 = _convert_expr((sp1[2] if len(sp1) >= 3 else "").strip() or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        lo2 = _convert_expr((sp2[0] if len(sp2) >= 1 else "").strip() or lb2, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        hi2c = _convert_expr((sp2[1] if len(sp2) >= 2 else "").strip() or hi2, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        st2 = _convert_expr((sp2[2] if len(sp2) >= 3 else "").strip() or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        if rhs_count1_whole2 is None:
+                            rhs_count1_whole2 = _section_count_expr(lo1, hi1c, st1)
+                            rhs_count2_whole2 = _section_count_expr(lo2, hi2c, st2)
+                        rhs_hits_whole2 += 1
+                        ridx = _fortran_sub_to_linear(
+                            [f"(({lo1}) + (i_fill * ({st1})))", f"(({lo2}) + (j_fill * ({st2})))"],
+                            dps,
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                        )
+                        return f"{arr_nm}[{ridx}]"
+                    rhs_expr_whole2 = re.sub(
+                        r"([a-z_]\w*)\s*\(\s*([^,]+)\s*,\s*([^)]+)\s*\)",
+                        _repl_plain_rhs_whole2,
+                        rhs_raw,
+                        flags=re.IGNORECASE,
+                    )
+                    if rhs_hits_whole2 > 0 and rhs_count1_whole2 is not None and rhs_count2_whole2 is not None:
+                        rhs_expr_whole2 = _convert_expr(
+                            rhs_expr_whole2,
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        )
+                        lhs_ex1 = _dim_extent_expr(dparts_whole2[0], vars_map, real_type, byref_scalars, assumed_extents)
+                        lhs_ex2 = _dim_extent_expr(dparts_whole2[1], vars_map, real_type, byref_scalars, assumed_extents)
+                        out.append(" " * indent + f'if (({lhs_ex1}) != ({rhs_count1_whole2}) || ({lhs_ex2}) != ({rhs_count2_whole2})) {{ fprintf(stderr, "shape mismatch in whole 2D assignment\\n"); exit(1); }}')
+                        out.append(" " * indent + f"for (int j_fill = 0; j_fill < ({rhs_count2_whole2}); ++j_fill) {{")
+                        out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < ({rhs_count1_whole2}); ++i_fill) {{")
+                        out.append(" " * (indent + 6) + f"{lhs_nm_whole2}[i_fill + ({rhs_count1_whole2}) * j_fill] = {rhs_expr_whole2};")
+                        out.append(" " * (indent + 3) + "}")
+                        out.append(" " * indent + "}")
+                        continue
             m_lhs_whole_comp_pre = re.match(r"^\s*([a-z_]\w*(?:%[a-z_]\w*)+)\s*$", lhs_raw, re.IGNORECASE)
             if m_lhs_whole_comp_pre:
                 lhs_comp_raw_pre = m_lhs_whole_comp_pre.group(1).strip()
@@ -26708,6 +26860,117 @@ def _transpile_unit(
                             out.append(" " * (indent + 3) + "}")
                             out.append(" " * indent + "}")
                             continue
+                    rhs_elem2 = _rewrite_rank2_reduction_term(
+                        rhs_raw,
+                        1,
+                        "i2_fill",
+                        "i1_fill",
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+                    if rhs_elem2 is not None:
+                        lhs_idx = _fortran_sub_to_linear(
+                            [f"(({lo1}) + (i1_fill * ({st1})))", f"(({lo2}) + (i2_fill * ({st2})))"],
+                            dparts2,
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                        )
+                        out.append(" " * indent + f"for (int i2_fill = 0; i2_fill < {_section_count_expr(lo2, hi2, st2)}; ++i2_fill) {{")
+                        out.append(" " * (indent + 3) + f"for (int i1_fill = 0; i1_fill < {_section_count_expr(lo1, hi1, st1)}; ++i1_fill) {{")
+                        out.append(" " * (indent + 6) + f"{lhs_nm_sec}[{lhs_idx}] = {rhs_elem2};")
+                        out.append(" " * (indent + 3) + "}")
+                        out.append(" " * indent + "}")
+                        continue
+                    rhs_expr_sec2 = None
+                    rhs_expr_try = rhs_raw
+                    rhs_sec_hits = 0
+                    def _repl_rhs_rank2_sections(mm: re.Match[str]) -> str:
+                        nonlocal rhs_sec_hits
+                        arr_nm = mm.group(1).lower()
+                        sub1 = mm.group(2).strip()
+                        sub2 = mm.group(3).strip()
+                        rv = vars_map.get(arr_nm)
+                        if rv is None or (not rv.is_array) or len(_resolved_dim_parts(rv, arr_nm, assumed_extents)) != 2:
+                            return mm.group(0)
+                        dps = _resolved_dim_parts(rv, arr_nm, assumed_extents)
+                        lb1 = _dim_lb_expr(dps[0], vars_map, real_type, byref_scalars, assumed_extents)
+                        ex1 = _dim_extent_expr(dps[0], vars_map, real_type, byref_scalars, assumed_extents)
+                        hi1 = f"(({lb1}) + ({ex1}) - 1)"
+                        lb2 = _dim_lb_expr(dps[1], vars_map, real_type, byref_scalars, assumed_extents)
+                        ex2 = _dim_extent_expr(dps[1], vars_map, real_type, byref_scalars, assumed_extents)
+                        hi2 = f"(({lb2}) + ({ex2}) - 1)"
+                        sp1 = _split_colon_top_level(sub1)
+                        sp2 = _split_colon_top_level(sub2)
+                        if len(sp1) < 2 and len(sp2) < 2:
+                            return mm.group(0)
+                        if sub1 == ":":
+                            s1_expr = f"(({lb1}) + i1_fill)"
+                        elif len(sp1) >= 2:
+                            lo1_c = _convert_expr((sp1[0] if len(sp1) >= 1 else "").strip() or lb1, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            st1_c = _convert_expr((sp1[2] if len(sp1) >= 3 else "").strip() or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            s1_expr = f"(({lo1_c}) + (i1_fill * ({st1_c})))"
+                        else:
+                            s1_expr = _convert_expr(sub1, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        if sub2 == ":":
+                            s2_expr = f"(({lb2}) + i2_fill)"
+                        elif len(sp2) >= 2:
+                            lo2_c = _convert_expr((sp2[0] if len(sp2) >= 1 else "").strip() or lb2, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            st2_c = _convert_expr((sp2[2] if len(sp2) >= 3 else "").strip() or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            s2_expr = f"(({lo2_c}) + (i2_fill * ({st2_c})))"
+                        else:
+                            s2_expr = _convert_expr(sub2, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        rhs_sec_hits += 1
+                        idx = _fortran_sub_to_linear(
+                            [s1_expr, s2_expr],
+                            dps,
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                        )
+                        return f"{arr_nm}[{idx}]"
+                    rhs_expr_try = re.sub(
+                        r"\b([a-z_]\w*)\s*\(\s*([^,()]*?(?::[^,()]*)?)\s*,\s*([^()]*?(?::[^()]*)?)\s*\)",
+                        _repl_rhs_rank2_sections,
+                        rhs_expr_try,
+                        flags=re.IGNORECASE,
+                    )
+                    if rhs_sec_hits == 0:
+                        rhs_expr_try = re.sub(
+                            r"([a-z_]\w*)\s*\(\s*([^,]+?)\s*,\s*([^)]+?)\s*\)",
+                            _repl_rhs_rank2_sections,
+                            rhs_expr_try,
+                            flags=re.IGNORECASE,
+                        )
+                    if rhs_sec_hits > 0:
+                        rhs_expr_sec2 = _convert_expr(
+                            rhs_expr_try,
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        )
+                    if rhs_expr_sec2 is not None:
+                        lhs_idx = _fortran_sub_to_linear(
+                            [f"(({lo1}) + (i1_fill * ({st1})))", f"(({lo2}) + (i2_fill * ({st2})))"],
+                            dparts2,
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                        )
+                        out.append(" " * indent + f"for (int i2_fill = 0; i2_fill < {_section_count_expr(lo2, hi2, st2)}; ++i2_fill) {{")
+                        out.append(" " * (indent + 3) + f"for (int i1_fill = 0; i1_fill < {_section_count_expr(lo1, hi1, st1)}; ++i1_fill) {{")
+                        out.append(" " * (indent + 6) + f"{lhs_nm_sec}[{lhs_idx}] = {rhs_expr_sec2};")
+                        out.append(" " * (indent + 3) + "}")
+                        out.append(" " * indent + "}")
+                        continue
                     rhs = _convert_expr(
                         rhs_raw,
                         vars_map,
