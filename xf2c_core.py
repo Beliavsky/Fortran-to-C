@@ -10984,6 +10984,9 @@ def _expand_assumed_shape_actual_arg(
                         hi = _convert_expr(hi_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                         extent_args.append(f"(({hi}) - ({lo}) + 1)")
                         return extent_args, f"&{nm}[({lo}) - 1]"
+    sig = _infer_actual_signature(a_strip, vars_map, real_type)
+    if sig is not None and (not sig[1]) and sig[2] == 0:
+        return extent_args, _convert_expr(a_strip, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
     extent_args.extend(["1"] * len(exts))
     return extent_args, _convert_expr(a_strip, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
 
@@ -24293,6 +24296,82 @@ def _transpile_unit(
                         fail_stmt,
                     ):
                         continue
+            m_lhs_scalar_dt = re.match(r"^\s*([a-z_]\w*)\s*$", lhs_raw, re.IGNORECASE)
+            m_rhs_scalar_dt = re.match(r"^\s*([a-z_]\w*)\s*$", rhs_raw, re.IGNORECASE)
+            if m_lhs_scalar_dt and m_rhs_scalar_dt and ctor_items_rhs is None:
+                lhs_nm_dt = m_lhs_scalar_dt.group(1).lower()
+                lhs_v_dt = vars_map.get(lhs_nm_dt)
+                lhs_ty_dt = (lhs_v_dt.ctype or "").lower() if lhs_v_dt is not None else ""
+                rhs_ty_dt = _expr_derived_type(rhs_raw, vars_map)
+                if (
+                    lhs_v_dt is not None
+                    and (not lhs_v_dt.is_array)
+                    and lhs_ty_dt in _ACTIVE_DERIVED_TYPES
+                    and rhs_ty_dt == lhs_ty_dt
+                ):
+                    rhs_c_dt = _convert_expr(
+                        rhs_raw,
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+
+                    def _field_access(base_expr: str, fld_nm: str) -> str:
+                        last_arrow = base_expr.rfind("->")
+                        last_dot = base_expr.rfind(".")
+                        if last_arrow > last_dot:
+                            return f"{base_expr}->{fld_nm}"
+                        if last_dot >= 0:
+                            return f"{base_expr}.{fld_nm}"
+                        return f"{base_expr}.{fld_nm}"
+
+                    for fld_name, fld_spec in _ACTIVE_DERIVED_TYPES.get(lhs_ty_dt, []):
+                        fld_rank = _derived_field_rank(fld_spec)
+                        fld_base = (_derived_field_base_ctype(fld_spec) or real_type).lower()
+                        lhs_comp = _field_access(lhs_nm_dt, fld_name)
+                        rhs_comp = _field_access(rhs_c_dt, fld_name)
+                        if fld_rank == 0:
+                            if fld_base == "char *":
+                                out.append(" " * indent + f"assign_str_alloc(&{lhs_comp}, {rhs_comp});")
+                            else:
+                                out.append(" " * indent + f"{lhs_comp} = {rhs_comp};")
+                            continue
+                        if (not _is_allocatable_derived_field(fld_spec)) or fld_rank not in {1, 2}:
+                            continue
+                        lhs_exts = _derived_alloc_field_extent_exprs(lhs_nm_dt, fld_name, fld_rank)
+                        rhs_exts = _derived_alloc_field_extent_exprs(rhs_c_dt, fld_name, fld_rank)
+                        rhs_total = _extent_product_from_exprs(rhs_exts)
+                        if fld_base == "char *":
+                            out.append(" " * indent + f"if ({lhs_comp}) free_str_array({lhs_comp}, {_extent_product_from_exprs(lhs_exts)});")
+                            out.append(" " * indent + f"{lhs_comp} = (char**) calloc((size_t)({rhs_total}), sizeof(char*));")
+                        elif fld_base in _ACTIVE_DERIVED_TYPES:
+                            out.append(" " * indent + f"if ({lhs_comp}) free({lhs_comp});")
+                            out.append(" " * indent + f"{lhs_comp} = ({fld_base}*) calloc(({rhs_total}), sizeof({fld_base}));")
+                        else:
+                            out.append(" " * indent + f"if ({lhs_comp}) free({lhs_comp});")
+                            out.append(" " * indent + f"{lhs_comp} = ({fld_base}*) malloc(sizeof({fld_base}) * ({rhs_total}));")
+                        out.append(" " * indent + f"if (!{lhs_comp} && ({rhs_total}) > 0) {fail_stmt}")
+                        for k_dt, en_dt in enumerate(lhs_exts):
+                            out.append(" " * indent + f"{en_dt} = {rhs_exts[k_dt]};")
+                        if fld_rank == 1:
+                            out.append(" " * indent + f"for (int i_fill = 0; i_fill < ({rhs_exts[0]}); ++i_fill) {{")
+                            if fld_base == "char *":
+                                out.append(" " * (indent + 3) + f"assign_str_alloc(&{lhs_comp}[i_fill], {rhs_comp}[i_fill]);")
+                            else:
+                                out.append(" " * (indent + 3) + f"{lhs_comp}[i_fill] = {rhs_comp}[i_fill];")
+                            out.append(" " * indent + "}")
+                        else:
+                            out.append(" " * indent + f"for (int j_fill = 0; j_fill < ({rhs_exts[1]}); ++j_fill) {{")
+                            out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < ({rhs_exts[0]}); ++i_fill) {{")
+                            if fld_base == "char *":
+                                out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_comp}[i_fill + ({rhs_exts[0]}) * j_fill], {rhs_comp}[i_fill + ({rhs_exts[0]}) * j_fill]);")
+                            else:
+                                out.append(" " * (indent + 6) + f"{lhs_comp}[i_fill + ({rhs_exts[0]}) * j_fill] = {rhs_comp}[i_fill + ({rhs_exts[0]}) * j_fill];")
+                            out.append(" " * (indent + 3) + "}")
+                            out.append(" " * indent + "}")
+                    continue
             m_lhs_comp_scalar = re.match(
                 r"^\s*([a-z_]\w*(?:%[a-z_]\w*)+)\s*\(\s*([^()]*)\s*\)\s*$",
                 lhs_raw,
