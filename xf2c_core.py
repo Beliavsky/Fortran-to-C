@@ -779,7 +779,7 @@ def _addressable_actual_expr(cexpr: str, cty: str, opt: bool = False, arrk: bool
         if re.match(r"^\(\([^()]+?\[\]\)\{.*\}\)$", t):
             return t
         if simple_lvalue:
-            return f"&({cexpr})"
+            return t
         return f"&(({cty}){{{cexpr}}})"
     if opt and (not arrk):
         cty_l = re.sub(r"\s+", " ", (cty or "").lower()).strip()
@@ -7765,17 +7765,18 @@ def _rank1_view_term(
                                 col_c = _convert_expr(col_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                                 return f"{base_comp_c}[({idx_name}) + ({base_exts[0]}) * (({col_c}) - 1)]", base_exts[0], comp_sig[0]
                     fld_last = parts_comp[-1]
-                    extent_exprs = _derived_alloc_field_extent_exprs(f"{nm}{field_suffix}", fld_last, 1)
+                    base_c = _convert_expr(
+                        nm,
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+                    base_comp_expr = f"{base_c}.{fld_last}"
+                    extent_exprs = _derived_alloc_field_extent_exprs(base_comp_expr, fld_last, 1)
                     if extent_exprs:
-                        base_comp_c = _convert_expr(
-                            s,
-                            vars_map,
-                            real_type,
-                            byref_scalars,
-                            assumed_extents,
-                            proc_arg_extent_names,
-                        )
-                        return f"{base_comp_c}[{idx_name}]", extent_exprs[0], comp_sig[0]
+                        return f"{base_comp_expr}[{idx_name}]", extent_exprs[0], comp_sig[0]
                 if vv is not None and vv.is_array:
                     dps = _resolved_dim_parts(vv, nm, assumed_extents)
                     if len(dps) == 1:
@@ -9932,7 +9933,32 @@ def _rewrite_rank2_reduction_term(
         name for name, vv in vars_map.items()
         if vv.is_array and len(_resolved_dim_parts(vv, name, assumed_extents)) == 2
     ]
-    if not rank2_names:
+    rank2_comp_entries: List[tuple[str, str, str]] = []
+    for m_comp in re.finditer(r"(?i)\b([a-z_]\w*(?:%[a-z_]\w*)+)\b", expr):
+        raw_comp = m_comp.group(1).strip()
+        comp_parts = [x.strip().lower() for x in raw_comp.split('%') if x.strip()]
+        if len(comp_parts) < 2:
+            continue
+        fld_last = comp_parts[-1]
+        fld_spec = _derived_field_spec(comp_parts[0], comp_parts[1:], vars_map)
+        if fld_spec is None or (not _is_allocatable_derived_field(fld_spec)) or _derived_field_rank(fld_spec) != 2:
+            continue
+        comp_c = _convert_expr(
+            raw_comp,
+            vars_map,
+            real_type,
+            byref_scalars,
+            assumed_extents,
+            proc_arg_extent_names,
+        )
+        dparts = _derived_alloc_field_extent_exprs(comp_c, fld_last, 2)
+        if len(dparts) != 2:
+            continue
+        d1_comp = _convert_expr(dparts[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+        entry = (raw_comp, comp_c, d1_comp)
+        if entry not in rank2_comp_entries:
+            rank2_comp_entries.append(entry)
+    if not rank2_names and not rank2_comp_entries:
         return None
     base_name = None
     for name in sorted(rank2_names, key=len, reverse=True):
@@ -9940,9 +9966,18 @@ def _rewrite_rank2_reduction_term(
             base_name = name
             break
     if base_name is None:
+        for raw_comp, _comp_c, _d1_comp in sorted(rank2_comp_entries, key=lambda t: len(t[0]), reverse=True):
+            if re.search(rf"\b{re.escape(raw_comp)}\b", expr, re.IGNORECASE):
+                base_name = raw_comp
+                break
+    if base_name is None:
         return None
-    base_parts = _resolved_dim_parts(vars_map[base_name], base_name, assumed_extents)
-    d1 = _convert_expr(base_parts[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+    comp_entry_map = {raw: (comp_c, d1_comp) for raw, comp_c, d1_comp in rank2_comp_entries}
+    if base_name in vars_map:
+        base_parts = _resolved_dim_parts(vars_map[base_name], base_name, assumed_extents)
+        d1 = _convert_expr(base_parts[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+    else:
+        _comp_c0, d1 = comp_entry_map[base_name]
     row_idx = inner_idx if red_dim == 1 else outer_idx
     col_idx = outer_idx if red_dim == 1 else inner_idx
 
@@ -9996,6 +10031,13 @@ def _rewrite_rank2_reduction_term(
         expr_rw = re.sub(
             rf"\b{re.escape(an)}\b(?!\s*[\(\[])",
             f"{an}[({row_idx}) + ({d1}) * ({col_idx})]",
+            expr_rw,
+            flags=re.IGNORECASE,
+        )
+    for raw_comp, comp_c, d1_comp in sorted(rank2_comp_entries, key=lambda t: len(t[0]), reverse=True):
+        expr_rw = re.sub(
+            rf"\b{re.escape(raw_comp)}\b(?!\s*[\(\[])",
+            f"{comp_c}[({row_idx}) + ({d1_comp}) * ({col_idx})]",
             expr_rw,
             flags=re.IGNORECASE,
         )
@@ -10471,6 +10513,20 @@ def _expand_assumed_shape_actual_arg(
             assumed_extents,
             proc_arg_extent_names,
         )
+        if (not m_comp_sec) and comp_sig is not None and comp_sig[1] and len(exts) == comp_sig[2]:
+            fld_last = a_strip.split("%")[-1].strip().lower()
+            base_c = _convert_expr(
+                a_strip,
+                vars_map,
+                real_type,
+                byref_scalars,
+                assumed_extents,
+                proc_arg_extent_names,
+            )
+            dps = _derived_alloc_field_extent_exprs(base_c, fld_last, comp_sig[2])
+            if len(dps) == comp_sig[2]:
+                extent_args.extend(dps)
+                return extent_args, base_c
         if m_comp_sec and comp_sig is not None and comp_sig[1]:
             base_chain = m_comp_sec.group(1).strip()
             idx_parts = _split_args_top_level(m_comp_sec.group(2))
@@ -10939,6 +10995,9 @@ def _actual_should_preserve_expected_extents(
     if not a_strip:
         return False
     if _infer_actual_signature(a_strip, vars_map, real_type)[1]:
+        return True
+    comp_sig = _derived_component_array_signature(a_strip, vars_map, real_type)
+    if comp_sig is not None and comp_sig[1]:
         return True
     if re.match(r"(?is)^\s*reshape\s*\(", a_strip):
         return True
@@ -11745,6 +11804,12 @@ def _convert_expr(
     if ident_name_map:
         out = fscan._replace_identifiers_outside_strings(out, ident_name_map)
     out = out.replace("%", ".")
+    for _reserved_nm in _C_RESERVED_IDENTIFIERS:
+        _safe_nm = _c_safe_ident(_reserved_nm)
+        if _safe_nm == _reserved_nm:
+            continue
+        out = re.sub(rf"(?<=\.){re.escape(_safe_nm)}\b", _reserved_nm, out)
+        out = re.sub(rf"(?<=->){re.escape(_safe_nm)}\b", _reserved_nm, out)
     out = _rewrite_assumed_shape_calls(
         out, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names
     )
@@ -24397,6 +24462,33 @@ def _transpile_unit(
                                         out.append(" " * (indent + 3) + f"free({tmp_rhs});")
                                     out.append(" " * indent + "}")
                                     continue
+                            if fld_rank == 2:
+                                arr_call_rhs = _extract_single_array_result_call_expr(rhs_raw, vars_map, real_type)
+                                if arr_call_rhs is None:
+                                    rhs_elem2 = _rewrite_rank2_reduction_term(
+                                        rhs_raw,
+                                        1,
+                                        "j_fill",
+                                        "i_fill",
+                                        vars_map,
+                                        real_type,
+                                        byref_scalars,
+                                        assumed_extents,
+                                        proc_arg_extent_names,
+                                    )
+                                else:
+                                    rhs_elem2 = None
+                                if rhs_elem2 is not None:
+                                    fld_base = (_derived_field_base_ctype(fld_spec) or real_type).lower()
+                                    out.append(" " * indent + f"for (int j_fill = 0; j_fill < ({lhs_exts[1]}); ++j_fill) {{")
+                                    out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < ({lhs_exts[0]}); ++i_fill) {{")
+                                    if fld_base == "char *":
+                                        out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_comp_c}[i_fill + ({lhs_exts[0]}) * j_fill], {rhs_elem2});")
+                                    else:
+                                        out.append(" " * (indent + 6) + f"{lhs_comp_c}[i_fill + ({lhs_exts[0]}) * j_fill] = {rhs_elem2};")
+                                    out.append(" " * (indent + 3) + "}")
+                                    out.append(" " * indent + "}")
+                                    continue
                             rhs_exts, rhs_ptr = _expand_assumed_shape_actual_arg(
                                 rhs_raw,
                                 lhs_exts,
@@ -28756,6 +28848,9 @@ def _transpile_unit(
                                 if vv_arr is not None:
                                     cargs.append(_pass_byref_actual_name(nm_arr, vv_arr, byref_scalars))
                                     continue
+                            if (arrk_arr or bool(exts)) and re.match(r"^\s*[a-z_]\w*(?:\[[^\]]+\])?(?:\s*(?:->|\.)\s*[a-z_]\w*(?:\[[^\]]+\])?)*\s*$", carg, re.IGNORECASE):
+                                cargs.append(carg.strip())
+                                continue
                             if (arrk_arr or bool(exts)) and re.match(r"^\s*\(\([^)]*\[\]\)\{", carg):
                                 cargs.append(carg)
                             elif arrk_arr and carg.lstrip().startswith("&"):
@@ -28779,6 +28874,7 @@ def _transpile_unit(
                         " " * indent + f"{lv.ctype} *{tmp} = {_c_proc_name(callee)}({', '.join(cargs)});"
                     )
                     if lv.is_allocatable:
+                        lhs_nm_c = _c_safe_ident(lhs_nm)
                         rhs_exts = _array_result_extent_exprs(
                             callee,
                             rv,
@@ -28792,14 +28888,16 @@ def _transpile_unit(
                             callee_key,
                         )
                         dim = _extent_product_from_exprs(rhs_exts)
-                        out.append(" " * indent + f"if ({lhs_nm}) free({lhs_nm});")
-                        out.append(" " * indent + f"{lhs_nm} = ({lv.ctype}*) malloc(sizeof({lv.ctype}) * ({dim}));")
-                        out.append(" " * indent + f"if (!{lhs_nm} && ({dim}) > 0) {fail_stmt}")
+                        out.append(" " * indent + f"if ({lhs_nm_c}) free({lhs_nm_c});")
+                        out.append(" " * indent + f"{lhs_nm_c} = ({lv.ctype}*) malloc(sizeof({lv.ctype}) * ({dim}));")
+                        out.append(" " * indent + f"if (!{lhs_nm_c} && ({dim}) > 0) {fail_stmt}")
                         lhs_exts = _alloc_extent_names(lhs_nm, max(1, len(_dim_parts(lv.dim))))
                         for en, src_en in zip(lhs_exts, rhs_exts):
                             out.append(" " * indent + f"{en} = {src_en};")
+                    else:
+                        lhs_nm_c = _c_safe_ident(lhs_nm)
                     out.append(" " * indent + f"for (int i_copy = 0; i_copy < {dim}; ++i_copy) {{")
-                    out.append(" " * (indent + 3) + f"{lhs_nm}[i_copy] = {tmp}[i_copy];")
+                    out.append(" " * (indent + 3) + f"{lhs_nm_c}[i_copy] = {tmp}[i_copy];")
                     out.append(" " * indent + "}")
                     out.append(" " * indent + f"free({tmp});")
                     continue
