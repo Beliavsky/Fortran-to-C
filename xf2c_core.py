@@ -24393,6 +24393,71 @@ def _transpile_unit(
                             else:
                                 out.append(" " * indent + f"{lhs_elem_c} = {rhs_c};")
                             continue
+            m_lhs_whole_comp_pre = re.match(r"^\s*([a-z_]\w*(?:%[a-z_]\w*)+)\s*$", lhs_raw, re.IGNORECASE)
+            if m_lhs_whole_comp_pre:
+                lhs_comp_raw_pre = m_lhs_whole_comp_pre.group(1).strip()
+                lhs_parts_pre = [x.strip().lower() for x in lhs_comp_raw_pre.split('%') if x.strip()]
+                if len(lhs_parts_pre) >= 2:
+                    fld_name_pre = lhs_parts_pre[-1]
+                    fld_spec_pre = _derived_field_spec(lhs_parts_pre[0], lhs_parts_pre[1:], vars_map)
+                    if fld_spec_pre is not None and _is_allocatable_derived_field(fld_spec_pre) and _derived_field_rank(fld_spec_pre) == 2:
+                        lhs_comp_c_pre = _convert_expr(lhs_comp_raw_pre, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        lhs_exts_pre = _derived_alloc_field_extent_exprs(lhs_comp_c_pre, fld_name_pre, 2)
+                        fld_base_pre = (_derived_field_base_ctype(fld_spec_pre) or real_type).lower()
+                        rhs_expr_try_pre = rhs_raw
+                        rhs_rows_ok_pre = False
+                        rhs_row_count_pre = None
+                        rhs_col_extent_pre = None
+                        def _repl_rhs_comp_rows_pre(mm: re.Match[str]) -> str:
+                            nonlocal rhs_rows_ok_pre, rhs_row_count_pre, rhs_col_extent_pre
+                            base_expr = mm.group(1).strip()
+                            row_spec = mm.group(2).strip()
+                            if ":" not in row_spec:
+                                return mm.group(0)
+                            base_parts = [x.strip().lower() for x in base_expr.split('%') if x.strip()]
+                            if len(base_parts) < 2:
+                                return mm.group(0)
+                            base_fld_name = base_parts[-1]
+                            base_fld_spec = _derived_field_spec(base_parts[0], base_parts[1:], vars_map)
+                            if base_fld_spec is None or _derived_field_rank(base_fld_spec) != 2:
+                                return mm.group(0)
+                            sp = _split_colon_top_level(row_spec)
+                            if len(sp) < 2:
+                                return mm.group(0)
+                            base_c = _convert_expr(base_expr, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            base_exts = _derived_alloc_field_extent_exprs(base_c, base_fld_name, 2)
+                            lo_c = _convert_expr((sp[0] if len(sp) >= 1 else "").strip() or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            hi_c = _convert_expr((sp[1] if len(sp) >= 2 else "").strip() or base_exts[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            st_c = _convert_expr((sp[2] if len(sp) >= 3 else "").strip() or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            rhs_rows_ok_pre = True
+                            if rhs_row_count_pre is None:
+                                rhs_row_count_pre = _section_count_expr(lo_c, hi_c, st_c)
+                                rhs_col_extent_pre = base_exts[1]
+                            return f"{base_c}[((({lo_c}) + (i_fill * ({st_c}))) - 1) + ({base_exts[0]}) * j_fill]"
+                        rhs_expr_try_pre = re.sub(
+                            r"([a-z_]\w*(?:%[a-z_]\w*)+)\s*\(\s*([^)]*?)\s*,\s*:\s*\)",
+                            _repl_rhs_comp_rows_pre,
+                            rhs_expr_try_pre,
+                            flags=re.IGNORECASE,
+                        )
+                        if (
+                            rhs_rows_ok_pre
+                            and rhs_row_count_pre is not None
+                            and rhs_col_extent_pre is not None
+                            and "%" not in rhs_expr_try_pre
+                            and ":" not in rhs_expr_try_pre
+                        ):
+                            out.append(" " * indent + f"if ({lhs_comp_c_pre}) free({lhs_comp_c_pre});")
+                            out.append(" " * indent + f"{lhs_comp_c_pre} = ({fld_base_pre}*) malloc(sizeof({fld_base_pre}) * ({rhs_row_count_pre}) * ({rhs_col_extent_pre}));")
+                            out.append(" " * indent + f"if (!{lhs_comp_c_pre} && (({rhs_row_count_pre}) * ({rhs_col_extent_pre})) > 0) {fail_stmt}")
+                            out.append(" " * indent + f"{lhs_exts_pre[0]} = {rhs_row_count_pre};")
+                            out.append(" " * indent + f"{lhs_exts_pre[1]} = {rhs_col_extent_pre};")
+                            out.append(" " * indent + f"for (int j_fill = 0; j_fill < ({rhs_col_extent_pre}); ++j_fill) {{")
+                            out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < ({rhs_row_count_pre}); ++i_fill) {{")
+                            out.append(" " * (indent + 6) + f"{lhs_comp_c_pre}[i_fill + ({rhs_row_count_pre}) * j_fill] = {rhs_expr_try_pre};")
+                            out.append(" " * (indent + 3) + "}")
+                            out.append(" " * indent + "}")
+                            continue
             if '%' in lhs_raw:
                 parts = [x.strip().lower() for x in lhs_raw.split('%') if x.strip()]
                 if len(parts) >= 2:
@@ -24406,6 +24471,72 @@ def _transpile_unit(
                         if fld_spec is not None and _is_allocatable_derived_field(fld_spec):
                             fld_rank = _derived_field_rank(fld_spec)
                             if fld_rank == 1:
+                                m_rhs_slice_comp = re.match(
+                                    r"^\s*([a-z_]\w*(?:%[a-z_]\w*)+)\s*\(\s*([^()]*)\s*\)\s*$",
+                                    rhs_raw,
+                                    re.IGNORECASE,
+                                )
+                                if m_rhs_slice_comp:
+                                    base_expr_comp = m_rhs_slice_comp.group(1).strip()
+                                    idx_text_comp = m_rhs_slice_comp.group(2).strip()
+                                    idx_parts_comp = [x.strip() for x in _split_args_top_level(idx_text_comp) if x.strip()]
+                                    base_parts_comp = [x.strip().lower() for x in base_expr_comp.split('%') if x.strip()]
+                                    base_fld_spec_comp = (
+                                        _derived_field_spec(base_parts_comp[0], base_parts_comp[1:], vars_map)
+                                        if len(base_parts_comp) >= 2
+                                        else None
+                                    )
+                                    if (
+                                        len(idx_parts_comp) == 1
+                                        and ":" in idx_parts_comp[0]
+                                        and base_fld_spec_comp is not None
+                                        and _derived_field_rank(base_fld_spec_comp) == 1
+                                    ):
+                                        fld_base = (_derived_field_base_ctype(fld_spec) or real_type).lower()
+                                        base_c_comp = _convert_expr(
+                                            base_expr_comp,
+                                            vars_map,
+                                            real_type,
+                                            byref_scalars,
+                                            assumed_extents,
+                                            proc_arg_extent_names,
+                                        )
+                                        base_fld_name_comp = base_parts_comp[-1]
+                                        base_exts_comp = _derived_alloc_field_extent_exprs(base_c_comp, base_fld_name_comp, 1)
+                                        lhs_comp_c = _convert_expr(
+                                            lhs_raw,
+                                            vars_map,
+                                            real_type,
+                                            byref_scalars,
+                                            assumed_extents,
+                                            proc_arg_extent_names,
+                                        )
+                                        lhs_exts = _derived_alloc_field_extent_exprs(lhs_comp_c, fld_name, 1)
+                                        sec_raw = idx_parts_comp[0]
+                                        sec_parts = [p.strip() for p in sec_raw.split(":")]
+                                        lo_comp = sec_parts[0] if len(sec_parts) >= 1 and sec_parts[0] else "1"
+                                        hi_comp = sec_parts[1] if len(sec_parts) >= 2 and sec_parts[1] else base_exts_comp[0]
+                                        st_comp = sec_parts[2] if len(sec_parts) >= 3 and sec_parts[2] else "1"
+                                        lo_c_comp = _convert_expr(lo_comp, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                        hi_c_comp = _convert_expr(hi_comp, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                        st_c_comp = _convert_expr(st_comp, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                        cnt_comp = f"(((({hi_c_comp}) - ({lo_c_comp})) / ({st_c_comp}) + 1))"
+                                        out.append(" " * indent + "{")
+                                        if fld_base == "char *":
+                                            out.append(" " * (indent + 3) + f"char **__rhs_tmp = (char**) calloc((size_t)({cnt_comp}), sizeof(char*));")
+                                            out.append(" " * (indent + 3) + f"if (!__rhs_tmp && ({cnt_comp}) > 0) {fail_stmt}")
+                                            out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < ({cnt_comp}); ++i_fill) assign_str_alloc(&__rhs_tmp[i_fill], {base_c_comp}[(({lo_c_comp}) + i_fill * ({st_c_comp})) - 1]);")
+                                            out.append(" " * (indent + 3) + f"if ({lhs_comp_c}) free_str_array({lhs_comp_c}, {lhs_exts[0]});")
+                                            out.append(" " * (indent + 3) + f"{lhs_comp_c} = __rhs_tmp;")
+                                        else:
+                                            out.append(" " * (indent + 3) + f"{fld_base} *__rhs_tmp = ({fld_base}*) malloc(sizeof({fld_base}) * ({cnt_comp}));")
+                                            out.append(" " * (indent + 3) + f"if (!__rhs_tmp && ({cnt_comp}) > 0) {fail_stmt}")
+                                            out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < ({cnt_comp}); ++i_fill) __rhs_tmp[i_fill] = {base_c_comp}[(({lo_c_comp}) + i_fill * ({st_c_comp})) - 1];")
+                                            out.append(" " * (indent + 3) + f"if ({lhs_comp_c}) free({lhs_comp_c});")
+                                            out.append(" " * (indent + 3) + f"{lhs_comp_c} = __rhs_tmp;")
+                                        out.append(" " * (indent + 3) + f"{lhs_exts[0]} = {cnt_comp};")
+                                        out.append(" " * indent + "}")
+                                        continue
                                 m_rhs_vecsub_comp = re.match(
                                     r"^\s*([a-z_]\w*(?:%[a-z_]\w*)+)\s*\(\s*([a-z_]\w*)\s*\)\s*$",
                                     rhs_raw,
@@ -24699,6 +24830,43 @@ def _transpile_unit(
                                 out.append(" " * (indent + 3) + f"free({tmp_rhs});")
                             out.append(" " * indent + "}")
                             continue
+                        rhs_expr_comp_col = None
+                        if m_lhs_comp_cols:
+                            rhs_expr_try = rhs_raw
+                            rhs_col_ok = False
+                            def _repl_rhs_comp_col(mm: re.Match[str]) -> str:
+                                nonlocal rhs_col_ok
+                                base_expr = mm.group(1).strip()
+                                col_spec = mm.group(2).strip()
+                                base_parts = [x.strip().lower() for x in base_expr.split('%') if x.strip()]
+                                if len(base_parts) < 2:
+                                    return mm.group(0)
+                                base_fld_name = base_parts[-1]
+                                base_fld_spec = _derived_field_spec(base_parts[0], base_parts[1:], vars_map)
+                                if base_fld_spec is None or _derived_field_rank(base_fld_spec) != 2:
+                                    return mm.group(0)
+                                base_c = _convert_expr(base_expr, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                base_exts = _derived_alloc_field_extent_exprs(base_c, base_fld_name, 2)
+                                col_c = _convert_expr(col_spec, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                rhs_col_ok = True
+                                return f"{base_c}[p_fill + ({base_exts[0]}) * (({col_c}) - 1)]"
+                            rhs_expr_try = re.sub(
+                                r"([a-z_]\w*(?:%[a-z_]\w*)+)\s*\(\s*:\s*,\s*([^)]+)\s*\)",
+                                _repl_rhs_comp_col,
+                                rhs_expr_try,
+                                flags=re.IGNORECASE,
+                            )
+                            if rhs_col_ok and "%" not in rhs_expr_try and ":" not in rhs_expr_try:
+                                rhs_expr_comp_col = rhs_expr_try
+                        if rhs_expr_comp_col is not None:
+                            jcol_c = _convert_expr(m_lhs_comp_cols.group(2), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            out.append(" " * indent + f"for (int p_fill = 0; p_fill < ({lhs_exts[0]}); ++p_fill) {{")
+                            if fld_base.lower() == "char *":
+                                out.append(" " * (indent + 3) + f"assign_str_alloc(&{lhs_comp_c}[p_fill + ({lhs_exts[0]}) * (({jcol_c}) - 1)], {rhs_expr_comp_col});")
+                            else:
+                                out.append(" " * (indent + 3) + f"{lhs_comp_c}[p_fill + ({lhs_exts[0]}) * (({jcol_c}) - 1)] = {rhs_expr_comp_col};")
+                            out.append(" " * indent + "}")
+                            continue
                         if m_lhs_comp_rows:
                             row_spec = m_lhs_comp_rows.group(2).strip()
                             row_sp = _split_colon_top_level(row_spec)
@@ -24762,6 +24930,51 @@ def _transpile_unit(
                                     out.append(" " * (indent + 3) + "}")
                                     out.append(" " * indent + "}")
                                     continue
+                                rhs_expr_comp_rows2 = None
+                                rhs_expr_try3 = rhs_raw
+                                rhs_rows_ok2 = False
+                                def _repl_rhs_comp_rows_expr2(mm: re.Match[str]) -> str:
+                                    nonlocal rhs_rows_ok2
+                                    base_expr = mm.group(1).strip()
+                                    row_spec = mm.group(2).strip()
+                                    if ":" not in row_spec:
+                                        return mm.group(0)
+                                    base_parts = [x.strip().lower() for x in base_expr.split('%') if x.strip()]
+                                    if len(base_parts) < 2:
+                                        return mm.group(0)
+                                    base_fld_name = base_parts[-1]
+                                    base_fld_spec = _derived_field_spec(base_parts[0], base_parts[1:], vars_map)
+                                    if base_fld_spec is None or _derived_field_rank(base_fld_spec) != 2:
+                                        return mm.group(0)
+                                    sp2 = _split_colon_top_level(row_spec)
+                                    if len(sp2) < 2:
+                                        return mm.group(0)
+                                    base_c = _convert_expr(base_expr, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                    base_exts = _derived_alloc_field_extent_exprs(base_c, base_fld_name, 2)
+                                    lo_c = _convert_expr((sp2[0] if len(sp2) >= 1 else "").strip() or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                    st_c = _convert_expr((sp2[2] if len(sp2) >= 3 else "").strip() or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                    rhs_rows_ok2 = True
+                                    return f"{base_c}[((({lo_c}) + (i_fill * ({st_c}))) - 1) + ({base_exts[0]}) * j_fill]"
+                                rhs_expr_try3 = re.sub(
+                                    r"([a-z_]\w*(?:%[a-z_]\w*)+)\s*\(\s*([^)]*?)\s*,\s*:\s*\)",
+                                    _repl_rhs_comp_rows_expr2,
+                                    rhs_expr_try3,
+                                    flags=re.IGNORECASE,
+                                )
+                                if rhs_rows_ok2 and "%" not in rhs_expr_try3 and ":" not in rhs_expr_try3:
+                                    rhs_expr_comp_rows2 = rhs_expr_try3
+                                if rhs_expr_comp_rows2 is not None:
+                                    out.append(" " * indent + "{")
+                                    out.append(" " * (indent + 3) + f"for (int j_fill = 0; j_fill < ({lhs_exts[1]}); ++j_fill) {{")
+                                    out.append(" " * (indent + 6) + f"for (int i_fill = 0; i_fill < ({lhs_count}); ++i_fill) {{")
+                                    if fld_base.lower() == "char *":
+                                        out.append(" " * (indent + 9) + f"assign_str_alloc(&{lhs_comp_c}[((({lhs_lo}) + (i_fill * ({lhs_st}))) - 1) + ({lhs_exts[0]}) * j_fill], {rhs_expr_comp_rows2});")
+                                    else:
+                                        out.append(" " * (indent + 9) + f"{lhs_comp_c}[((({lhs_lo}) + (i_fill * ({lhs_st}))) - 1) + ({lhs_exts[0]}) * j_fill] = {rhs_expr_comp_rows2};")
+                                    out.append(" " * (indent + 6) + "}")
+                                    out.append(" " * (indent + 3) + "}")
+                                    out.append(" " * indent + "}")
+                                    continue
                                 rhs_sig2 = _infer_actual_signature(rhs_raw, vars_map, real_type)
                                 if rhs_sig2 is None or (not rhs_sig2[1]):
                                     fld_base = (_derived_field_base_ctype(fld_spec) or real_type).lower()
@@ -24811,6 +25024,49 @@ def _transpile_unit(
                                 out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_comp_c}[i_fill + ({lhs_exts[0]}) * j_fill], {rhs_elem2});")
                             else:
                                 out.append(" " * (indent + 6) + f"{lhs_comp_c}[i_fill + ({lhs_exts[0]}) * j_fill] = {rhs_elem2};")
+                            out.append(" " * (indent + 3) + "}")
+                            out.append(" " * indent + "}")
+                            continue
+                        rhs_expr_comp_rows = None
+                        rhs_expr_try2 = rhs_raw
+                        rhs_rows_ok = False
+                        def _repl_rhs_comp_rows_expr(mm: re.Match[str]) -> str:
+                            nonlocal rhs_rows_ok
+                            base_expr = mm.group(1).strip()
+                            row_spec = mm.group(2).strip()
+                            if ":" not in row_spec:
+                                return mm.group(0)
+                            base_parts = [x.strip().lower() for x in base_expr.split('%') if x.strip()]
+                            if len(base_parts) < 2:
+                                return mm.group(0)
+                            base_fld_name = base_parts[-1]
+                            base_fld_spec = _derived_field_spec(base_parts[0], base_parts[1:], vars_map)
+                            if base_fld_spec is None or _derived_field_rank(base_fld_spec) != 2:
+                                return mm.group(0)
+                            sp = _split_colon_top_level(row_spec)
+                            if len(sp) < 2:
+                                return mm.group(0)
+                            base_c = _convert_expr(base_expr, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            base_exts = _derived_alloc_field_extent_exprs(base_c, base_fld_name, 2)
+                            lo_c = _convert_expr((sp[0] if len(sp) >= 1 else "").strip() or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            st_c = _convert_expr((sp[2] if len(sp) >= 3 else "").strip() or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            rhs_rows_ok = True
+                            return f"{base_c}[((({lo_c}) + (i_fill * ({st_c}))) - 1) + ({base_exts[0]}) * j_fill]"
+                        rhs_expr_try2 = re.sub(
+                            r"([a-z_]\w*(?:%[a-z_]\w*)+)\s*\(\s*([^)]*?)\s*,\s*:\s*\)",
+                            _repl_rhs_comp_rows_expr,
+                            rhs_expr_try2,
+                            flags=re.IGNORECASE,
+                        )
+                        if rhs_rows_ok and "%" not in rhs_expr_try2 and ":" not in rhs_expr_try2:
+                            rhs_expr_comp_rows = rhs_expr_try2
+                        if rhs_expr_comp_rows is not None:
+                            out.append(" " * indent + f"for (int j_fill = 0; j_fill < ({lhs_exts[1]}); ++j_fill) {{")
+                            out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < ({lhs_exts[0]}); ++i_fill) {{")
+                            if fld_base == "char *":
+                                out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_comp_c}[i_fill + ({lhs_exts[0]}) * j_fill], {rhs_expr_comp_rows});")
+                            else:
+                                out.append(" " * (indent + 6) + f"{lhs_comp_c}[i_fill + ({lhs_exts[0]}) * j_fill] = {rhs_expr_comp_rows};")
                             out.append(" " * (indent + 3) + "}")
                             out.append(" " * indent + "}")
                             continue
