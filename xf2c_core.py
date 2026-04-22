@@ -6050,7 +6050,7 @@ def _emit_list_directed_item_sequence(
 
 def _replace_pow(expr: str) -> str:
     # Conservative repeated replacement for simple operands.
-    var = r"[a-z_]\w*(?:\[[^\[\]]+\])*"
+    var = r"[a-z_]\w*(?:(?:\.|->)[a-z_]\w*|\[[^\[\]]+\])*"
     call = r"[a-z_]\w*\((?:[^()]|\([^()]*\))*\)"
     num = r"[0-9]+(?:\.[0-9]*)?(?:[eEdD][+\-]?\d+)?"
     par = r"\((?:[^()]|\([^()]*\))*\)"
@@ -6172,6 +6172,36 @@ def _replace_pow(expr: str) -> str:
         if s[i].isalpha() or s[i] == "_":
             while i < len(s) and (s[i].isalnum() or s[i] == "_"):
                 i += 1
+            while i < len(s):
+                while i < len(s) and s[i].isspace():
+                    i += 1
+                if i < len(s) and s[i] == "[":
+                    depth = 0
+                    while i < len(s):
+                        if s[i] == "[":
+                            depth += 1
+                        elif s[i] == "]":
+                            depth -= 1
+                            if depth == 0:
+                                i += 1
+                                break
+                        i += 1
+                    continue
+                if i < len(s) and s[i] == ".":
+                    i += 1
+                    if i >= len(s) or (not (s[i].isalpha() or s[i] == "_")):
+                        return -1
+                    while i < len(s) and (s[i].isalnum() or s[i] == "_"):
+                        i += 1
+                    continue
+                if i + 1 < len(s) and s[i] == "-" and s[i + 1] == ">":
+                    i += 2
+                    if i >= len(s) or (not (s[i].isalpha() or s[i] == "_")):
+                        return -1
+                    while i < len(s) and (s[i].isalnum() or s[i] == "_"):
+                        i += 1
+                    continue
+                break
             if i < len(s) and s[i] == "(":
                 depth = 0
                 while i < len(s):
@@ -6192,6 +6222,17 @@ def _replace_pow(expr: str) -> str:
             i -= 1
         if i < 0:
             return -1
+        def _scan_bwd_brackets(j: int) -> int:
+            depth = 0
+            while j >= 0:
+                if s[j] == "]":
+                    depth += 1
+                elif s[j] == "[":
+                    depth -= 1
+                    if depth == 0:
+                        return j
+                j -= 1
+            return -1
         if s[i] == ")":
             depth = 0
             while i >= 0:
@@ -6203,13 +6244,44 @@ def _replace_pow(expr: str) -> str:
                         return i
                 i -= 1
             return -1
+        if s[i] == "]":
+            start = _scan_bwd_brackets(i)
+            if start == -1:
+                return -1
+            i = start - 1
+            while i >= 0 and s[i].isspace():
+                i -= 1
+            if i < 0:
+                return -1
         if s[i].isdigit() or s[i] == ".":
             while i >= 0 and (s[i].isdigit() or s[i] in ".eEdD"):
                 i -= 1
             return i + 1
         if s[i].isalnum() or s[i] == "_":
-            while i >= 0 and (s[i].isalnum() or s[i] == "_"):
-                i -= 1
+            while True:
+                while i >= 0 and (s[i].isalnum() or s[i] == "_"):
+                    i -= 1
+                while i >= 0 and s[i].isspace():
+                    i -= 1
+                if i >= 0 and s[i] == "]":
+                    start = _scan_bwd_brackets(i)
+                    if start == -1:
+                        return -1
+                    i = start - 1
+                    while i >= 0 and s[i].isspace():
+                        i -= 1
+                    continue
+                if i >= 0 and s[i] == ".":
+                    i -= 1
+                    while i >= 0 and s[i].isspace():
+                        i -= 1
+                    continue
+                if i >= 1 and s[i - 1] == "-" and s[i] == ">":
+                    i -= 2
+                    while i >= 0 and s[i].isspace():
+                        i -= 1
+                    continue
+                break
             return i + 1
         return -1
 
@@ -12495,7 +12567,7 @@ def _convert_expr(
             return f"iachar_s({carg})"
         if nm == "any" and len(args) >= 1:
             arg0 = args[0].strip()
-            hit = _find_top_level_binary_operator(arg0, [".eqv.", "=="])
+            hit = _find_top_level_binary_operator(arg0, [".eqv.", "==", "/=", "!="])
             if hit is not None:
                 pos, op = hit
                 lhs_raw = arg0[:pos].strip()
@@ -12592,6 +12664,113 @@ def _convert_expr(
                 if nm == "any":
                     return " || ".join(cmp_parts) if cmp_parts else "0"
                 return "(" + " + ".join(f"(({part}) ? 1 : 0)" for part in cmp_parts) + ")" if cmp_parts else "0"
+            hit_red = _find_top_level_binary_operator(arg0s, [".eqv.", "==", "/=", "!="])
+            if hit_red is not None:
+                pos_red, op_red = hit_red
+                lhs_raw_red = arg0s[:pos_red].strip()
+                rhs_raw_red = arg0s[pos_red + len(op_red):].strip()
+                lhs_view_red = _rewrite_rank1_view_expr(
+                    lhs_raw_red,
+                    "i_red",
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                )
+                rhs_view_red = _rewrite_rank1_view_expr(
+                    rhs_raw_red,
+                    "i_red",
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                )
+                if lhs_view_red is None and "%" in lhs_raw_red:
+                    lhs_parts_red = [x.strip().lower() for x in lhs_raw_red.split('%') if x.strip()]
+                    if len(lhs_parts_red) >= 2:
+                        lhs_spec_red = _derived_field_spec(lhs_parts_red[0], lhs_parts_red[1:], vars_map)
+                        if lhs_spec_red is not None and _is_allocatable_derived_field(lhs_spec_red) and _derived_field_rank(lhs_spec_red) == 1:
+                            lhs_c_red = _convert_expr(
+                                lhs_raw_red,
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
+                            lhs_exts_red = _derived_alloc_field_extent_exprs(lhs_c_red, lhs_parts_red[-1], 1)
+                            if lhs_exts_red:
+                                lhs_view_red = (f"{lhs_c_red}[i_red]", lhs_exts_red[0], _derived_field_base_ctype(lhs_spec_red) or real_type)
+                if rhs_view_red is None and "%" in rhs_raw_red:
+                    rhs_parts_red = [x.strip().lower() for x in rhs_raw_red.split('%') if x.strip()]
+                    if len(rhs_parts_red) >= 2:
+                        rhs_spec_red = _derived_field_spec(rhs_parts_red[0], rhs_parts_red[1:], vars_map)
+                        if rhs_spec_red is not None and _is_allocatable_derived_field(rhs_spec_red) and _derived_field_rank(rhs_spec_red) == 1:
+                            rhs_c_red = _convert_expr(
+                                rhs_raw_red,
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
+                            rhs_exts_red = _derived_alloc_field_extent_exprs(rhs_c_red, rhs_parts_red[-1], 1)
+                            if rhs_exts_red:
+                                rhs_view_red = (f"{rhs_c_red}[i_red]", rhs_exts_red[0], _derived_field_base_ctype(rhs_spec_red) or real_type)
+                if lhs_view_red is not None or rhs_view_red is not None:
+                    lhs_elem_red = lhs_view_red[0] if lhs_view_red is not None else _convert_expr(
+                        lhs_raw_red, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names
+                    )
+                    rhs_elem_red = rhs_view_red[0] if rhs_view_red is not None else _convert_expr(
+                        rhs_raw_red, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names
+                    )
+                    red_extent_red = lhs_view_red[1] if lhs_view_red is not None else rhs_view_red[1]
+                    lhs_sig_red = _infer_actual_signature(lhs_raw_red, vars_map, real_type)
+                    rhs_sig_red = _infer_actual_signature(rhs_raw_red, vars_map, real_type)
+                    resolved_red = None
+                    op_keys_red = [op_red]
+                    if op_red == "/=":
+                        op_keys_red.append("!=")
+                    elif op_red == "!=":
+                        op_keys_red.append("/=")
+                    for cand_red in [cand for key_red in op_keys_red for cand in _ACTIVE_OPERATOR_BINDINGS.get(key_red, [])]:
+                        exp_ctys_red = _ACTIVE_PROC_ARG_CTYPES.get(cand_red, [])
+                        exp_is_array_red = _ACTIVE_PROC_ARG_IS_ARRAY.get(cand_red, [])
+                        if len(exp_ctys_red) != 2:
+                            continue
+                        if any(bool(x) for x in exp_is_array_red[:2]):
+                            continue
+                        lhs_cty_red = lhs_sig_red[0] if lhs_sig_red is not None else real_type
+                        rhs_cty_red = rhs_sig_red[0] if rhs_sig_red is not None else real_type
+                        if _compatibility_score(lhs_cty_red, exp_ctys_red[0]) < 0:
+                            continue
+                        if _compatibility_score(rhs_cty_red, exp_ctys_red[1]) < 0:
+                            continue
+                        resolved_red = cand_red
+                        break
+                    if resolved_red is None:
+                        cands_red = [cand for key_red in op_keys_red for cand in _ACTIVE_OPERATOR_BINDINGS.get(key_red, [])]
+                        if len(cands_red) == 1:
+                            resolved_red = cands_red[0]
+                    red_extent_c = _convert_expr(
+                        red_extent_red,
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+                    if resolved_red:
+                        cmp_red = f"{resolved_red}({lhs_elem_red}, {rhs_elem_red})"
+                    else:
+                        cmp_red = f"(({lhs_elem_red}) {op_red} ({rhs_elem_red}))"
+                    if nm == "count":
+                        return f"({{ int __red = 0; for (int i_red = 0; i_red < ({red_extent_c}); ++i_red) if ({cmp_red}) ++__red; __red; }})"
+                    if nm == "any":
+                        return f"({{ int __red = 0; for (int i_red = 0; i_red < ({red_extent_c}); ++i_red) if ({cmp_red}) {{ __red = 1; break; }} __red; }})"
+                    return f"({{ int __red = 1; for (int i_red = 0; i_red < ({red_extent_c}); ++i_red) if (!({cmp_red})) {{ __red = 0; break; }} __red; }})"
             if re.fullmatch(r"[a-z_]\w*", arg0s, re.IGNORECASE):
                 arr = arg0s.lower()
                 v = vars_map.get(arr)
@@ -30549,6 +30728,67 @@ def _transpile_unit(
                 )
                 i_late = j_late
             line = "".join(parts_late)
+        if any(tok in line for tok in ("any(", "all(", "count(")):
+            def _late_reduce_cmp_repl(m: re.Match[str]) -> str:
+                nm_red = m.group(1).lower()
+                lhs_red = m.group(2).strip()
+                op_red = m.group(3).strip()
+                rhs_red = m.group(4).strip()
+                def _member_rank1_info(expr_red: str) -> Optional[tuple[str, str, str]]:
+                    if not re.fullmatch(r"[a-z_]\w*(?:\s*(?:->|\.)\s*[a-z_]\w*)+", expr_red, re.IGNORECASE):
+                        return None
+                    parts_red = [x.strip().lower() for x in re.split(r"\s*(?:->|\.)\s*", expr_red) if x.strip()]
+                    if len(parts_red) < 2:
+                        return None
+                    fld_spec_red = _derived_field_spec(parts_red[0], parts_red[1:], vars_map)
+                    if fld_spec_red is None or (not _is_allocatable_derived_field(fld_spec_red)) or _derived_field_rank(fld_spec_red) != 1:
+                        return None
+                    exts_red = _derived_alloc_field_extent_exprs(expr_red, parts_red[-1], 1)
+                    if not exts_red:
+                        return None
+                    return expr_red, exts_red[0], _derived_field_base_ctype(fld_spec_red) or real_type
+                lhs_info_red = _member_rank1_info(lhs_red)
+                rhs_info_red = _member_rank1_info(rhs_red)
+                if lhs_info_red is None and rhs_info_red is None:
+                    return m.group(0)
+                lhs_elem_red = f"{lhs_info_red[0]}[i_red]" if lhs_info_red is not None else lhs_red
+                rhs_elem_red = f"{rhs_info_red[0]}[i_red]" if rhs_info_red is not None else rhs_red
+                red_extent_red = lhs_info_red[1] if lhs_info_red is not None else rhs_info_red[1]
+                lhs_cty_red = lhs_info_red[2] if lhs_info_red is not None else real_type
+                rhs_cty_red = rhs_info_red[2] if rhs_info_red is not None else real_type
+                resolved_red = None
+                op_keys_red = [op_red]
+                if op_red == "/=":
+                    op_keys_red.append("!=")
+                elif op_red == "!=":
+                    op_keys_red.append("/=")
+                for cand_red in [cand for key_red in op_keys_red for cand in _ACTIVE_OPERATOR_BINDINGS.get(key_red, [])]:
+                    exp_ctys_red = _ACTIVE_PROC_ARG_CTYPES.get(cand_red, [])
+                    exp_is_array_red = _ACTIVE_PROC_ARG_IS_ARRAY.get(cand_red, [])
+                    if len(exp_ctys_red) != 2 or any(bool(x) for x in exp_is_array_red[:2]):
+                        continue
+                    if _compatibility_score(lhs_cty_red, exp_ctys_red[0]) < 0:
+                        continue
+                    if _compatibility_score(rhs_cty_red, exp_ctys_red[1]) < 0:
+                        continue
+                    resolved_red = cand_red
+                    break
+                if resolved_red is None:
+                    cands_red = [cand for key_red in op_keys_red for cand in _ACTIVE_OPERATOR_BINDINGS.get(key_red, [])]
+                    if len(cands_red) == 1:
+                        resolved_red = cands_red[0]
+                cmp_red = f"{resolved_red}({lhs_elem_red}, {rhs_elem_red})" if resolved_red else f"(({lhs_elem_red}) {op_red} ({rhs_elem_red}))"
+                if nm_red == "count":
+                    return f"({{ int __red = 0; for (int i_red = 0; i_red < ({red_extent_red}); ++i_red) if ({cmp_red}) ++__red; __red; }})"
+                if nm_red == "any":
+                    return f"({{ int __red = 0; for (int i_red = 0; i_red < ({red_extent_red}); ++i_red) if ({cmp_red}) {{ __red = 1; break; }} __red; }})"
+                return f"({{ int __red = 1; for (int i_red = 0; i_red < ({red_extent_red}); ++i_red) if (!({cmp_red})) {{ __red = 0; break; }} __red; }})"
+            line = re.sub(
+                r"\b(any|all|count)\s*\(\s*([a-z_]\w*(?:\s*(?:->|\.)\s*[a-z_]\w*)+)\s*(/=?|==|!=)\s*([a-z_]\w*(?:\s*(?:->|\.)\s*[a-z_]\w*)+)\s*\)",
+                _late_reduce_cmp_repl,
+                line,
+                flags=re.IGNORECASE,
+            )
         # Derived-type array components can arrive here as `obj.field(i)` after
         # `%` has been lowered to `.`/`->`. In C this must be indexed, not called.
         line = re.sub(
