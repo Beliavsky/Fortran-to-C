@@ -24689,8 +24689,7 @@ def _transpile_unit(
                     ):
                         continue
             m_lhs_scalar_dt = re.match(r"^\s*([a-z_]\w*)\s*$", lhs_raw, re.IGNORECASE)
-            m_rhs_scalar_dt = re.match(r"^\s*([a-z_]\w*)\s*$", rhs_raw, re.IGNORECASE)
-            if m_lhs_scalar_dt and m_rhs_scalar_dt and ctor_items_rhs is None:
+            if m_lhs_scalar_dt and ctor_items_rhs is None:
                 lhs_nm_dt = m_lhs_scalar_dt.group(1).lower()
                 lhs_v_dt = vars_map.get(lhs_nm_dt)
                 lhs_ty_dt = (lhs_v_dt.ctype or "").lower() if lhs_v_dt is not None else ""
@@ -24701,6 +24700,17 @@ def _transpile_unit(
                     and lhs_ty_dt in _ACTIVE_DERIVED_TYPES
                     and rhs_ty_dt == lhs_ty_dt
                 ):
+                    lhs_c_dt = _convert_expr(
+                        lhs_raw,
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+                    lhs_intent_norm = re.sub(r"\s+", "", str(lhs_v_dt.intent or "").lower())
+                    if lhs_intent_norm in {"out", "inout"} and lhs_nm_dt in [str(a).lower() for a in unit.get("args", [])]:
+                        lhs_c_dt = f"(*{lhs_c_dt})"
                     rhs_c_dt = _convert_expr(
                         rhs_raw,
                         vars_map,
@@ -24709,8 +24719,14 @@ def _transpile_unit(
                         assumed_extents,
                         proc_arg_extent_names,
                     )
+                    if not re.match(r"^\s*([a-z_]\w*)\s*$", rhs_raw, re.IGNORECASE):
+                        out.append(" " * indent + f"{lhs_c_dt} = {rhs_c_dt};")
+                        continue
 
                     def _field_access(base_expr: str, fld_nm: str) -> str:
+                        base_expr = base_expr.strip()
+                        if base_expr.startswith("(") or "(" in base_expr or "[" in base_expr:
+                            return f"({base_expr}).{fld_nm}"
                         last_arrow = base_expr.rfind("->")
                         last_dot = base_expr.rfind(".")
                         if last_arrow > last_dot:
@@ -24722,7 +24738,7 @@ def _transpile_unit(
                     for fld_name, fld_spec in _ACTIVE_DERIVED_TYPES.get(lhs_ty_dt, []):
                         fld_rank = _derived_field_rank(fld_spec)
                         fld_base = (_derived_field_base_ctype(fld_spec) or real_type).lower()
-                        lhs_comp = _field_access(lhs_nm_dt, fld_name)
+                        lhs_comp = _field_access(lhs_c_dt, fld_name)
                         rhs_comp = _field_access(rhs_c_dt, fld_name)
                         if fld_rank == 0:
                             if fld_base == "char *":
@@ -24732,7 +24748,7 @@ def _transpile_unit(
                             continue
                         if (not _is_allocatable_derived_field(fld_spec)) or fld_rank not in {1, 2}:
                             continue
-                        lhs_exts = _derived_alloc_field_extent_exprs(lhs_nm_dt, fld_name, fld_rank)
+                        lhs_exts = _derived_alloc_field_extent_exprs(lhs_c_dt, fld_name, fld_rank)
                         rhs_exts = _derived_alloc_field_extent_exprs(rhs_c_dt, fld_name, fld_rank)
                         rhs_total = _extent_product_from_exprs(rhs_exts)
                         if fld_base == "char *":
@@ -25239,6 +25255,36 @@ def _transpile_unit(
                                     out.append(" " * indent + "}")
                                     continue
                             if fld_rank == 2:
+                                rhs_exts, rhs_ptr = _expand_assumed_shape_actual_arg(
+                                    rhs_raw,
+                                    lhs_exts,
+                                    vars_map,
+                                    real_type,
+                                    _derived_field_base_ctype(fld_spec) or real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                    proc_arg_extent_names,
+                                )
+                                if rhs_exts and len(rhs_exts) == fld_rank:
+                                    fld_base = (_derived_field_base_ctype(fld_spec) or real_type).lower()
+                                    rhs_total = _extent_product_from_exprs(rhs_exts)
+                                    out.append(" " * indent + f"if ({lhs_comp_c}) free({lhs_comp_c});")
+                                    if fld_base == "char *":
+                                        out.append(" " * indent + f"{lhs_comp_c} = (char**) malloc(sizeof(char*) * ({rhs_total}));")
+                                    elif fld_base in _ACTIVE_DERIVED_TYPES:
+                                        out.append(" " * indent + f"{lhs_comp_c} = ({fld_base}*) calloc(({rhs_total}), sizeof({fld_base}));")
+                                    else:
+                                        out.append(" " * indent + f"{lhs_comp_c} = ({fld_base}*) malloc(sizeof({fld_base}) * ({rhs_total}));")
+                                    out.append(" " * indent + f"if (!{lhs_comp_c} && ({rhs_total}) > 0) {fail_stmt}")
+                                    for k_comp, en_comp in enumerate(lhs_exts):
+                                        out.append(" " * indent + f"{en_comp} = {rhs_exts[k_comp]};")
+                                    out.append(" " * indent + f"for (int i_fill = 0; i_fill < ({rhs_total}); ++i_fill) {{")
+                                    if fld_base == "char *":
+                                        out.append(" " * (indent + 3) + f"assign_str_alloc(&{lhs_comp_c}[i_fill], {rhs_ptr}[i_fill]);")
+                                    else:
+                                        out.append(" " * (indent + 3) + f"{lhs_comp_c}[i_fill] = {rhs_ptr}[i_fill];")
+                                    out.append(" " * indent + "}")
+                                    continue
                                 arr_call_rhs = _extract_single_array_result_call_expr(rhs_raw, vars_map, real_type)
                                 if arr_call_rhs is None:
                                     rhs_elem2 = _rewrite_rank2_reduction_term(
