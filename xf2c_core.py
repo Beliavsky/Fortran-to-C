@@ -29228,45 +29228,47 @@ def _transpile_unit(
                         out.append(" " * indent + "}")
                         continue
                     if len(lhs_parts_resolved) == 2:
+                        rhs_contains_array_result_expr = _extract_single_array_result_call_expr(rhs_raw, vars_map, real_type) is not None
                         rhs_sec_expr = rhs_raw
                         sec_changed = False
                         rhs_sec_shape: Optional[List[str]] = None
-                        for an_sec, av_sec in sorted(vars_map.items(), key=lambda kv: len(kv[0]), reverse=True):
-                            if not av_sec.is_array:
-                                continue
-                            dparts_sec = _resolved_dim_parts(av_sec, an_sec, assumed_extents)
-                            pat_sec = re.compile(rf"\b{re.escape(an_sec)}\s*\(\s*([^()]*)\s*\)", re.IGNORECASE)
+                        if not rhs_contains_array_result_expr:
+                            for an_sec, av_sec in sorted(vars_map.items(), key=lambda kv: len(kv[0]), reverse=True):
+                                if not av_sec.is_array:
+                                    continue
+                                dparts_sec = _resolved_dim_parts(av_sec, an_sec, assumed_extents)
+                                pat_sec = re.compile(rf"\b{re.escape(an_sec)}\s*\(\s*([^()]*)\s*\)", re.IGNORECASE)
 
-                            def _repl_rhs_rank2(mm: re.Match[str]) -> str:
-                                nonlocal sec_changed, rhs_sec_shape
-                                inner = mm.group(1)
-                                idx_parts = _split_args_top_level(inner)
-                                if len(dparts_sec) != 2 or len(idx_parts) != 2:
-                                    return mm.group(0)
-                                if (":" not in idx_parts[0]) or (":" not in idx_parts[1]):
-                                    return mm.group(0)
-                                if rhs_sec_shape is None:
-                                    sec_shape = _section_shape_exprs(
-                                        mm.group(0),
-                                        vars_map,
-                                        real_type,
-                                        byref_scalars,
-                                        assumed_extents,
-                                        proc_arg_extent_names,
-                                    )
-                                    if sec_shape is not None and len(sec_shape) == 2:
-                                        rhs_sec_shape = sec_shape
-                                d1 = _dim_extent_expr(dparts_sec[0], vars_map, real_type, byref_scalars, assumed_extents)
-                                sp0 = _split_colon_top_level(idx_parts[0].strip())
-                                sp1 = _split_colon_top_level(idx_parts[1].strip())
-                                lo0 = _convert_expr((sp0[0] or "1").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-                                lo1 = _convert_expr((sp1[0] or "1").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-                                st0 = _convert_expr((sp0[2] if len(sp0) == 3 else "1").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-                                st1 = _convert_expr((sp1[2] if len(sp1) == 3 else "1").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-                                sec_changed = True
-                                return f"{an_sec}[((({lo0}) + i1_fill * ({st0})) - 1) + ({d1}) * (((( {lo1}) + i2_fill * ({st1})) - 1))]"
+                                def _repl_rhs_rank2(mm: re.Match[str]) -> str:
+                                    nonlocal sec_changed, rhs_sec_shape
+                                    inner = mm.group(1)
+                                    idx_parts = _split_args_top_level(inner)
+                                    if len(dparts_sec) != 2 or len(idx_parts) != 2:
+                                        return mm.group(0)
+                                    if (":" not in idx_parts[0]) or (":" not in idx_parts[1]):
+                                        return mm.group(0)
+                                    if rhs_sec_shape is None:
+                                        sec_shape = _section_shape_exprs(
+                                            mm.group(0),
+                                            vars_map,
+                                            real_type,
+                                            byref_scalars,
+                                            assumed_extents,
+                                            proc_arg_extent_names,
+                                        )
+                                        if sec_shape is not None and len(sec_shape) == 2:
+                                            rhs_sec_shape = sec_shape
+                                    d1 = _dim_extent_expr(dparts_sec[0], vars_map, real_type, byref_scalars, assumed_extents)
+                                    sp0 = _split_colon_top_level(idx_parts[0].strip())
+                                    sp1 = _split_colon_top_level(idx_parts[1].strip())
+                                    lo0 = _convert_expr((sp0[0] or "1").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                    lo1 = _convert_expr((sp1[0] or "1").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                    st0 = _convert_expr((sp0[2] if len(sp0) == 3 else "1").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                    st1 = _convert_expr((sp1[2] if len(sp1) == 3 else "1").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                    sec_changed = True
+                                    return f"{an_sec}[((({lo0}) + i1_fill * ({st0})) - 1) + ({d1}) * (((( {lo1}) + i2_fill * ({st1})) - 1))]"
 
-                            rhs_sec_expr = pat_sec.sub(_repl_rhs_rank2, rhs_sec_expr)
+                                rhs_sec_expr = pat_sec.sub(_repl_rhs_rank2, rhs_sec_expr)
                         if sec_changed:
                             rhs = _convert_expr(rhs_sec_expr, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                             if lv_arr.is_allocatable and rhs_sec_shape is not None and len(rhs_sec_shape) == 2:
@@ -29288,7 +29290,7 @@ def _transpile_unit(
                             out.append(" " * (indent + 3) + "}")
                             out.append(" " * indent + "}")
                             continue
-                        rhs_elem2 = _rewrite_rank2_reduction_term(
+                        rhs_elem2 = None if rhs_contains_array_result_expr else _rewrite_rank2_reduction_term(
                             rhs_raw,
                             1,
                             "i2_fill",
@@ -29465,11 +29467,13 @@ def _transpile_unit(
                         _rewrite_size_whole_array,
                         rhs_expr_work,
                     )
+                    rhs_arr_rank2_dims: Optional[List[str]] = None
                     arr_call_same = _extract_single_array_result_call_expr(rhs_expr_work, vars_map, real_type)
                     if arr_call_same is not None:
                         rewritten_expr, callee_arr, rv_arr, raw_args_arr = arr_call_same
                         callee_arr_key = _proc_key_local(callee_arr)
-                        if rv_arr.is_array and len(_dim_parts(rv_arr.dim)) == 1 and callee_arr_key in array_result_funcs:
+                        arr_rank_same = len(_dim_parts(rv_arr.dim)) if rv_arr.is_array else 0
+                        if rv_arr.is_array and arr_rank_same in {1, 2}:
                             raw_args_arr = _normalize_actual_args(callee_arr, raw_args_arr, proc_arg_names)
                             cargs_arr: List[str] = []
                             extent_lists_arr = proc_arg_extent_names.get(callee_arr_key, [])
@@ -29619,9 +29623,9 @@ def _transpile_unit(
                                     else:
                                         cargs_arr.append(_addressable_actual_expr(carg, cty_arr, k < len(opts_arr) and opts_arr[k], arrk_arr))
                             tmp_arr = "__rhs_arr_tmp"
-                            tmp_extent = "__rhs_arr_n"
                             pre_same_shape.append(" " * indent + f"{rv_arr.ctype} *{tmp_arr} = {_c_proc_name(callee_arr)}({', '.join(cargs_arr)});")
-                            tmp_extent_expr = _array_result_copy_length_expr(
+                            tmp_dim_names: List[str] = []
+                            tmp_extent_exprs = _array_result_extent_exprs(
                                 callee_arr,
                                 rv_arr,
                                 raw_args_arr,
@@ -29633,13 +29637,48 @@ def _transpile_unit(
                                 proc_arg_extent_names,
                                 callee_arr_key,
                             )
-                            pre_same_shape.append(" " * indent + f"int {tmp_extent} = {tmp_extent_expr};")
+                            for d_arr, ren_arr in enumerate(tmp_extent_exprs):
+                                tmp_dim_nm = f"__rhs_arr_n_{d_arr + 1}"
+                                tmp_dim_names.append(tmp_dim_nm)
+                                pre_same_shape.append(" " * indent + f"int {tmp_dim_nm} = {ren_arr};")
+                            if arr_rank_same == 2 and len(tmp_dim_names) == 2:
+                                rhs_arr_rank2_dims = list(tmp_dim_names)
                             post_same_shape.append(" " * indent + f"free({tmp_arr});")
-                            tmp_dim_work = tmp_extent
-                            if len(lhs_parts_resolved) == 1:
-                                tmp_dim_work = lhs_parts_resolved[0]
+                            tmp_dim_work = ", ".join(tmp_dim_names) if tmp_dim_names else "1"
                             vars_map_work[tmp_arr] = Var(rv_arr.ctype, is_array=True, dim=tmp_dim_work)
                             rhs_expr_work = rewritten_expr.replace("__XF2C_ARRCALL__", tmp_arr)
+                    if len(lhs_parts_resolved) == 2 and rhs_arr_rank2_dims is not None:
+                        rhs_elem2_arr = _rewrite_rank2_reduction_term(
+                            rhs_expr_work,
+                            1,
+                            "j_fill",
+                            "i_fill",
+                            vars_map_work,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        )
+                        if rhs_elem2_arr is not None:
+                            lhs_d1_arr = rhs_arr_rank2_dims[0]
+                            lhs_d2_arr = rhs_arr_rank2_dims[1]
+                            out.extend(pre_same_shape)
+                            if lv_arr.is_allocatable or lv_arr.is_pointer:
+                                nfill_arr = f"(({lhs_d1_arr}) * ({lhs_d2_arr}))"
+                                if lv_arr.is_allocatable:
+                                    out.append(" " * indent + f"if ({lhs_nm_arr}) free({lhs_nm_arr});")
+                                    out.append(" " * indent + f"{lhs_nm_arr} = ({lv_arr.ctype}*) malloc(sizeof({lv_arr.ctype}) * ({nfill_arr}));")
+                                    out.append(" " * indent + f"if (!{lhs_nm_arr} && ({nfill_arr}) > 0) {fail_stmt}")
+                                ext_names_arr = _alloc_extent_names(lhs_nm_arr, 2)
+                                out.append(" " * indent + f"{ext_names_arr[0]} = {lhs_d1_arr};")
+                                out.append(" " * indent + f"{ext_names_arr[1]} = {lhs_d2_arr};")
+                            out.append(" " * indent + f"for (int j_fill = 0; j_fill < {lhs_d2_arr}; ++j_fill) {{")
+                            out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < {lhs_d1_arr}; ++i_fill) {{")
+                            out.append(" " * (indent + 6) + f"{lhs_nm_arr}[i_fill + ({lhs_d1_arr}) * j_fill] = {rhs_elem2_arr};")
+                            out.append(" " * (indent + 3) + "}")
+                            out.append(" " * indent + "}")
+                            out.extend(post_same_shape)
+                            continue
                     sum_call_same = _extract_single_scalar_sum_call_expr(rhs_expr_work)
                     if sum_call_same is not None:
                         rewritten_expr, sum_arg = sum_call_same
