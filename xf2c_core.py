@@ -204,7 +204,7 @@ def _convert_optional_call_expr_global(
             synthesized.append(_extent_param_names(arg_names[k], rank_k))
         extent_lists = synthesized
     cargs: List[str] = []
-    n_expected = max(len(modes), len(opts), len(ctypes), len(is_arr))
+    n_expected = max(len(modes), len(opts), len(ctypes), len(is_arr), len(extent_lists), len(raw_args))
     for k in range(n_expected):
         mode = modes[k] if k < len(modes) else "value"
         opt = opts[k] if k < len(opts) else False
@@ -11759,11 +11759,16 @@ def _convert_expr(
         resolved_key = _c_proc_name(resolved).lower()
         extent_lists_resolved = (proc_arg_extent_names or {}).get(resolved_key, []) or (proc_arg_extent_names or {}).get(resolved, [])
         assumed_ranks_resolved = _ACTIVE_PROC_ARG_ASSUMED_RANKS.get(resolved, [])
+        needs_extentful_actuals = (
+            resolved in _ACTIVE_PROC_ARG_MODES
+            and any(_actual_should_preserve_expected_extents(arg, vars_map, real_type) for arg in args)
+        )
         if (
             resolved != name.lower()
             or any(_ACTIVE_PROC_ARG_OPTIONAL.get(resolved, []))
             or any(extent_lists_resolved)
             or any((r or 0) > 0 for r in assumed_ranks_resolved)
+            or needs_extentful_actuals
             or _call_needs_value_actual_conversion(resolved, args, vars_map, real_type, byref_scalars)
         ):
             return _convert_optional_call_expr_global(
@@ -30275,7 +30280,6 @@ def _transpile_unit(
                 pre, arg_expr, post = scalar_sum
                 pre_lines: List[str] = []
                 post_lines: List[str] = []
-                arg_expr_reduced = arg_expr
                 arr_call = _extract_single_array_result_call_expr(arg_expr, vars_map, real_type)
                 if arr_call is not None:
                     rewritten_expr, callee_arr, rv_arr, raw_args_arr = arr_call
