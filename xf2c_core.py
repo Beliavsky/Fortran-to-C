@@ -25361,6 +25361,76 @@ def _transpile_unit(
                                     out.append(" " * indent + "}")
                                     continue
                             if fld_rank == 2:
+                                rhs_has_comp_subscript = bool(
+                                    re.search(r"(?i)\b[a-z_]\w*(?:%[a-z_]\w*)+\s*\(", rhs_raw)
+                                )
+                                arr_call_rhs = _extract_single_array_result_call_expr(rhs_raw, vars_map, real_type)
+                                if arr_call_rhs is None and (not rhs_has_comp_subscript):
+                                    rhs_elem2 = _rewrite_rank2_reduction_term(
+                                        rhs_raw,
+                                        1,
+                                        "j_fill",
+                                        "i_fill",
+                                        vars_map,
+                                        real_type,
+                                        byref_scalars,
+                                        assumed_extents,
+                                        proc_arg_extent_names,
+                                    )
+                                else:
+                                    rhs_elem2 = None
+                                if rhs_elem2 is not None:
+                                    fld_base = (_derived_field_base_ctype(fld_spec) or real_type).lower()
+                                    rhs_shape2: Optional[List[str]] = None
+                                    for m_rhs_comp2 in re.finditer(r"(?i)\b([a-z_]\w*(?:%[a-z_]\w*)+)\b", rhs_raw):
+                                        rhs_comp_raw2 = m_rhs_comp2.group(1).strip()
+                                        rhs_comp_parts2 = [x.strip().lower() for x in rhs_comp_raw2.split('%') if x.strip()]
+                                        if len(rhs_comp_parts2) < 2:
+                                            continue
+                                        rhs_fld_last2 = rhs_comp_parts2[-1]
+                                        rhs_fld_spec2 = _derived_field_spec(rhs_comp_parts2[0], rhs_comp_parts2[1:], vars_map)
+                                        if rhs_fld_spec2 is None or _derived_field_rank(rhs_fld_spec2) != 2:
+                                            continue
+                                        rhs_comp_c2 = _convert_expr(
+                                            rhs_comp_raw2,
+                                            vars_map,
+                                            real_type,
+                                            byref_scalars,
+                                            assumed_extents,
+                                            proc_arg_extent_names,
+                                        )
+                                        rhs_exts2 = _derived_alloc_field_extent_exprs(rhs_comp_c2, rhs_fld_last2, 2)
+                                        if len(rhs_exts2) == 2:
+                                            rhs_shape2 = rhs_exts2
+                                            break
+                                    if rhs_shape2 is None:
+                                        for rhs_nm2, rhs_v2 in vars_map.items():
+                                            if rhs_v2.is_array and len(_resolved_dim_parts(rhs_v2, rhs_nm2, assumed_extents)) == 2:
+                                                if re.search(rf"\b{re.escape(rhs_nm2)}\b", rhs_raw, re.IGNORECASE):
+                                                    rhs_shape2 = _resolved_dim_parts(rhs_v2, rhs_nm2, assumed_extents)
+                                                    break
+                                    if rhs_shape2 is not None:
+                                        rhs_total2 = _extent_product_from_exprs(rhs_shape2)
+                                        out.append(" " * indent + f"if ({lhs_comp_c}) free({lhs_comp_c});")
+                                        if fld_base == "char *":
+                                            out.append(" " * indent + f"{lhs_comp_c} = (char**) malloc(sizeof(char*) * ({rhs_total2}));")
+                                        elif fld_base in _ACTIVE_DERIVED_TYPES:
+                                            out.append(" " * indent + f"{lhs_comp_c} = ({fld_base}*) calloc(({rhs_total2}), sizeof({fld_base}));")
+                                        else:
+                                            out.append(" " * indent + f"{lhs_comp_c} = ({fld_base}*) malloc(sizeof({fld_base}) * ({rhs_total2}));")
+                                        out.append(" " * indent + f"if (!{lhs_comp_c} && ({rhs_total2}) > 0) {fail_stmt}")
+                                        for k_comp, en_comp in enumerate(lhs_exts):
+                                            out.append(" " * indent + f"{en_comp} = {rhs_shape2[k_comp]};")
+                                        lhs_exts = rhs_shape2
+                                    out.append(" " * indent + f"for (int j_fill = 0; j_fill < ({lhs_exts[1]}); ++j_fill) {{")
+                                    out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < ({lhs_exts[0]}); ++i_fill) {{")
+                                    if fld_base == "char *":
+                                        out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_comp_c}[i_fill + ({lhs_exts[0]}) * j_fill], {rhs_elem2});")
+                                    else:
+                                        out.append(" " * (indent + 6) + f"{lhs_comp_c}[i_fill + ({lhs_exts[0]}) * j_fill] = {rhs_elem2};")
+                                    out.append(" " * (indent + 3) + "}")
+                                    out.append(" " * indent + "}")
+                                    continue
                                 rhs_exts, rhs_ptr = _expand_assumed_shape_actual_arg(
                                     rhs_raw,
                                     lhs_exts,
@@ -25389,32 +25459,6 @@ def _transpile_unit(
                                         out.append(" " * (indent + 3) + f"assign_str_alloc(&{lhs_comp_c}[i_fill], {rhs_ptr}[i_fill]);")
                                     else:
                                         out.append(" " * (indent + 3) + f"{lhs_comp_c}[i_fill] = {rhs_ptr}[i_fill];")
-                                    out.append(" " * indent + "}")
-                                    continue
-                                arr_call_rhs = _extract_single_array_result_call_expr(rhs_raw, vars_map, real_type)
-                                if arr_call_rhs is None:
-                                    rhs_elem2 = _rewrite_rank2_reduction_term(
-                                        rhs_raw,
-                                        1,
-                                        "j_fill",
-                                        "i_fill",
-                                        vars_map,
-                                        real_type,
-                                        byref_scalars,
-                                        assumed_extents,
-                                        proc_arg_extent_names,
-                                    )
-                                else:
-                                    rhs_elem2 = None
-                                if rhs_elem2 is not None:
-                                    fld_base = (_derived_field_base_ctype(fld_spec) or real_type).lower()
-                                    out.append(" " * indent + f"for (int j_fill = 0; j_fill < ({lhs_exts[1]}); ++j_fill) {{")
-                                    out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < ({lhs_exts[0]}); ++i_fill) {{")
-                                    if fld_base == "char *":
-                                        out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_comp_c}[i_fill + ({lhs_exts[0]}) * j_fill], {rhs_elem2});")
-                                    else:
-                                        out.append(" " * (indent + 6) + f"{lhs_comp_c}[i_fill + ({lhs_exts[0]}) * j_fill] = {rhs_elem2};")
-                                    out.append(" " * (indent + 3) + "}")
                                     out.append(" " * indent + "}")
                                     continue
                             rhs_exts, rhs_ptr = _expand_assumed_shape_actual_arg(
@@ -29626,6 +29670,27 @@ def _transpile_unit(
                     rhs_scan_work = _strip_comment(rhs_expr_work)
                     rhs_tokens_work = {t.lower() for t in re.findall(r"\b[a-z_]\w*\b", rhs_scan_work, flags=re.IGNORECASE)}
                     rhs_array_names = [tok for tok in sorted(rhs_tokens_work) if tok in vars_map_work and vars_map_work[tok].is_array]
+                    rhs_rank2_comp_exts: List[List[str]] = []
+                    for m_rhs_comp2 in re.finditer(r"(?i)\b([a-z_]\w*(?:%[a-z_]\w*)+)\b", rhs_expr_work):
+                        rhs_comp_raw2 = m_rhs_comp2.group(1).strip()
+                        rhs_comp_parts2 = [x.strip().lower() for x in rhs_comp_raw2.split('%') if x.strip()]
+                        if len(rhs_comp_parts2) < 2:
+                            continue
+                        rhs_fld_last2 = rhs_comp_parts2[-1]
+                        rhs_fld_spec2 = _derived_field_spec(rhs_comp_parts2[0], rhs_comp_parts2[1:], vars_map_work)
+                        if rhs_fld_spec2 is None or (not _is_allocatable_derived_field(rhs_fld_spec2)) or _derived_field_rank(rhs_fld_spec2) != 2:
+                            continue
+                        rhs_comp_c2 = _convert_expr(
+                            rhs_comp_raw2,
+                            vars_map_work,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        )
+                        rhs_exts2 = _derived_alloc_field_extent_exprs(rhs_comp_c2, rhs_fld_last2, 2)
+                        if len(rhs_exts2) == 2 and rhs_exts2 not in rhs_rank2_comp_exts:
+                            rhs_rank2_comp_exts.append(rhs_exts2)
                     explicit_subscript = any(
                         re.search(rf"\b{re.escape(an)}\s*\(", rhs_expr_work, flags=re.IGNORECASE)
                         for an in rhs_array_names
@@ -29683,6 +29748,19 @@ def _transpile_unit(
                                 for an in rhs_array_names
                                 if len(_resolved_dim_parts(vars_map_work.get(an), an, assumed_extents)) == len(lhs_parts_resolved)
                             )
+                    if (not same_shape) and len(lhs_parts_resolved) == 2 and rhs_rank2_comp_exts:
+                        rhs_ref_parts = rhs_rank2_comp_exts[0]
+                        rhs_shape_key = tuple(
+                            _convert_expr(p, vars_map_work, real_type, byref_scalars, assumed_extents, proc_arg_extent_names).replace(" ", "").lower()
+                            for p in rhs_ref_parts
+                        )
+                        same_shape = all(
+                            tuple(
+                                _convert_expr(p, vars_map_work, real_type, byref_scalars, assumed_extents, proc_arg_extent_names).replace(" ", "").lower()
+                                for p in exts2
+                            ) == rhs_shape_key
+                            for exts2 in rhs_rank2_comp_exts
+                        )
                     if (not explicit_subscript) and same_shape:
                         if len(lhs_parts_resolved) == 2:
                             rhs_elem2 = _rewrite_rank2_reduction_term(
