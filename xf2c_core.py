@@ -11965,8 +11965,114 @@ def _convert_expr(
         if not fields:
             return None
         args = [x.strip() for x in _split_args_top_level(inner) if x.strip()]
-        cargs = [_convert_expr(a, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names) for a in args]
-        return f"({nm}){{{', '.join(cargs)}}}"
+        ctor_named: Dict[str, str] = {}
+        ctor_positional: List[str] = []
+        field_names_l = {fld.lower() for fld, _ in fields}
+        for arg_ctor in args:
+            m_kw_ctor = re.match(r"^\s*([a-z_]\w*)\s*=\s*(.*)$", arg_ctor, re.IGNORECASE)
+            if m_kw_ctor and m_kw_ctor.group(1).lower() in field_names_l:
+                ctor_named[m_kw_ctor.group(1).lower()] = m_kw_ctor.group(2).strip()
+            else:
+                ctor_positional.append(arg_ctor)
+        tmp_ctor = _next_ctor_tmp(f"{nm}_ctor")
+        parts: List[str] = [f"({{ {nm} {tmp_ctor} = {{0}}; "]
+        pos_idx_ctor = 0
+        for fld_name, fld_spec in fields:
+            rhs_fld = ctor_named.get(fld_name.lower())
+            if rhs_fld is None and pos_idx_ctor < len(ctor_positional):
+                rhs_fld = ctor_positional[pos_idx_ctor]
+                pos_idx_ctor += 1
+            if rhs_fld is None:
+                continue
+            fld_rank = _derived_field_rank(fld_spec)
+            fld_base = (_derived_field_base_ctype(fld_spec) or real_type).lower()
+            lhs_comp = f"{tmp_ctor}.{fld_name}"
+            if fld_rank == 0:
+                rhs_c = _convert_expr(rhs_fld, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                if fld_base == "char *":
+                    parts.append(f"assign_str_alloc(&{lhs_comp}, {rhs_c}); ")
+                else:
+                    parts.append(f"{lhs_comp} = {rhs_c}; ")
+                continue
+            if not _is_allocatable_derived_field(fld_spec):
+                return None
+            m_vecsub_ctor = re.match(
+                r"^\s*([a-z_]\w*(?:%[a-z_]\w*)+)\s*\(\s*([a-z_]\w*)\s*\)\s*$",
+                rhs_fld,
+                re.IGNORECASE,
+            )
+            if fld_rank == 1 and m_vecsub_ctor:
+                base_expr_ctor = m_vecsub_ctor.group(1).strip()
+                idx_nm_ctor = m_vecsub_ctor.group(2).lower()
+                idx_v_ctor = vars_map.get(idx_nm_ctor)
+                if idx_v_ctor is not None and idx_v_ctor.is_array and len(_resolved_dim_parts(idx_v_ctor, idx_nm_ctor, assumed_extents)) == 1:
+                    idx_dparts_ctor = _resolved_dim_parts(idx_v_ctor, idx_nm_ctor, assumed_extents)
+                    idx_n_ctor = (
+                        _alloc_extent_names(idx_nm_ctor, 1)[0]
+                        if idx_v_ctor.is_allocatable or idx_v_ctor.is_pointer
+                        else _dim_product_from_parts(
+                            idx_dparts_ctor,
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                        )
+                    )
+                    base_c_ctor = _convert_expr(
+                        base_expr_ctor,
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+                    lhs_exts_ctor = _derived_alloc_field_extent_exprs(lhs_comp, fld_name, 1)
+                    if fld_base == "char *":
+                        parts.append(f"{lhs_comp} = (char**) calloc((size_t)({idx_n_ctor}), sizeof(char*)); ")
+                    elif fld_base in _ACTIVE_DERIVED_TYPES:
+                        parts.append(f"{lhs_comp} = ({fld_base}*) calloc(({idx_n_ctor}), sizeof({fld_base})); ")
+                    else:
+                        parts.append(f"{lhs_comp} = ({fld_base}*) malloc(sizeof({fld_base}) * ({idx_n_ctor})); ")
+                    parts.append(f"if (!{lhs_comp} && ({idx_n_ctor}) > 0) exit(1); ")
+                    parts.append(f"{lhs_exts_ctor[0]} = {idx_n_ctor}; ")
+                    parts.append(f"for (int i_fill = 0; i_fill < ({idx_n_ctor}); ++i_fill) {{ ")
+                    if fld_base == "char *":
+                        parts.append(f"assign_str_alloc(&{lhs_comp}[i_fill], {base_c_ctor}[{idx_nm_ctor}[i_fill] - 1]); ")
+                    else:
+                        parts.append(f"{lhs_comp}[i_fill] = {base_c_ctor}[{idx_nm_ctor}[i_fill] - 1]; ")
+                    parts.append("} ")
+                    continue
+            lhs_exts = _derived_alloc_field_extent_exprs(lhs_comp, fld_name, fld_rank)
+            rhs_exts, rhs_ptr = _expand_assumed_shape_actual_arg(
+                rhs_fld,
+                lhs_exts,
+                vars_map,
+                real_type,
+                fld_base,
+                byref_scalars,
+                assumed_extents,
+                proc_arg_extent_names,
+            )
+            if not rhs_exts:
+                return None
+            rhs_total = _extent_product_from_exprs(rhs_exts)
+            if fld_base == "char *":
+                parts.append(f"{lhs_comp} = (char**) calloc((size_t)({rhs_total}), sizeof(char*)); ")
+            elif fld_base in _ACTIVE_DERIVED_TYPES:
+                parts.append(f"{lhs_comp} = ({fld_base}*) calloc(({rhs_total}), sizeof({fld_base})); ")
+            else:
+                parts.append(f"{lhs_comp} = ({fld_base}*) malloc(sizeof({fld_base}) * ({rhs_total})); ")
+            parts.append(f"if (!{lhs_comp} && ({rhs_total}) > 0) exit(1); ")
+            for k_ctor, en_ctor in enumerate(lhs_exts):
+                parts.append(f"{en_ctor} = {rhs_exts[k_ctor]}; ")
+            parts.append(f"for (int i_fill = 0; i_fill < ({rhs_total}); ++i_fill) {{ ")
+            if fld_base == "char *":
+                parts.append(f"assign_str_alloc(&{lhs_comp}[i_fill], {rhs_ptr}[i_fill]); ")
+            else:
+                parts.append(f"{lhs_comp}[i_fill] = {rhs_ptr}[i_fill]; ")
+            parts.append("} ")
+        parts.append(f"{tmp_ctor}; }})")
+        return "".join(parts)
 
     out = _rewrite_named_calls(out, _rewrite_derived_ctor)
 
@@ -29829,15 +29935,21 @@ def _transpile_unit(
             if m_lhs_name and m_rhs_call:
                 lhs_nm = m_lhs_name.group(1).lower()
                 lv = vars_map.get(lhs_nm)
+                lv_eff = lv
+                result_name_l = str(unit.get("result") or unit_name_l).lower()
+                if lv_eff is None and unit.get("kind") == "function" and lhs_nm in {ret_name_c, result_name_l, unit_name_l}:
+                    lv_eff = ret_var
                 ctor_nm = m_rhs_call.group(1).lower()
+                rhs_ctor_ty = _expr_derived_type(rhs_raw, vars_map)
                 raw_args = _split_args_top_level(m_rhs_call.group(2).strip()) if m_rhs_call.group(2).strip() else []
                 if (
-                    lv is not None
-                    and (not lv.is_array)
-                    and ((lv.ctype or "").lower() == ctor_nm)
-                    and ctor_nm in _ACTIVE_DERIVED_TYPES
+                    lv_eff is not None
+                    and (not lv_eff.is_array)
+                    and rhs_ctor_ty is not None
+                    and ((lv_eff.ctype or "").lower() == rhs_ctor_ty)
+                    and rhs_ctor_ty in _ACTIVE_DERIVED_TYPES
                 ):
-                    ctor_fields = _ACTIVE_DERIVED_TYPES.get(ctor_nm, [])
+                    ctor_fields = _ACTIVE_DERIVED_TYPES.get(rhs_ctor_ty, [])
                     ctor_named: Dict[str, str] = {}
                     ctor_positional: List[str] = []
                     field_names_l = {fld.lower() for fld, _ in ctor_fields}
@@ -30111,7 +30223,7 @@ def _transpile_unit(
                     continue
                 callee = _resolve_generic_proc_name(m_rhs_call.group(1), raw_args, vars_map, real_type)
                 callee_key = _proc_key_local(callee)
-                if lv is not None and lv.is_array and callee_key in array_result_funcs:
+                if lv_eff is not None and lv_eff.is_array and callee_key in array_result_funcs:
                     raw_args = _normalize_actual_args(callee, raw_args, proc_arg_names)
                     cargs: List[str] = []
                     extent_lists = proc_arg_extent_names.get(callee_key, [])
@@ -30121,7 +30233,7 @@ def _transpile_unit(
                     is_arr_call = proc_arg_is_array.get(callee_key, [])
                     if len(raw_args) > len(modes_call):
                         raw_args = raw_args[: len(modes_call)]
-                    rv = _proc_result_var(callee) or lv
+                    rv = _proc_result_var(callee) or lv_eff
                     n_expected = max(len(extent_lists), len(ctypes_call), len(opts_call), len(modes_call), len(is_arr_call), len(raw_args))
                     for k in range(n_expected):
                         exts = extent_lists[k] if k < len(extent_lists) else []
@@ -30695,6 +30807,89 @@ def _transpile_unit(
                             out.append(" " * (indent + 3) + "}")
                             out.append(" " * indent + "}")
                             continue
+            m_lhs_name_ctor_fb = re.match(r"^\s*([a-z_]\w*)\s*$", lhs_raw, re.IGNORECASE)
+            m_rhs_call_ctor_fb = re.match(r"^([a-z_]\w*)\s*\((.*)\)\s*$", rhs_raw, re.IGNORECASE)
+            if m_lhs_name_ctor_fb and m_rhs_call_ctor_fb:
+                lhs_nm_ctor_fb = m_lhs_name_ctor_fb.group(1).lower()
+                lv_ctor_fb = vars_map.get(lhs_nm_ctor_fb)
+                result_name_l = str(unit.get("result") or unit_name_l).lower()
+                lhs_is_result_ctor_fb = unit.get("kind") == "function" and lhs_nm_ctor_fb in {ret_name_c, result_name_l, unit_name_l}
+                if lv_ctor_fb is None and unit.get("kind") == "function":
+                    if lhs_is_result_ctor_fb:
+                        lv_ctor_fb = ret_var
+                rhs_ctor_ty_fb = _expr_derived_type(rhs_raw, vars_map)
+                raw_args_ctor_fb = _split_args_top_level(m_rhs_call_ctor_fb.group(2).strip()) if m_rhs_call_ctor_fb.group(2).strip() else []
+                rhs_ctor_name_fb = m_rhs_call_ctor_fb.group(1).lower()
+                if rhs_ctor_ty_fb is None and rhs_ctor_name_fb in _ACTIVE_DERIVED_TYPES:
+                    rhs_ctor_ty_fb = rhs_ctor_name_fb
+                lhs_ctor_ty_fb = (lv_ctor_fb.ctype or "").lower() if lv_ctor_fb is not None else None
+                if lhs_ctor_ty_fb is None and lhs_is_result_ctor_fb:
+                    lhs_ctor_ty_fb = rhs_ctor_ty_fb
+                if (
+                    ((lv_ctor_fb is None) or (not lv_ctor_fb.is_array))
+                    and rhs_ctor_ty_fb is not None
+                    and lhs_ctor_ty_fb == rhs_ctor_ty_fb
+                    and rhs_ctor_ty_fb in _ACTIVE_DERIVED_TYPES
+                ):
+                    ctor_fields_fb = _ACTIVE_DERIVED_TYPES.get(rhs_ctor_ty_fb, [])
+                    ctor_named_fb: Dict[str, str] = {}
+                    ctor_positional_fb: List[str] = []
+                    field_names_fb = {fld.lower() for fld, _ in ctor_fields_fb}
+                    for arg_ctor_fb in raw_args_ctor_fb:
+                        m_kw_ctor_fb = re.match(r"^\s*([a-z_]\w*)\s*=\s*(.*)$", arg_ctor_fb, re.IGNORECASE)
+                        if m_kw_ctor_fb and m_kw_ctor_fb.group(1).lower() in field_names_fb:
+                            ctor_named_fb[m_kw_ctor_fb.group(1).lower()] = m_kw_ctor_fb.group(2).strip()
+                        else:
+                            ctor_positional_fb.append(arg_ctor_fb)
+                    pos_idx_ctor_fb = 0
+                    for fld_name_fb, fld_spec_fb in ctor_fields_fb:
+                        rhs_fld_fb = ctor_named_fb.get(fld_name_fb.lower())
+                        if rhs_fld_fb is None and pos_idx_ctor_fb < len(ctor_positional_fb):
+                            rhs_fld_fb = ctor_positional_fb[pos_idx_ctor_fb]
+                            pos_idx_ctor_fb += 1
+                        if rhs_fld_fb is None:
+                            continue
+                        fld_rank_fb = _derived_field_rank(fld_spec_fb)
+                        fld_base_fb = (_derived_field_base_ctype(fld_spec_fb) or real_type).lower()
+                        lhs_comp_fb = f"{lhs_nm_ctor_fb}.{fld_name_fb}"
+                        if fld_rank_fb == 0:
+                            rhs_c_fb = _convert_expr(rhs_fld_fb, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            if fld_base_fb == "char *":
+                                out.append(" " * indent + f"assign_str_alloc(&{lhs_comp_fb}, {rhs_c_fb});")
+                            else:
+                                out.append(" " * indent + f"{lhs_comp_fb} = {rhs_c_fb};")
+                            continue
+                        rhs_exts_fb, rhs_ptr_fb = _expand_assumed_shape_actual_arg(
+                            rhs_fld_fb,
+                            _derived_alloc_field_extent_exprs(lhs_nm_ctor_fb, fld_name_fb, fld_rank_fb),
+                            vars_map,
+                            real_type,
+                            fld_base_fb,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        )
+                        if not rhs_exts_fb:
+                            continue
+                        rhs_total_fb = _extent_product_from_exprs(rhs_exts_fb)
+                        out.append(" " * indent + f"if ({lhs_comp_fb}) free({lhs_comp_fb});")
+                        if fld_base_fb == "char *":
+                            out.append(" " * indent + f"{lhs_comp_fb} = (char**) malloc(sizeof(char*) * ({rhs_total_fb}));")
+                        elif fld_base_fb in _ACTIVE_DERIVED_TYPES:
+                            out.append(" " * indent + f"{lhs_comp_fb} = ({fld_base_fb}*) calloc(({rhs_total_fb}), sizeof({fld_base_fb}));")
+                        else:
+                            out.append(" " * indent + f"{lhs_comp_fb} = ({fld_base_fb}*) malloc(sizeof({fld_base_fb}) * ({rhs_total_fb}));")
+                        out.append(" " * indent + f"if (!{lhs_comp_fb} && ({rhs_total_fb}) > 0) {fail_stmt}")
+                        for k_ctor_fb, en_ctor_fb in enumerate(_derived_alloc_field_extent_exprs(lhs_nm_ctor_fb, fld_name_fb, fld_rank_fb)):
+                            out.append(" " * indent + f"{en_ctor_fb} = {rhs_exts_fb[k_ctor_fb]};")
+                        out.append(" " * indent + f"for (int i_fill = 0; i_fill < ({rhs_total_fb}); ++i_fill) {{")
+                        if fld_base_fb == "char *":
+                            out.append(" " * (indent + 3) + f"assign_str_alloc(&{lhs_comp_fb}[i_fill], {rhs_ptr_fb}[i_fill]);")
+                        else:
+                            out.append(" " * (indent + 3) + f"{lhs_comp_fb}[i_fill] = {rhs_ptr_fb}[i_fill];")
+                        out.append(" " * indent + "}")
+                    continue
+
             lhs = _convert_expr(lhs_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             m_rhs_any_call = re.match(r"^\s*([a-z_]\w*)\s*\((.*)\)\s*$", rhs_raw, re.IGNORECASE)
             if m_rhs_any_call and any(proc_arg_optional.get(m_rhs_any_call.group(1).lower(), [])):
