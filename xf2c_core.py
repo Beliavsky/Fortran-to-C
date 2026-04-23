@@ -432,7 +432,15 @@ def _proc_result_var(name: str) -> Optional[Var]:
         qn = f"{_ACTIVE_CURRENT_MODULE.lower()}::{nm}"
         if qn in _ACTIVE_PROC_RESULTS:
             return _ACTIVE_PROC_RESULTS.get(qn)
-    return _ACTIVE_PROC_RESULTS.get(nm)
+    direct = _ACTIVE_PROC_RESULTS.get(nm)
+    if direct is not None:
+        return direct
+    # Some expression-side call rewrites lose the active module context before
+    # resolving the callee name. Fall back to a unique qualified proc result.
+    matches = [v for k, v in _ACTIVE_PROC_RESULTS.items() if k.endswith(f"::{nm}")]
+    if len(matches) == 1:
+        return matches[0]
+    return None
 
 
 def _extract_type_bound_bindings(text: str) -> Dict[str, Dict[str, str]]:
@@ -15011,6 +15019,11 @@ def _prefer_simple_n_extent_name(lines: List[str], assumed_extents: Dict[str, Li
 
 def _drop_redundant_outer_parens(expr: str) -> str:
     s = expr.strip()
+    # Keep GCC statement expressions intact. Dropping the outer parens turns a
+    # valid `({ ... })` expression into a bare block `{ ... }`, which is not a
+    # valid function argument.
+    if s.startswith("({") and s.endswith("})"):
+        return s
     if len(s) >= 2 and s[0] == "(" and s[-1] == ")":
         depth = 0
         ok = True
