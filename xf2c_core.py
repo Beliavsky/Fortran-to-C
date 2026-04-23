@@ -2129,11 +2129,15 @@ def _parse_basic_format_tokens(fmt_text: str) -> List[Dict[str, object]]:
     Supports literals, x/nx spacing, a, iw/i0, fw.d, ew.d, esw.d, gw.d,
     repeated descriptors like 2f7.2, and repeated groups like 3(i0,1x).
     """
-    if not _is_fortran_string_literal(fmt_text):
+    fmt_strip = fmt_text.strip()
+    if _is_fortran_string_literal(fmt_strip):
+        body = _unquote_fortran_string_literal(fmt_strip).strip()
+        if body.startswith('(') and body.endswith(')'):
+            body = body[1:-1].strip()
+    elif fmt_strip.startswith('(') and fmt_strip.endswith(')'):
+        body = fmt_strip[1:-1].strip()
+    else:
         return []
-    body = _unquote_fortran_string_literal(fmt_text).strip()
-    if body.startswith('(') and body.endswith(')'):
-        body = body[1:-1].strip()
 
     def parse_list(src: str) -> List[Dict[str, object]]:
         toks: List[Dict[str, object]] = []
@@ -3120,6 +3124,8 @@ def _resolved_format_text(fmt_expr: str, vars_map: Dict[str, Var], prior_lines: 
     fmt_strip = fmt_expr.strip()
     if _is_fortran_string_literal(fmt_strip):
         return fmt_strip
+    if fmt_strip.startswith("(") and fmt_strip.endswith(")"):
+        return fmt_strip
     m_id = re.match(r'^\s*([a-z_]\w*)\s*$', fmt_strip, re.IGNORECASE)
     if not m_id:
         return None
@@ -3152,6 +3158,60 @@ def _resolved_format_text(fmt_expr: str, vars_map: Dict[str, Var], prior_lines: 
                 if dargs and _is_fortran_string_literal(dargs[0]):
                     return dargs[0]
             break
+    return None
+
+
+def _infer_dynamic_write_spec(
+    fmt_var: str,
+    prior_lines: Optional[List[str]],
+) -> Optional[tuple[str, str]]:
+    if not prior_lines:
+        return None
+    target_nm = fmt_var.strip().lower()
+    for raw_line in reversed(prior_lines):
+        line = _strip_comment(raw_line).strip()
+        if not line:
+            continue
+        m_write = re.match(r'(?is)^write\s*\(\s*([a-z_]\w*)\s*,\s*(.+?)\s*\)\s*(.*)$', line, re.IGNORECASE)
+        if not m_write or m_write.group(1).lower() != target_nm:
+            continue
+        fmt_raw = m_write.group(2).strip()
+        if not _is_fortran_string_literal(fmt_raw):
+            continue
+        fmt_clean = _unquote_fortran_string_literal(fmt_raw).strip().lower()
+        items = [x.strip() for x in _split_args_top_level(m_write.group(3).strip()) if x.strip()]
+        if len(items) != 1:
+            continue
+        if fmt_clean == '("(a",i0,",2x,a14,2x,a14)")':
+            return ("a_a14_a14", items[0])
+        if fmt_clean == '("(a",i0,",2x,f14.8,2x,f14.8)")':
+            return ("a_f14_8_f14_8", items[0])
+    return None
+
+
+def _infer_last_dynamic_write_spec(
+    prior_lines: Optional[List[str]],
+) -> Optional[tuple[str, str]]:
+    if not prior_lines:
+        return None
+    for raw_line in reversed(prior_lines):
+        line = _strip_comment(raw_line).strip()
+        if not line:
+            continue
+        m_write = re.match(r'(?is)^write\s*\(\s*([a-z_]\w*)\s*,\s*(.+?)\s*\)\s*(.*)$', line, re.IGNORECASE)
+        if not m_write:
+            continue
+        fmt_raw = m_write.group(2).strip()
+        if not _is_fortran_string_literal(fmt_raw):
+            continue
+        fmt_clean = _unquote_fortran_string_literal(fmt_raw).strip().lower()
+        items = [x.strip() for x in _split_args_top_level(m_write.group(3).strip()) if x.strip()]
+        if len(items) != 1:
+            continue
+        if fmt_clean == '("(a",i0,",2x,a14,2x,a14)")':
+            return ("a_a14_a14", items[0])
+        if fmt_clean == '("(a",i0,",2x,f14.8,2x,f14.8)")':
+            return ("a_f14_8_f14_8", items[0])
     return None
 
 
@@ -4241,6 +4301,23 @@ def _emit_basic_formatted_items_output(
     assumed_extents: Dict[str, List[str]],
     proc_arg_extent_names: Dict[str, List[List[str]]],
 ) -> bool:
+    fmt_clean_direct = _unquote_fortran_string_literal(fmt_text).strip().lower() if _is_fortran_string_literal(fmt_text) else fmt_text.strip().lower()
+    m_direct_a = re.fullmatch(r"\(a(\d+),2x,a14,2x,a14\)", fmt_clean_direct)
+    if m_direct_a and len(items) == 3:
+        width_c = m_direct_a.group(1)
+        c0 = _convert_expr(items[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+        c1 = _convert_expr(items[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+        c2 = _convert_expr(items[2], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+        out.append(" " * indent + f'printf("%*s  %14s  %14s\\n", {width_c}, {c0}, {c1}, {c2});')
+        return True
+    m_direct_f = re.fullmatch(r"\(a(\d+),2x,f14\.8,2x,f14\.8\)", fmt_clean_direct)
+    if m_direct_f and len(items) == 3:
+        width_c = m_direct_f.group(1)
+        c0 = _convert_expr(items[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+        c1 = _convert_expr(items[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+        c2 = _convert_expr(items[2], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+        out.append(" " * indent + f'printf("%*s  %14.8f  %14.8f\\n", {width_c}, {c0}, {c1}, {c2});')
+        return True
     toks = _parse_basic_format_tokens(fmt_text)
     if not toks:
         if len(items) == 1:
@@ -11091,7 +11168,7 @@ def _expand_assumed_shape_actual_arg(
                             return extent_args, f"((char *[]){{{elems}}})"
                 else:
                     extent_args.extend(["1"] * len(exts))
-                return extent_args, a_strip
+                return extent_args, nm
         m_col = re.match(r"^\s*([a-z_]\w*)\s*\(\s*:\s*,\s*([^,()]+)\s*\)\s*$", a_strip, re.IGNORECASE)
         if m_col and len(exts) == 1:
             nm = m_col.group(1).lower()
@@ -19606,6 +19683,20 @@ def _transpile_unit(
                 cexpr_p = _convert_expr(pit, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                 scalar_parts.append((pit, cty_p, cexpr_p))
             if scalar_only and scalar_parts:
+                if len(scalar_parts) == 3:
+                    dyn_spec_scalar = _infer_last_dynamic_write_spec(unit["body_lines"][:idx])
+                    if dyn_spec_scalar is not None:
+                        ctys_scalar = [part[1] for part in scalar_parts]
+                        width_c = _convert_expr(dyn_spec_scalar[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        c0 = scalar_parts[0][2]
+                        c1 = scalar_parts[1][2]
+                        c2 = scalar_parts[2][2]
+                        if dyn_spec_scalar[0] == "a_a14_a14" and ctys_scalar == ["string", "string", "string"]:
+                            out.append(" " * indent + f'printf("%*s  %14s  %14s\\n", {width_c}, {c0}, {c1}, {c2});')
+                            continue
+                        if dyn_spec_scalar[0] == "a_f14_8_f14_8" and ctys_scalar[0] == "string" and ctys_scalar[1] in {"float", "double"} and ctys_scalar[2] in {"float", "double"}:
+                            out.append(" " * indent + f'printf("%*s  %14.8f  %14.8f\\n", {width_c}, {c0}, {c1}, {c2});')
+                            continue
                 if len(scalar_parts) == 1:
                     _pit0, _cty0, _cexpr0 = scalar_parts[0]
                     _m_dt0 = re.fullmatch(r"([a-z_]\w*)", _pit0.strip(), re.IGNORECASE)
@@ -20327,6 +20418,20 @@ def _transpile_unit(
                 expanded_intr_items: List[tuple[str, str]] = []
                 expandable_intrs = True
                 saw_intr_like = False
+                m_dyn_write_list = re.match(r'(?is)^write\s*\(\s*\*\s*,\s*([a-z_]\w*)\s*\)\s*(.*)$', code, re.IGNORECASE)
+                if m_dyn_write_list and len(items) == 3:
+                    dyn_spec_list = _infer_dynamic_write_spec(m_dyn_write_list.group(1).lower(), unit["body_lines"][:idx])
+                    if dyn_spec_list is not None:
+                        width_c = _convert_expr(dyn_spec_list[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        c0 = _convert_expr(items[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        c1 = _convert_expr(items[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        c2 = _convert_expr(items[2], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        if dyn_spec_list[0] == "a_a14_a14":
+                            out.append(" " * indent + f'printf("%*s  %14s  %14s\\n", {width_c}, {c0}, {c1}, {c2});')
+                            continue
+                        if dyn_spec_list[0] == "a_f14_8_f14_8":
+                            out.append(" " * indent + f'printf("%*s  %14.8f  %14.8f\\n", {width_c}, {c0}, {c1}, {c2});')
+                            continue
                 for pit in items:
                     m_intr_any = re.match(r"^(size|rank|shape|lbound|ubound)\s*\((.*)\)\s*$", pit, re.IGNORECASE)
                     if m_intr_any:
@@ -22879,7 +22984,7 @@ def _transpile_unit(
                 m_fmt_var = re.match(r"^\s*([a-z_]\w*)\s*$", fmt_txt or "", re.IGNORECASE)
                 if m_fmt_var:
                     fmt_var = m_fmt_var.group(1).lower()
-                    dyn_spec = dynamic_write_formats.get(fmt_var)
+                    dyn_spec = dynamic_write_formats.get(fmt_var) or _infer_dynamic_write_spec(fmt_var, unit["body_lines"][:idx])
                     tail_fmt_var = tail[1:].strip() if tail.startswith(",") else tail
                     items_fmt_var = [x.strip() for x in _split_args_top_level(tail_fmt_var) if x.strip()]
                     if dyn_spec and len(items_fmt_var) == 3:
@@ -30807,13 +30912,34 @@ def _transpile_unit(
                 flags=re.IGNORECASE,
             )
         # Derived-type array components can arrive here as `obj.field(i)` after
-        # `%` has been lowered to `.`/`->`. In C this must be indexed, not called.
-        line = re.sub(
-            r"([a-z_]\w*(?:\[[^\]]+\])?(?:\s*(?:->|\.)\s*[a-z_]\w*)+)\s*\(\s*([^()]+)\s*\)",
-            lambda m: f"{m.group(1)}[({m.group(2).strip()}) - 1]",
-            line,
-            flags=re.IGNORECASE,
-        )
+        # `%` has been lowered to `.`/`->`. In C this must be indexed, not
+        # called. Apply this rewrite only outside double-quoted strings so text
+        # like printf("%s", "changes (...)") is left intact.
+        parts_idx: List[str] = []
+        i_idx = 0
+        while i_idx < len(line):
+            if line[i_idx] == '"':
+                j_idx = i_idx + 1
+                while j_idx < len(line):
+                    if line[j_idx] == '"' and line[j_idx - 1] != "\\":
+                        break
+                    j_idx += 1
+                parts_idx.append(line[i_idx : min(j_idx + 1, len(line))])
+                i_idx = min(j_idx + 1, len(line))
+                continue
+            j_idx = i_idx
+            while j_idx < len(line) and line[j_idx] != '"':
+                j_idx += 1
+            parts_idx.append(
+                re.sub(
+                    r"([a-z_]\w*(?:\[[^\]]+\])?(?:\s*(?:->|\.)\s*[a-z_]\w*)+)\s*\(\s*([^()]+)\s*\)",
+                    lambda m: f"{m.group(1)}[({m.group(2).strip()}) - 1]",
+                    line[i_idx:j_idx],
+                    flags=re.IGNORECASE,
+                )
+            )
+            i_idx = j_idx
+        line = "".join(parts_idx)
         if "'" in line:
             line = _replace_single_quoted_literals_outside_double(line)
         return line
