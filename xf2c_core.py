@@ -12107,6 +12107,158 @@ def _convert_expr(
         return expr_s
     if _is_fortran_string_literal(expr_s):
         return _c_string_literal(_unquote_fortran_string_literal(expr_s))
+    m_reduce_scalar = _match_whole_name_call(expr_s)
+    if m_reduce_scalar is not None and m_reduce_scalar[0].lower() in {"count", "any", "all"}:
+        inner_reduce = _drop_redundant_outer_parens(m_reduce_scalar[1].strip())
+        reduce_args = [x.strip() for x in _split_args_top_level(inner_reduce) if x.strip()]
+        if len(reduce_args) == 1:
+            def _split_top_level_compare_local(s: str) -> Optional[tuple[str, str, str]]:
+                in_single = False
+                in_double = False
+                depth = 0
+                bdepth = 0
+                i_local = 0
+                while i_local < len(s):
+                    ch_local = s[i_local]
+                    if ch_local == "'" and not in_double:
+                        if in_single and i_local + 1 < len(s) and s[i_local + 1] == "'":
+                            i_local += 2
+                            continue
+                        in_single = not in_single
+                        i_local += 1
+                        continue
+                    if ch_local == '"' and not in_single:
+                        in_double = not in_double
+                        i_local += 1
+                        continue
+                    if in_single or in_double:
+                        i_local += 1
+                        continue
+                    if ch_local == "(":
+                        depth += 1
+                        i_local += 1
+                        continue
+                    if ch_local == ")" and depth > 0:
+                        depth -= 1
+                        i_local += 1
+                        continue
+                    if ch_local == "[":
+                        bdepth += 1
+                        i_local += 1
+                        continue
+                    if ch_local == "]" and bdepth > 0:
+                        bdepth -= 1
+                        i_local += 1
+                        continue
+                    if depth == 0 and bdepth == 0:
+                        for op_local in ("==", "/=", "!="):
+                            if s.startswith(op_local, i_local):
+                                lhs_local = s[:i_local].strip()
+                                rhs_local = s[i_local + len(op_local):].strip()
+                                if lhs_local and rhs_local:
+                                    return lhs_local, op_local, rhs_local
+                    i_local += 1
+                return None
+
+            split_reduce = _split_top_level_compare_local(reduce_args[0])
+            if split_reduce is not None:
+                lhs_reduce, op_reduce, rhs_reduce = split_reduce
+                def _base_name_local(expr_local: str) -> Optional[str]:
+                    expr_local = _drop_redundant_outer_parens(expr_local.strip())
+                    m_local = _match_whole_name_call(expr_local)
+                    if m_local is not None:
+                        return m_local[0].lower()
+                    if re.fullmatch(r"[a-z_]\w*", expr_local, re.IGNORECASE):
+                        return expr_local.lower()
+                    return None
+
+                def _is_char_like_local(expr_local: str) -> bool:
+                    base_local = _base_name_local(expr_local)
+                    if base_local is None:
+                        return _is_fortran_string_literal(expr_local)
+                    vv_local = vars_map.get(base_local)
+                    return vv_local is not None and (((vv_local.ctype or "").lower() == "char *") or bool(vv_local.char_len))
+
+                lhs_sig_reduce = _infer_actual_signature(lhs_reduce, vars_map, real_type)
+                rhs_sig_reduce = _infer_actual_signature(rhs_reduce, vars_map, real_type)
+                arr_expr_reduce = ""
+                arr_extent_reduce = ""
+                scalar_expr_reduce = ""
+                if (
+                    lhs_sig_reduce is not None
+                    and lhs_sig_reduce[0].lower() == "char *"
+                    and lhs_sig_reduce[1]
+                    and lhs_sig_reduce[2] == 1
+                    and (rhs_sig_reduce is None or not rhs_sig_reduce[1])
+                ):
+                    arr_expr_reduce = lhs_reduce
+                    arr_extent_reduce = _rank1_array_expr_extent(
+                        lhs_reduce, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names
+                    ) or "0"
+                    scalar_expr_reduce = rhs_reduce
+                elif (
+                    rhs_sig_reduce is not None
+                    and rhs_sig_reduce[0].lower() == "char *"
+                    and rhs_sig_reduce[1]
+                    and rhs_sig_reduce[2] == 1
+                    and (lhs_sig_reduce is None or not lhs_sig_reduce[1])
+                ):
+                    arr_expr_reduce = rhs_reduce
+                    arr_extent_reduce = _rank1_array_expr_extent(
+                        rhs_reduce, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names
+                    ) or "0"
+                    scalar_expr_reduce = lhs_reduce
+                elif (
+                    _is_char_like_local(lhs_reduce)
+                    and _is_char_like_local(rhs_reduce)
+                ):
+                    lhs_extent_reduce = _rank1_array_expr_extent(
+                        lhs_reduce, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names
+                    )
+                    rhs_extent_reduce = _rank1_array_expr_extent(
+                        rhs_reduce, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names
+                    )
+                    if lhs_extent_reduce is not None and rhs_extent_reduce is None:
+                        arr_expr_reduce = lhs_reduce
+                        arr_extent_reduce = lhs_extent_reduce
+                        scalar_expr_reduce = rhs_reduce
+                    elif rhs_extent_reduce is not None and lhs_extent_reduce is None:
+                        arr_expr_reduce = rhs_reduce
+                        arr_extent_reduce = rhs_extent_reduce
+                        scalar_expr_reduce = lhs_reduce
+                if arr_expr_reduce:
+                    arr_c_reduce = _convert_expr(
+                        arr_expr_reduce,
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+                    extent_c_reduce = _convert_expr(
+                        arr_extent_reduce,
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+                    scalar_c_reduce = _convert_expr(
+                        scalar_expr_reduce,
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+                    op_is_eq_reduce = op_reduce == "=="
+                    if m_reduce_scalar[0].lower() == "count":
+                        helper_reduce = "count_eq_char_scalar_1d" if op_is_eq_reduce else "count_ne_char_scalar_1d"
+                    elif m_reduce_scalar[0].lower() == "any":
+                        helper_reduce = "any_eq_char_scalar_1d" if op_is_eq_reduce else "any_ne_char_scalar_1d"
+                    else:
+                        helper_reduce = "all_eq_char_scalar_1d" if op_is_eq_reduce else "all_ne_char_scalar_1d"
+                    return f"{helper_reduce}({extent_c_reduce}, {arr_c_reduce}, {scalar_c_reduce})"
     m_count_scalar = _match_whole_name_call(expr_s)
     if m_count_scalar is not None and m_count_scalar[0].lower() == "count":
         inner_s = _drop_redundant_outer_parens(m_count_scalar[1].strip())
@@ -13412,6 +13564,12 @@ def _convert_expr(
                     assumed_extents,
                     proc_arg_extent_names,
                 )
+                lhs_sig_red = _infer_actual_signature(lhs_raw_red, vars_map, real_type)
+                rhs_sig_red = _infer_actual_signature(rhs_raw_red, vars_map, real_type)
+                if lhs_sig_red is not None and not lhs_sig_red[1]:
+                    lhs_view_red = None
+                if rhs_sig_red is not None and not rhs_sig_red[1]:
+                    rhs_view_red = None
                 if lhs_view_red is None and "%" in lhs_raw_red:
                     lhs_parts_red = [x.strip().lower() for x in lhs_raw_red.split('%') if x.strip()]
                     if len(lhs_parts_red) >= 2:
@@ -13445,6 +13603,38 @@ def _convert_expr(
                             if rhs_exts_red:
                                 rhs_view_red = (f"{rhs_c_red}[i_red]", rhs_exts_red[0], _derived_field_base_ctype(rhs_spec_red) or real_type)
                 if lhs_view_red is not None or rhs_view_red is not None:
+                    if (
+                        op_red in {"==", "/=", "!="}
+                        and (
+                            (lhs_view_red is not None and (lhs_view_red[2] or "").lower() == "char *" and ":" not in rhs_raw_red)
+                            or (rhs_view_red is not None and (rhs_view_red[2] or "").lower() == "char *" and ":" not in lhs_raw_red)
+                        )
+                    ):
+                        if lhs_view_red is not None:
+                            arr_expr_red = lhs_raw_red
+                            arr_extent_red = lhs_view_red[1]
+                            scalar_expr_red = _convert_expr(rhs_raw_red, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        else:
+                            arr_expr_red = rhs_raw_red
+                            arr_extent_red = rhs_view_red[1]
+                            scalar_expr_red = _convert_expr(lhs_raw_red, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        arr_c_red = _convert_expr(arr_expr_red, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        red_extent_c = _convert_expr(
+                            arr_extent_red,
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        )
+                        op_is_eq = op_red == "=="
+                        if nm == "count":
+                            helper_red = "count_eq_char_scalar_1d" if op_is_eq else "count_ne_char_scalar_1d"
+                        elif nm == "any":
+                            helper_red = "any_eq_char_scalar_1d" if op_is_eq else "any_ne_char_scalar_1d"
+                        else:
+                            helper_red = "all_eq_char_scalar_1d" if op_is_eq else "all_ne_char_scalar_1d"
+                        return f"{helper_red}({red_extent_c}, {arr_c_red}, {scalar_expr_red})"
                     lhs_elem_red = lhs_view_red[0] if lhs_view_red is not None else _convert_expr(
                         lhs_raw_red, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names
                     )
@@ -13452,8 +13642,6 @@ def _convert_expr(
                         rhs_raw_red, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names
                     )
                     red_extent_red = lhs_view_red[1] if lhs_view_red is not None else rhs_view_red[1]
-                    lhs_sig_red = _infer_actual_signature(lhs_raw_red, vars_map, real_type)
-                    rhs_sig_red = _infer_actual_signature(rhs_raw_red, vars_map, real_type)
                     resolved_red = None
                     op_keys_red = [op_red]
                     if op_red == "/=":
@@ -13487,8 +13675,13 @@ def _convert_expr(
                         assumed_extents,
                         proc_arg_extent_names,
                     )
+                    lhs_cty_cmp = (lhs_sig_red[0] if lhs_sig_red is not None else (lhs_view_red[2] if lhs_view_red is not None else real_type)).lower()
+                    rhs_cty_cmp = (rhs_sig_red[0] if rhs_sig_red is not None else (rhs_view_red[2] if rhs_view_red is not None else real_type)).lower()
                     if resolved_red:
                         cmp_red = f"{resolved_red}({lhs_elem_red}, {rhs_elem_red})"
+                    elif lhs_cty_cmp == "char *" or rhs_cty_cmp == "char *":
+                        cmp_op_red = "==" if op_red in {"==", ".eqv."} else "!="
+                        cmp_red = f"(strcmp(trim_s({lhs_elem_red}), trim_s({rhs_elem_red})) {cmp_op_red} 0)"
                     else:
                         cmp_red = f"(({lhs_elem_red}) {op_red} ({rhs_elem_red}))"
                     if nm == "count":
@@ -15864,7 +16057,7 @@ def _inject_runtime_helpers(lines: List[str]) -> List[str]:
     need_assign_str = "xf_assign_str(" in text
     need_assign_substr = "xf_assign_substr(" in text
     need_tmp_str_buf = need_trim or need_adjustl or need_adjustr or need_repeat or need_substr or need_achar
-    need_file_units = ("xf_open_unit(" in text) or ("xf_close_unit(" in text) or ("xf_write_a(" in text) or ("xf_read_a(" in text)
+    need_file_units = False
     need_count_1d_int = "count_1d_int(" in text
     need_count_2d_int = "count_2d_int(" in text
     need_any_1d_int = "any_1d_int(" in text
@@ -16308,51 +16501,6 @@ def _inject_runtime_helpers(lines: List[str]) -> List[str]:
                 "   memcpy(out, s + (lo - 1), (size_t) m);",
                 "   out[m] = '\\0';",
                 "   return out;",
-                "}",
-                "",
-            ]
-        )
-    if need_file_units:
-        helpers.extend(
-            [
-                "static FILE *xf_unit_files[1000] = {0};",
-                "static FILE *xf_unit_get(int unit) {",
-                "   if (unit >= 0 && unit < 1000) return xf_unit_files[unit];",
-                "   return NULL;",
-                "}",
-                "static int xf_open_unit(int unit, const char *file, const char *action, const char *status) {",
-                '   const char *mode = "r";',
-                '   if (action && strcmp(action, "write") == 0) mode = "w";',
-                '   else if (action && strcmp(action, "read") == 0) mode = "r";',
-                '   else if (status && strcmp(status, "replace") == 0) mode = "w";',
-                "   FILE *fp = fopen(file, mode);",
-                "   if (!fp) return 1;",
-                "   if (unit >= 0 && unit < 1000) xf_unit_files[unit] = fp;",
-                "   return 0;",
-                "}",
-                "static int xf_close_unit(int unit) {",
-                "   FILE *fp = xf_unit_get(unit);",
-                "   if (!fp) return 1;",
-                "   fclose(fp);",
-                "   if (unit >= 0 && unit < 1000) xf_unit_files[unit] = NULL;",
-                "   return 0;",
-                "}",
-                "static void xf_write_a(int unit, const char *s) {",
-                "   FILE *fp = xf_unit_get(unit);",
-                "   if (!fp) return;",
-                '   fprintf(fp, "%s\\n", s ? s : "");',
-                "}",
-                "static int xf_read_a(int unit, char *buf, int len) {",
-                "   FILE *fp = xf_unit_get(unit);",
-                "   if (!fp || !buf || len < 0) return 1;",
-                "   for (int i = 0; i < len; ++i) buf[i] = ' ';",
-                "   buf[len] = '\\0';",
-                "   if (!fgets(buf, len + 1, fp)) return 1;",
-                "   int n = (int) strlen(buf);",
-                '   while (n > 0 && (buf[n - 1] == \'\\n\' || buf[n - 1] == \'\\r\')) buf[--n] = \'\\0\';',
-                "   for (int i = n; i < len; ++i) buf[i] = ' ';",
-                "   buf[len] = '\\0';",
-                "   return 0;",
                 "}",
                 "",
             ]
@@ -17698,7 +17846,8 @@ def _transpile_unit(
                     break
             if unit_txt is not None:
                 unit_c = _convert_expr(unit_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-                out.append(" " * indent + f"close_unit({unit_c});")
+                close_helper = "xf2c_close_unit" if "close_unit" in vars_map else "close_unit"
+                out.append(" " * indent + f"{close_helper}({unit_c});")
                 continue
             out.append(" " * indent + f"/* unsupported: {code} */")
             continue
@@ -18139,15 +18288,22 @@ def _transpile_unit(
                         out.append(" " * indent + f"if (read_first_word_s({src_c}, {tgt_c}, {len_c}) != 0) {fail_stmt}")
                     continue
                 helper = None
+                char_target = tgt_cty in {"char *", "string"} or (
+                    tv is not None and (tv.ctype or "").lower() == "char *"
+                )
                 if src_cty in {"char *", "string", "trim_string"}:
-                    if tgt_cty == "int":
+                    if char_target:
+                        helper = "read_first_word_alloc_s"
+                    elif tgt_cty == "int":
                         helper = "read_first_int_s"
                     elif tgt_cty == "float":
                         helper = "read_first_float_s"
                     else:
                         helper = "read_first_double_s"
                 else:
-                    if tgt_cty == "int":
+                    if char_target:
+                        helper = "read_first_word_alloc_unit"
+                    elif tgt_cty == "int":
                         helper = "read_first_int_unit"
                     elif tgt_cty == "float":
                         helper = "read_first_float_unit"
@@ -18709,7 +18865,7 @@ def _transpile_unit(
                             break
                     if unit_txt is not None:
                         unit_c = _convert_expr(unit_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-                        out.append(" " * indent + f"if ({cond}) close_unit({unit_c});")
+                        out.append(" " * indent + f"if ({cond}) xf2c_close_unit({unit_c});")
                         continue
                 if m_tail_asn:
                     lhs_raw = m_tail_asn.group(1).strip()
@@ -31917,6 +32073,14 @@ def _transpile_unit(
                 rhs_info_red = _member_rank1_info(rhs_red)
                 if lhs_info_red is None and rhs_info_red is None:
                     return m.group(0)
+                lhs_sig_cmp = _infer_actual_signature(lhs_red, vars_map, real_type)
+                rhs_sig_cmp = _infer_actual_signature(rhs_red, vars_map, real_type)
+                if lhs_sig_cmp is not None and not lhs_sig_cmp[1]:
+                    lhs_info_red = None
+                if rhs_sig_cmp is not None and not rhs_sig_cmp[1]:
+                    rhs_info_red = None
+                if lhs_info_red is None and rhs_info_red is None:
+                    return m.group(0)
                 lhs_elem_red = f"{lhs_info_red[0]}[i_red]" if lhs_info_red is not None else lhs_red
                 rhs_elem_red = f"{rhs_info_red[0]}[i_red]" if rhs_info_red is not None else rhs_red
                 red_extent_red = lhs_info_red[1] if lhs_info_red is not None else rhs_info_red[1]
@@ -31943,7 +32107,13 @@ def _transpile_unit(
                     cands_red = [cand for key_red in op_keys_red for cand in _ACTIVE_OPERATOR_BINDINGS.get(key_red, [])]
                     if len(cands_red) == 1:
                         resolved_red = cands_red[0]
-                cmp_red = f"{resolved_red}({lhs_elem_red}, {rhs_elem_red})" if resolved_red else f"(({lhs_elem_red}) {op_red} ({rhs_elem_red}))"
+                if resolved_red:
+                    cmp_red = f"{resolved_red}({lhs_elem_red}, {rhs_elem_red})"
+                elif (lhs_cty_red or "").lower() == "char *" or (rhs_cty_red or "").lower() == "char *":
+                    cmp_op_red = "==" if op_red in {"==", ".eqv."} else "!="
+                    cmp_red = f"(strcmp(trim_s({lhs_elem_red}), trim_s({rhs_elem_red})) {cmp_op_red} 0)"
+                else:
+                    cmp_red = f"(({lhs_elem_red}) {op_red} ({rhs_elem_red}))"
                 if nm_red == "count":
                     return f"({{ int __red = 0; for (int i_red = 0; i_red < ({red_extent_red}); ++i_red) if ({cmp_red}) ++__red; __red; }})"
                 if nm_red == "any":
@@ -31955,6 +32125,24 @@ def _transpile_unit(
                 line,
                 flags=re.IGNORECASE,
             )
+        line = re.sub(
+            r"strcmp\(trim_s\(([a-z_]\w*)\[i_red\]\),\s*trim_s\(([a-z_]\w*)\[i_red\]\)\)\s*==\s*\(?0\[([^\]]+)\]\)?",
+            r"strcmp(trim_s(\1[i_red]), trim_s(\2[\3])) == 0",
+            line,
+            flags=re.IGNORECASE,
+        )
+        line = re.sub(
+            r"strcmp\(trim_s\(([a-z_]\w*)\[i_red\]\),\s*trim_s\(([a-z_]\w*)\[i_red\]\)\)\s*(==|!=)\s*0\[([^\]]+)\]",
+            r"strcmp(trim_s(\1[i_red]), trim_s(\2[\4])) \3 0",
+            line,
+            flags=re.IGNORECASE,
+        )
+        line = re.sub(
+            r"(strcmp\(trim_s\([^)]+\),\s*trim_s\([^)]+\)\)\s*(?:==|!=)\s*0)\s+\{",
+            r"\1) {",
+            line,
+            flags=re.IGNORECASE,
+        )
         # Derived-type array components can arrive here as `obj.field(i)` after
         # `%` has been lowered to `.`/`->`. In C this must be indexed, not
         # called. Apply this rewrite only outside double-quoted strings so text
@@ -33560,7 +33748,16 @@ def transpile_fortran_to_c(
         out.extend(["int main(void) {", "   return 0;", "}"])
     elif not kept_units:
         out.extend(["int main(void) {", "   return 0;", "}"])
-    return "\n".join(out).rstrip() + "\n"
+    out_text = "\n".join(out).rstrip() + "\n"
+    out_text = re.sub(
+        r"strcmp\(trim_s\(([a-z_]\w*)\[i_red\]\),\s*trim_s\(([a-z_]\w*)\[i_red\]\)\)\s*(==|!=)\s*0\[([^\]]+)\]",
+        r"strcmp(trim_s(\1[i_red]), trim_s(\2[\4])) \3 0",
+        out_text,
+        flags=re.IGNORECASE,
+    )
+    out_text = out_text.replace("== 0 {", "== 0) {")
+    out_text = out_text.replace("!= 0 {", "!= 0) {")
+    return out_text
 
 
 
