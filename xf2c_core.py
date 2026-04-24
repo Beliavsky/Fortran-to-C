@@ -6003,6 +6003,18 @@ def _array_constructor_item_count_expr(
     )
     if rank1_extent is not None:
         return rank1_extent
+    rank1_view = _rewrite_rank1_view_expr(
+        item_text,
+        "__ctor_count_i",
+        vars_map,
+        real_type,
+        byref_scalars,
+        assumed_extents,
+        proc_arg_extent_names,
+    )
+    if rank1_view is not None:
+        _elem_expr, rank1_view_extent, _rank1_view_cty = rank1_view
+        return rank1_view_extent
     return "1"
 
 
@@ -10039,34 +10051,65 @@ def _array_result_copy_length_expr(
     def _rw_count(name: str, inner: str) -> Optional[str]:
         if name.lower() != "count":
             return None
-        parts = [x.strip() for x in _split_args_top_level(inner) if x.strip()]
+        inner_s = _drop_redundant_outer_parens(inner.strip())
+        parts = [x.strip() for x in _split_args_top_level(inner_s) if x.strip()]
         if len(parts) != 1:
             return None
-        count_view = _rewrite_rank1_view_expr(
-            parts[0],
-            "__i_count",
-            vars_map,
-            real_type,
-            byref_scalars,
-            assumed_extents,
-            proc_arg_extent_names,
-        )
-        if count_view is None:
-            return None
-        count_elem, count_extent, _count_cty = count_view
-        count_extent_c = _convert_expr(
-            count_extent,
-            vars_map,
-            real_type,
-            byref_scalars,
-            assumed_extents,
-            proc_arg_extent_names,
-        )
-        return f"({{ int __count = 0; for (int __i_count = 0; __i_count < ({count_extent_c}); ++__i_count) if ({count_elem}) ++__count; __count; }})"
+        def _count_term(expr_txt: str) -> Optional[str]:
+            count_view = _rewrite_rank1_view_expr(
+                expr_txt,
+                "__i_count",
+                vars_map,
+                real_type,
+                byref_scalars,
+                assumed_extents,
+                proc_arg_extent_names,
+            )
+            if count_view is not None:
+                count_elem, count_extent, _count_cty = count_view
+                count_extent_c = _convert_expr(
+                    count_extent,
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                )
+                return f"({{ int __count = 0; for (int __i_count = 0; __i_count < ({count_extent_c}); ++__i_count) if ({count_elem}) ++__count; __count; }})"
+            expr_c = _convert_expr(
+                expr_txt,
+                vars_map,
+                real_type,
+                byref_scalars,
+                assumed_extents,
+                proc_arg_extent_names,
+            )
+            return f"(({expr_c}) ? 1 : 0)"
+
+        ctor_items = _array_constructor_items(inner_s)
+        if ctor_items is not None:
+            count_terms = []
+            for item in ctor_items:
+                item_term = _count_term(item.strip())
+                if item_term is None:
+                    return None
+                count_terms.append(item_term)
+            return _sum_count_terms(count_terms)
+
+        return _count_term(parts[0])
     dim = _rewrite_named_calls(dim, _rw_size)
     dim = _rewrite_named_calls(dim, _rw_count)
     dim = _rewrite_size_of_ctor_expr(dim)
     dim = _rewrite_size_intrinsics_in_expr(dim, vars_map, assumed_extents)
+    dim_parts = _dim_parts(dim)
+    if len(dim_parts) <= 1:
+        if ("({" in dim) or (";" in dim) or ("?" in dim):
+            return dim.strip()
+        return _simplify_int_expr_text(
+            _rewrite_float_minmax_to_int(
+                _convert_expr(dim, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            )
+        )
     return _simplify_int_expr_text(
         _rewrite_float_minmax_to_int(
             _dim_product_expr(dim, vars_map, real_type, byref_scalars, assumed_extents)
@@ -10094,15 +10137,73 @@ def _array_result_extent_exprs(
             return _result_extent_names(callee, max(1, len(parts)))
     formal_names = proc_arg_names.get(callee_key, []) or proc_arg_names.get(callee, [])
     out: List[str] = []
+    def _rw_count(name: str, inner: str) -> Optional[str]:
+        if name.lower() != "count":
+            return None
+        inner_s = _drop_redundant_outer_parens(inner.strip())
+        count_parts = [x.strip() for x in _split_args_top_level(inner_s) if x.strip()]
+        if len(count_parts) != 1:
+            return None
+
+        def _count_term(expr_txt: str) -> Optional[str]:
+            count_view = _rewrite_rank1_view_expr(
+                expr_txt,
+                "__i_count",
+                vars_map,
+                real_type,
+                byref_scalars,
+                assumed_extents,
+                proc_arg_extent_names,
+            )
+            if count_view is not None:
+                count_elem, count_extent, _count_cty = count_view
+                count_extent_c = _convert_expr(
+                    count_extent,
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                )
+                return f"({{ int __count = 0; for (int __i_count = 0; __i_count < ({count_extent_c}); ++__i_count) if ({count_elem}) ++__count; __count; }})"
+            expr_c = _convert_expr(
+                expr_txt,
+                vars_map,
+                real_type,
+                byref_scalars,
+                assumed_extents,
+                proc_arg_extent_names,
+            )
+            return f"(({expr_c}) ? 1 : 0)"
+
+        ctor_items = _array_constructor_items(inner_s)
+        if ctor_items is not None:
+            count_terms = []
+            for item in ctor_items:
+                item_term = _count_term(item.strip())
+                if item_term is None:
+                    return None
+                count_terms.append(item_term)
+            return _sum_count_terms(count_terms)
+        return _count_term(count_parts[0])
+
     for part in parts:
         part_s = part
         for formal_i, formal_nm in enumerate(formal_names):
             if formal_i < len(raw_args):
                 actual_txt = raw_args[formal_i]
                 part_s = re.sub(rf"\b{re.escape(formal_nm)}\b", f"({actual_txt})", part_s, flags=re.IGNORECASE)
+        part_s = _rewrite_named_calls(part_s, _rw_count)
         part_s = _rewrite_size_of_ctor_expr(part_s)
         part_s = _rewrite_size_intrinsics_in_expr(part_s, vars_map, assumed_extents)
-        part_s = _simplify_int_expr_text(_rewrite_float_minmax_to_int(_convert_expr(part_s, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)))
+        if ("({" in part_s) or (";" in part_s) or ("?" in part_s):
+            part_s = part_s.strip()
+        else:
+            part_s = _simplify_int_expr_text(
+                _rewrite_float_minmax_to_int(
+                    _convert_expr(part_s, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                )
+            )
         out.append(part_s)
     if not out:
         out = ["1"]
