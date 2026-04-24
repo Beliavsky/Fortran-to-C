@@ -32791,7 +32791,7 @@ def transpile_fortran_to_c(
         "asin", "asind", "asinh", "atan", "atan2", "atanh", "bessel_j0", "bessel_j1", "bessel_y0", "bessel_y1",
         "ceiling", "char", "cmplx", "compiler_options", "compiler_version", "conjg", "cos", "cosd", "cosh", "count", "dble", "digits", "dim",
         "dot_product", "dprod", "epsilon", "erf", "erfc", "exp", "exponent", "findloc", "floor", "gamma", "huge", "iabs",
-        "iachar", "ichar", "index", "int", "kind", "len", "len_trim", "lbound", "log", "log10", "log_gamma",
+        "iachar", "ichar", "ieee_is_nan", "ieee_value", "index", "int", "isnan", "kind", "len", "len_trim", "lbound", "log", "log10", "log_gamma",
         "btest", "ibits", "ibset", "ibclr", "ishft", "ishftc", "iand", "ior", "ieor", "not", "popcnt", "poppar", "leadz", "trailz", "bit_size", "mvbits",
         "matmul", "max", "maxloc", "maxval", "merge", "min", "minloc", "minval", "mod", "modulo", "nint",
         "norm2", "pack", "precision", "present", "product", "radix", "range", "real", "repeat", "reshape", "scan",
@@ -32898,6 +32898,8 @@ def transpile_fortran_to_c(
                 del vmap[nm]
     if unresolved_externals:
         for nm, cty in sorted(unresolved_externals.items()):
+            if nm in {"isnan", "ieee_is_nan", "ieee_value"}:
+                continue
             ret_cty = "void" if (cty or "").lower() == "void" else (cty or real_type)
             out.append(f"extern {ret_cty} {nm}(...);")
         out.append("")
