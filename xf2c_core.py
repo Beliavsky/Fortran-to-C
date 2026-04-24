@@ -15195,10 +15195,15 @@ def _fold_zero_init_to_decl(lines: List[str], real_type: str) -> List[str]:
 
 
 def _compound_assign_style(lines: List[str]) -> List[str]:
-    """Rewrite `x = x +/- expr;` into `x += expr;` / `x -= expr;`."""
+    """Rewrite `x[i] = x[i] +/- expr;` into `x[i] += expr;` / `x[i] -= expr;`.
+
+    Restrict this to subscripted lvalues. Rewriting plain names like
+    `xx = xx + rhs;` is unsafe because `xx` may be an array base pointer
+    representing a whole-array expression, not a scalar.
+    """
     out: List[str] = []
     pat = re.compile(
-        r"^(\s*)([a-z_]\w*(?:\[[^\]]+\])?)\s*=\s*\2\s*([+\-])\s*(.+?)\s*;\s*$",
+        r"^(\s*)([a-z_]\w*\[[^\]]+\])\s*=\s*\2\s*([+\-])\s*(.+?)\s*;\s*$",
         re.IGNORECASE,
     )
     for ln in lines:
@@ -30189,6 +30194,37 @@ def _transpile_unit(
                                 for an in rhs_array_names
                                 if len(_resolved_dim_parts(vars_map_work.get(an), an, assumed_extents)) == len(lhs_parts_resolved)
                             )
+                    if (
+                        (not same_shape)
+                        and len(lhs_parts_resolved) == 1
+                        and arr_call_same is not None
+                        and rhs_ref_parts is not None
+                        and len(rhs_ref_parts) == 1
+                        and (not explicit_subscript)
+                    ):
+                        lhs_extent_cmp = _convert_expr(
+                            lhs_parts_resolved[0],
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        ).replace(" ", "").lower()
+                        rhs_extent_cmp = _convert_expr(
+                            rhs_ref_parts[0],
+                            vars_map_work,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        ).replace(" ", "").lower()
+                        if rhs_extent_cmp == lhs_extent_cmp:
+                            same_shape = True
+                        else:
+                            rhs_extent_val = _eval_int_expr(_simplify_int_expr_text(rhs_extent_cmp))
+                            lhs_extent_val = _eval_int_expr(_simplify_int_expr_text(lhs_extent_cmp))
+                            if rhs_extent_val is not None and lhs_extent_val is not None and rhs_extent_val == lhs_extent_val:
+                                same_shape = True
                     if (not same_shape) and len(lhs_parts_resolved) == 2 and rhs_rank2_comp_exts:
                         rhs_ref_parts = rhs_rank2_comp_exts[0]
                         rhs_shape_key = tuple(
@@ -31496,6 +31532,127 @@ def _transpile_unit(
                             len_expr_c = f"((int) strlen({rhs}))"
                         out.append(" " * indent + f"assign_str({lhs_nm_c}[{lhs_idx_c}], {len_expr_c}, {rhs});")
                         continue
+            m_lhs_name_fallback = re.match(r"^([a-z_]\w*)$", lhs_raw, re.IGNORECASE)
+            if m_lhs_name_fallback:
+                lhs_nm_fb = m_lhs_name_fallback.group(1).lower()
+                lv_fb = vars_map.get(lhs_nm_fb)
+                if lv_fb is not None and lv_fb.is_array and len(_resolved_dim_parts(lv_fb, lhs_nm_fb, assumed_extents)) == 1:
+                    arr_call_fb = _extract_single_array_result_call_expr(rhs_raw, vars_map, real_type)
+                    if arr_call_fb is not None:
+                        rewritten_expr_fb, callee_fb, rv_fb, raw_args_fb = arr_call_fb
+                        arr_rank_fb = len(_dim_parts(rv_fb.dim)) if rv_fb.is_array else 0
+                        if rv_fb.is_array and arr_rank_fb == 1:
+                            raw_args_fb = _normalize_actual_args(callee_fb, raw_args_fb, proc_arg_names)
+                            cargs_fb: List[str] = []
+                            pre_fb: List[str] = []
+                            post_fb: List[str] = []
+                            vars_map_fb = dict(vars_map)
+                            callee_fb_key = _proc_key_local(callee_fb)
+                            extent_lists_fb = proc_arg_extent_names.get(callee_fb_key, [])
+                            ctypes_fb = proc_arg_ctypes.get(callee_fb_key, [])
+                            opts_fb = proc_arg_optional.get(callee_fb_key, [])
+                            modes_fb = proc_arg_modes.get(callee_fb_key, [])
+                            is_arrs_fb = proc_arg_is_array.get(callee_fb_key, [])
+                            if len(raw_args_fb) > len(modes_fb):
+                                raw_args_fb = raw_args_fb[: len(modes_fb)]
+                            n_expected_fb = max(len(modes_fb), len(opts_fb), len(ctypes_fb), len(is_arrs_fb), len(raw_args_fb))
+                            for k_fb in range(n_expected_fb):
+                                exts_fb = extent_lists_fb[k_fb] if k_fb < len(extent_lists_fb) else []
+                                if k_fb >= len(raw_args_fb) or _is_omitted_actual(raw_args_fb[k_fb]):
+                                    cargs_fb.extend(["0"] * len(exts_fb))
+                                    cargs_fb.append("NULL" if (k_fb < len(opts_fb) and opts_fb[k_fb]) else "0")
+                                    continue
+                                a_fb = raw_args_fb[k_fb]
+                                if not _infer_actual_signature(a_fb, vars_map, real_type)[1]:
+                                    exts_fb = []
+                                extent_args_fb, carg_fb = _expand_assumed_shape_actual_arg(
+                                    a_fb,
+                                    exts_fb,
+                                    vars_map,
+                                    real_type,
+                                    ctypes_fb[k_fb] if k_fb < len(ctypes_fb) else None,
+                                    byref_scalars,
+                                    assumed_extents,
+                                    proc_arg_extent_names,
+                                )
+                                cargs_fb.extend(extent_args_fb)
+                                mode_fb = modes_fb[k_fb] if k_fb < len(modes_fb) else "value"
+                                arrk_fb = is_arrs_fb[k_fb] if k_fb < len(is_arrs_fb) else False
+                                cty_fb = _c_ctype_for_dummy(ctypes_fb[k_fb] if k_fb < len(ctypes_fb) else real_type, real_type)
+                                m_id_fb = re.match(r"^\s*([a-z_]\w*)\s*$", a_fb, re.IGNORECASE)
+                                if mode_fb == "value":
+                                    cargs_fb.append(_pass_value_actual_expr(a_fb, carg_fb, vars_map, cty_fb, byref_scalars))
+                                else:
+                                    if m_id_fb:
+                                        nm_id_fb = m_id_fb.group(1).lower()
+                                        vv_id_fb = vars_map.get(nm_id_fb)
+                                        if vv_id_fb is not None:
+                                            cargs_fb.append(_pass_byref_actual_name(nm_id_fb, vv_id_fb, byref_scalars))
+                                            continue
+                                    if (arrk_fb or bool(exts_fb)) and re.match(r"^\s*\(\([^)]*\[\]\)\{", carg_fb):
+                                        cargs_fb.append(carg_fb)
+                                    elif arrk_fb and carg_fb.lstrip().startswith("&"):
+                                        cargs_fb.append(carg_fb)
+                                    else:
+                                        cargs_fb.append(_addressable_actual_expr(carg_fb, cty_fb, k_fb < len(opts_fb) and opts_fb[k_fb], arrk_fb))
+                            tmp_fb = "__rhs_arr_tmp"
+                            pre_fb.append(" " * indent + f"{rv_fb.ctype} *{tmp_fb} = {_c_proc_name(callee_fb)}({', '.join(cargs_fb)});")
+                            tmp_extent_exprs_fb = _array_result_extent_exprs(
+                                callee_fb,
+                                rv_fb,
+                                raw_args_fb,
+                                proc_arg_names,
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                                callee_fb_key,
+                            )
+                            tmp_dim_fb = "__rhs_arr_n_1"
+                            if tmp_extent_exprs_fb:
+                                pre_fb.append(" " * indent + f"int {tmp_dim_fb} = {tmp_extent_exprs_fb[0]};")
+                            post_fb.append(" " * indent + f"free({tmp_fb});")
+                            vars_map_fb[tmp_fb] = Var(rv_fb.ctype, is_array=True, dim=tmp_dim_fb)
+                            rhs_expr_fb = rewritten_expr_fb.replace("__XF2C_ARRCALL__", tmp_fb)
+                            lhs_extent_fb = _convert_expr(
+                                _resolved_dim_parts(lv_fb, lhs_nm_fb, assumed_extents)[0],
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
+                            rhs_elem_fb = rhs_expr_fb
+                            rhs_tokens_fb = {
+                                t.lower()
+                                for t in re.findall(r"\b[a-z_]\w*\b", _strip_comment(rhs_expr_fb), flags=re.IGNORECASE)
+                            }
+                            rhs_arrays_fb = [
+                                tok for tok in sorted(rhs_tokens_fb, key=len, reverse=True)
+                                if tok in vars_map_fb and vars_map_fb[tok].is_array and len(_resolved_dim_parts(vars_map_fb[tok], tok, assumed_extents)) == 1
+                            ]
+                            for an_fb in rhs_arrays_fb:
+                                rhs_elem_fb = re.sub(
+                                    rf"\b{re.escape(an_fb)}\b",
+                                    f"{an_fb}[i_fill]",
+                                    rhs_elem_fb,
+                                    flags=re.IGNORECASE,
+                                )
+                            rhs_fb = _convert_expr(
+                                rhs_elem_fb,
+                                vars_map_fb,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
+                            out.extend(pre_fb)
+                            out.append(" " * indent + f"for (int i_fill = 0; i_fill < {lhs_extent_fb}; ++i_fill) {{")
+                            out.append(" " * (indent + 3) + f"{lhs_nm_fb}[i_fill] = {rhs_fb};")
+                            out.append(" " * indent + "}")
+                            out.extend(post_fb)
+                            continue
             out.append(" " * indent + f"{lhs} = {rhs};")
             continue
 
@@ -32273,7 +32430,10 @@ def _local_interface_proc_signatures(
                     "source_lines": [],
                 }
                 continue
-        assert current is not None
+            # Generic interface blocks may contain `procedure :: foo` entries
+            # rather than nested subroutine/function signatures. Those do not
+            # contribute a local callable prototype here.
+            continue
         end_pat = (
             r"^end\s+subroutine\b"
             if current["kind"] == "subroutine"
