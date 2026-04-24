@@ -12107,30 +12107,56 @@ def _convert_expr(
         return expr_s
     if _is_fortran_string_literal(expr_s):
         return _c_string_literal(_unquote_fortran_string_literal(expr_s))
-    m_count_scalar = re.match(r"(?is)^\s*count\s*\((.*)\)\s*$", expr_s, re.IGNORECASE)
-    if m_count_scalar:
-        count_args = [x.strip() for x in _split_args_top_level(m_count_scalar.group(1)) if x.strip()]
+    m_count_scalar = _match_whole_name_call(expr_s)
+    if m_count_scalar is not None and m_count_scalar[0].lower() == "count":
+        inner_s = _drop_redundant_outer_parens(m_count_scalar[1].strip())
+        count_args = [x.strip() for x in _split_args_top_level(inner_s) if x.strip()]
         if len(count_args) == 1:
-            count_view = _rewrite_rank1_view_expr(
-                count_args[0],
-                "__i_count",
-                vars_map,
-                real_type,
-                byref_scalars,
-                assumed_extents,
-                proc_arg_extent_names,
-            )
-            if count_view is not None:
-                count_elem, count_extent, _count_cty = count_view
-                count_extent_c = _convert_expr(
-                    count_extent,
+            def _count_term(expr_txt: str) -> Optional[str]:
+                count_view = _rewrite_rank1_view_expr(
+                    expr_txt,
+                    "__i_count",
                     vars_map,
                     real_type,
                     byref_scalars,
                     assumed_extents,
                     proc_arg_extent_names,
                 )
-                return f"({{ int __count = 0; for (int __i_count = 0; __i_count < ({count_extent_c}); ++__i_count) if ({count_elem}) ++__count; __count; }})"
+                if count_view is not None:
+                    count_elem, count_extent, _count_cty = count_view
+                    count_extent_c = _convert_expr(
+                        count_extent,
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+                    return f"({{ int __count = 0; for (int __i_count = 0; __i_count < ({count_extent_c}); ++__i_count) if ({count_elem}) ++__count; __count; }})"
+                expr_c = _convert_expr(
+                    expr_txt,
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                )
+                return f"(({expr_c}) ? 1 : 0)"
+
+            ctor_items = _array_constructor_items(inner_s)
+            if ctor_items is not None:
+                count_terms = []
+                for item in ctor_items:
+                    item_term = _count_term(item.strip())
+                    if item_term is None:
+                        break
+                    count_terms.append(item_term)
+                else:
+                    return _sum_count_terms(count_terms)
+
+            count_term = _count_term(count_args[0])
+            if count_term is not None:
+                return count_term
     def _inline_scalar_params_local(s: str) -> str:
         mapping: Dict[str, str] = {}
         for nm, vv in vars_map.items():
