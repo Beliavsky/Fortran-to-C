@@ -4781,6 +4781,126 @@ def _emit_basic_formatted_items_output(
                 out.append(' ' * indent + '}')
                 out.append(' ' * indent + 'printf("\\n");')
                 return True
+        call_info_tail = _array_result_call_info(items[-1], vars_map, real_type, preferred_rank=1)
+        if call_info_tail is not None and prefix_data == len(items) - 1:
+            callee0, av0, _ = call_info_tail
+            m_call0 = re.match(r"^([a-z_]\w*)\s*\((.*)\)\s*$", items[-1], re.IGNORECASE)
+            raw_args0 = _split_args_top_level(m_call0.group(2).strip()) if m_call0 and m_call0.group(2).strip() else []
+            raw_args0 = _normalize_actual_args(callee0, raw_args0, _ACTIVE_PROC_ARG_NAMES)
+            cargs0: List[str] = []
+            out_len0: Optional[str] = None
+            callee0_key = callee0
+            extent_lists0 = proc_arg_extent_names.get(callee0_key, [])
+            ctypes0 = _ACTIVE_PROC_ARG_CTYPES.get(callee0_key, [])
+            opts0 = _ACTIVE_PROC_ARG_OPTIONAL.get(callee0_key, [])
+            modes0 = _ACTIVE_PROC_ARG_MODES.get(callee0_key, [])
+            is_arrs0 = _ACTIVE_PROC_ARG_IS_ARRAY.get(callee0_key, [])
+            n_expected0 = max(len(modes0), len(opts0), len(ctypes0), len(is_arrs0), len(raw_args0))
+            for k0 in range(n_expected0):
+                exts0 = extent_lists0[k0] if k0 < len(extent_lists0) else []
+                if k0 >= len(raw_args0):
+                    cargs0.extend(["0"] * len(exts0))
+                    cargs0.append("NULL" if (k0 < len(opts0) and opts0[k0]) else "0")
+                    continue
+                a0 = raw_args0[k0]
+                extent_args0, carg0 = _expand_assumed_shape_actual_arg(
+                    a0,
+                    exts0,
+                    vars_map,
+                    real_type,
+                    ctypes0[k0] if k0 < len(ctypes0) else None,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                )
+                cargs0.extend(extent_args0)
+                mode0 = modes0[k0] if k0 < len(modes0) else "value"
+                arrk0 = is_arrs0[k0] if k0 < len(is_arrs0) else False
+                cty0 = _c_ctype_for_dummy(ctypes0[k0] if k0 < len(ctypes0) else real_type, real_type)
+                if mode0 == "value":
+                    cargs0.append(carg0)
+                else:
+                    m_id0 = re.match(r"^\s*([a-z_]\w*)\s*$", a0, re.IGNORECASE)
+                    if m_id0:
+                        nm0 = m_id0.group(1).lower()
+                        vv0 = vars_map.get(nm0)
+                        if vv0 is not None:
+                            cargs0.append(_pass_byref_actual_name(nm0, vv0, byref_scalars))
+                            continue
+                    cargs0.append(_addressable_actual_expr(carg0, cty0, (k0 < len(opts0) and opts0[k0]), arrk0))
+            if _is_dynamic_array_result(av0):
+                out_len0 = _result_length_expr(callee0, av0, vars_map, real_type, byref_scalars, assumed_extents)
+            else:
+                out_len0 = av0.dim or "1"
+                formal_names0 = _ACTIVE_PROC_ARG_NAMES.get(callee0_key, []) or _ACTIVE_PROC_ARG_NAMES.get(callee0, [])
+                for formal_i0, formal_nm0 in enumerate(formal_names0):
+                    if formal_i0 < len(raw_args0):
+                        actual_txt0 = raw_args0[formal_i0]
+                        out_len0 = re.sub(rf"\b{re.escape(formal_nm0)}\b", f"({actual_txt0})", out_len0, flags=re.IGNORECASE)
+                out_len0 = _rewrite_size_of_ctor_expr(out_len0)
+                out_len0 = _rewrite_size_intrinsics_in_expr(out_len0, vars_map, assumed_extents)
+                out_len0 = _convert_expr(out_len0, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            cargs0 = [
+                _fixed_char_array_actual_expr(arg0, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                for arg0 in cargs0
+            ]
+
+            def emit_fixed_prefix() -> None:
+                vi = 0
+                for tok in fixed_toks:
+                    kind = tok.get('kind')
+                    if kind == 'space':
+                        nsp = int(tok.get('count', 1))
+                        lit = (' ' * nsp).replace('\\', '\\\\').replace('"', '\\"')
+                        out.append(' ' * indent + f'printf("%s", "{lit}");')
+                    elif kind == 'newline':
+                        nlb = int(tok.get('count', 1))
+                        for _ in range(nlb):
+                            out.append(' ' * indent + 'printf("\\n");')
+                    elif kind == 'literal':
+                        lit = str(tok.get('text', '')).replace('\\', '\\\\').replace('"', '\\"')
+                        out.append(' ' * indent + f'printf("%s", "{lit}");')
+                    elif kind == 'data':
+                        cexpr = _convert_expr(items[vi], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        ctype = _format_item_ctype(items[vi], vars_map, real_type)
+                        pf = _printf_fmt_for_basic_format_token(tok, ctype).replace('\\', '\\\\').replace('"', '\\"')
+                        out.append(' ' * indent + f'printf("{pf}", {cexpr});')
+                        vi += 1
+
+            emit_fixed_prefix()
+            arr_ctype0 = _var_render_ctype(av0, real_type)
+            pf0 = None
+            for tok in repeat_group:
+                if tok.get('kind') == 'data':
+                    pf0 = _printf_fmt_for_basic_format_token(tok, arr_ctype0 or real_type).replace('\\', '\\\\').replace('"', '\\"')
+                    break
+            if pf0 is not None:
+                out.append(' ' * indent + '{')
+                out.append(' ' * (indent + 3) + f"{av0.ctype} *__fmt_arr_call = {callee0}({', '.join(cargs0)});")
+                out.append(' ' * (indent + 3) + f'for (int __j_fmt = 0; __j_fmt < {out_len0}; ++__j_fmt) {{')
+                for tok in repeat_group:
+                    kind = tok.get('kind')
+                    if kind == 'space':
+                        nsp = int(tok.get('count', 1))
+                        lit = (' ' * nsp).replace('\\', '\\\\').replace('"', '\\"')
+                        out.append(' ' * (indent + 6) + f'printf("%s", "{lit}");')
+                    elif kind == 'newline':
+                        nlb = int(tok.get('count', 1))
+                        for _ in range(nlb):
+                            out.append(' ' * (indent + 6) + 'printf("\\n");')
+                    elif kind == 'literal':
+                        lit = str(tok.get('text', '')).replace('\\', '\\\\').replace('"', '\\"')
+                        out.append(' ' * (indent + 6) + f'printf("%s", "{lit}");')
+                    elif kind == 'data':
+                        out.append(' ' * (indent + 6) + f'printf("{pf0}", __fmt_arr_call[__j_fmt]);')
+                out.append(' ' * (indent + 3) + '}')
+                if arr_ctype0 == "string":
+                    out.append(' ' * (indent + 3) + f"if (__fmt_arr_call) free_str_array(__fmt_arr_call, {out_len0});")
+                else:
+                    out.append(' ' * (indent + 3) + 'if (__fmt_arr_call) free(__fmt_arr_call);')
+                out.append(' ' * indent + '}')
+                out.append(' ' * indent + 'printf("\\n");')
+                return True
     if len(items) == 1:
         call_info0 = _array_result_call_info(items[0], vars_map, real_type)
         if call_info0 is not None:
@@ -5089,6 +5209,126 @@ def _emit_basic_formatted_items_output(
                     elif kind == 'data':
                         pf = _printf_fmt_for_basic_format_token(tok, expr_cty).replace('\\', '\\\\').replace('"', '\\"')
                         out.append(' ' * (indent + 3) + f'printf("{pf}", {cexpr_red});')
+                out.append(' ' * indent + '}')
+                out.append(' ' * indent + 'printf("\\n");')
+                return True
+        call_info_tail = _array_result_call_info(items[-1], vars_map, real_type, preferred_rank=1)
+        if call_info_tail is not None:
+            prefix_vals = [(_convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names), _format_item_ctype(it, vars_map, real_type)) for it in items[:-1]]
+            data_fixed = sum(1 for tok in fixed_toks if tok.get('kind') == 'data')
+            if data_fixed == len(prefix_vals):
+                callee0, av0, _ = call_info_tail
+                m_call0 = re.match(r"^([a-z_]\w*)\s*\((.*)\)\s*$", items[-1], re.IGNORECASE)
+                raw_args0 = _split_args_top_level(m_call0.group(2).strip()) if m_call0 and m_call0.group(2).strip() else []
+                raw_args0 = _normalize_actual_args(callee0, raw_args0, _ACTIVE_PROC_ARG_NAMES)
+                cargs0: List[str] = []
+                out_len0: Optional[str] = None
+                callee0_key = callee0
+                extent_lists0 = proc_arg_extent_names.get(callee0_key, [])
+                ctypes0 = _ACTIVE_PROC_ARG_CTYPES.get(callee0_key, [])
+                opts0 = _ACTIVE_PROC_ARG_OPTIONAL.get(callee0_key, [])
+                modes0 = _ACTIVE_PROC_ARG_MODES.get(callee0_key, [])
+                is_arrs0 = _ACTIVE_PROC_ARG_IS_ARRAY.get(callee0_key, [])
+                n_expected0 = max(len(modes0), len(opts0), len(ctypes0), len(is_arrs0), len(raw_args0))
+                for k0 in range(n_expected0):
+                    exts0 = extent_lists0[k0] if k0 < len(extent_lists0) else []
+                    if k0 >= len(raw_args0):
+                        cargs0.extend(["0"] * len(exts0))
+                        cargs0.append("NULL" if (k0 < len(opts0) and opts0[k0]) else "0")
+                        continue
+                    a0 = raw_args0[k0]
+                    extent_args0, carg0 = _expand_assumed_shape_actual_arg(
+                        a0,
+                        exts0,
+                        vars_map,
+                        real_type,
+                        ctypes0[k0] if k0 < len(ctypes0) else None,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+                    cargs0.extend(extent_args0)
+                    mode0 = modes0[k0] if k0 < len(modes0) else "value"
+                    arrk0 = is_arrs0[k0] if k0 < len(is_arrs0) else False
+                    cty0 = _c_ctype_for_dummy(ctypes0[k0] if k0 < len(ctypes0) else real_type, real_type)
+                    if mode0 == "value":
+                        cargs0.append(carg0)
+                    else:
+                        m_id0 = re.match(r"^\s*([a-z_]\w*)\s*$", a0, re.IGNORECASE)
+                        if m_id0:
+                            nm0 = m_id0.group(1).lower()
+                            vv0 = vars_map.get(nm0)
+                            if vv0 is not None:
+                                cargs0.append(_pass_byref_actual_name(nm0, vv0, byref_scalars))
+                                continue
+                        cargs0.append(_addressable_actual_expr(carg0, cty0, (k0 < len(opts0) and opts0[k0]), arrk0))
+                if _is_dynamic_array_result(av0):
+                    out_len0 = _result_length_expr(callee0, av0, vars_map, real_type, byref_scalars, assumed_extents)
+                else:
+                    out_len0 = av0.dim or "1"
+                    formal_names0 = _ACTIVE_PROC_ARG_NAMES.get(callee0_key, []) or _ACTIVE_PROC_ARG_NAMES.get(callee0, [])
+                    for formal_i0, formal_nm0 in enumerate(formal_names0):
+                        if formal_i0 < len(raw_args0):
+                            actual_txt0 = raw_args0[formal_i0]
+                            out_len0 = re.sub(rf"\b{re.escape(formal_nm0)}\b", f"({actual_txt0})", out_len0, flags=re.IGNORECASE)
+                    out_len0 = _rewrite_size_of_ctor_expr(out_len0)
+                    out_len0 = _rewrite_size_intrinsics_in_expr(out_len0, vars_map, assumed_extents)
+                    out_len0 = _convert_expr(out_len0, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                cargs0 = [
+                    _fixed_char_array_actual_expr(arg0, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    for arg0 in cargs0
+                ]
+
+                def emit_tok_prefix(tok, val_expr=None, val_ctype=None):
+                    kind = tok.get('kind')
+                    if kind == 'space':
+                        nsp = int(tok.get('count', 1))
+                        lit = (' ' * nsp).replace('\\', '\\\\').replace('"', '\\"')
+                        out.append(' ' * indent + f'printf("%s", "{lit}");')
+                    elif kind == 'newline':
+                        nlb = int(tok.get('count', 1))
+                        for _ in range(nlb):
+                            out.append(' ' * indent + 'printf("\\n");')
+                    elif kind == 'literal':
+                        lit = str(tok.get('text', '')).replace('\\', '\\\\').replace('"', '\\"')
+                        out.append(' ' * indent + f'printf("%s", "{lit}");')
+                    elif kind == 'data' and val_expr is not None:
+                        pf = _printf_fmt_for_basic_format_token(tok, val_ctype or real_type).replace('\\', '\\\\').replace('"', '\\"')
+                        out.append(' ' * indent + f'printf("{pf}", {val_expr});')
+
+                vi = 0
+                for tok in fixed_toks:
+                    if tok.get('kind') == 'data':
+                        emit_tok_prefix(tok, prefix_vals[vi][0], prefix_vals[vi][1])
+                        vi += 1
+                    else:
+                        emit_tok_prefix(tok)
+
+                arr_ctype0 = _var_render_ctype(av0, real_type)
+                out.append(' ' * indent + '{')
+                out.append(' ' * (indent + 3) + f"{av0.ctype} *__fmt_arr_call = {callee0}({', '.join(cargs0)});")
+                out.append(' ' * (indent + 3) + f'for (int __j_fmt = 0; __j_fmt < {out_len0}; ++__j_fmt) {{')
+                for tok in repeat_group:
+                    kind = tok.get('kind')
+                    if kind == 'space':
+                        nsp = int(tok.get('count', 1))
+                        lit = (' ' * nsp).replace('\\', '\\\\').replace('"', '\\"')
+                        out.append(' ' * (indent + 6) + f'printf("%s", "{lit}");')
+                    elif kind == 'newline':
+                        nlb = int(tok.get('count', 1))
+                        for _ in range(nlb):
+                            out.append(' ' * (indent + 6) + 'printf("\\n");')
+                    elif kind == 'literal':
+                        lit = str(tok.get('text', '')).replace('\\', '\\\\').replace('"', '\\"')
+                        out.append(' ' * (indent + 6) + f'printf("%s", "{lit}");')
+                    elif kind == 'data':
+                        pf = _printf_fmt_for_basic_format_token(tok, arr_ctype0 or real_type).replace('\\', '\\\\').replace('"', '\\"')
+                        out.append(' ' * (indent + 6) + f'printf("{pf}", __fmt_arr_call[__j_fmt]);')
+                out.append(' ' * (indent + 3) + '}')
+                if arr_ctype0 == "string":
+                    out.append(' ' * (indent + 3) + f"if (__fmt_arr_call) free_str_array(__fmt_arr_call, {out_len0});")
+                else:
+                    out.append(' ' * (indent + 3) + 'if (__fmt_arr_call) free(__fmt_arr_call);')
                 out.append(' ' * indent + '}')
                 out.append(' ' * indent + 'printf("\\n");')
                 return True
@@ -11023,6 +11263,46 @@ def _expand_assumed_shape_actual_arg(
             if vv is not None and vv.is_array:
                 dps = _resolved_dim_parts(vv, nm, assumed_extents)
                 idx_parts = _split_args_top_level(m_sec[1])
+                if len(dps) == len(exts) == len(idx_parts) == 1:
+                    idx_txt = idx_parts[0].strip()
+                    base_cty = dummy_ctype or vv.ctype or real_type
+                    base_lo = _dim_lb_expr(dps[0], vars_map, real_type, byref_scalars, assumed_extents)
+                    ctor_items = _array_constructor_items(idx_txt)
+                    m_idx_arr = re.fullmatch(r"[a-z_]\w*", idx_txt, re.IGNORECASE)
+                    idx_v = vars_map.get(m_idx_arr.group(0).lower()) if m_idx_arr else None
+                    if ctor_items is not None:
+                        ctor_init = ", ".join(
+                            _convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            for it in ctor_items
+                        )
+                        extent_args.append(str(len(ctor_items)))
+                        return extent_args, f"({{ int __idx_sec0[] = {{{ctor_init}}}; int __n_sec0 = {len(ctor_items)}; {base_cty} *__tmp_sec = ({base_cty}*) malloc(sizeof({base_cty}) * __n_sec0); if (!__tmp_sec && __n_sec0 > 0) exit(1); for (int __i_sec0 = 0; __i_sec0 < __n_sec0; ++__i_sec0) __tmp_sec[__i_sec0] = {nm}[__idx_sec0[__i_sec0] - ({base_lo})]; __tmp_sec; }})"
+                    if idx_v is not None and idx_v.is_array and len(_resolved_dim_parts(idx_v, m_idx_arr.group(0).lower(), assumed_extents)) == 1:
+                        idx_arr = _convert_expr(idx_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        idx_n = _dim_extent_expr(
+                            _resolved_dim_parts(idx_v, m_idx_arr.group(0).lower(), assumed_extents)[0],
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                        )
+                        extent_args.append(idx_n)
+                        return extent_args, f"({{ int __n_sec0 = {idx_n}; {base_cty} *__tmp_sec = ({base_cty}*) malloc(sizeof({base_cty}) * __n_sec0); if (!__tmp_sec && __n_sec0 > 0) exit(1); for (int __i_sec0 = 0; __i_sec0 < __n_sec0; ++__i_sec0) __tmp_sec[__i_sec0] = {nm}[{idx_arr}[__i_sec0] - ({base_lo})]; __tmp_sec; }})"
+                    idx_temp_info = _rank1_actual_temp_info(
+                        idx_txt,
+                        "__i_idx_sec0",
+                        vars_map,
+                        real_type,
+                        "int",
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+                    if idx_temp_info is not None:
+                        temp_kind, _base_cty, idx_n_expr, idx_elem_payload = idx_temp_info
+                        if temp_kind != "pack":
+                            extent_args.append(idx_n_expr)
+                            return extent_args, f"({{ int __n_sec0 = {idx_n_expr}; int *__idx_sec0 = (int*) malloc(sizeof(int) * __n_sec0); if (!__idx_sec0 && __n_sec0 > 0) exit(1); for (int __i_idx_sec0 = 0; __i_idx_sec0 < __n_sec0; ++__i_idx_sec0) __idx_sec0[__i_idx_sec0] = {idx_elem_payload}; {base_cty} *__tmp_sec = ({base_cty}*) malloc(sizeof({base_cty}) * __n_sec0); if (!__tmp_sec && __n_sec0 > 0) exit(1); for (int __i_sec0 = 0; __i_sec0 < __n_sec0; ++__i_sec0) __tmp_sec[__i_sec0] = {nm}[__idx_sec0[__i_sec0] - ({base_lo})]; free(__idx_sec0); __tmp_sec; }})"
                 if len(dps) == len(exts) == len(idx_parts) == 2:
                     idx_exprs: List[str] = []
                     prelude_parts: List[str] = []
