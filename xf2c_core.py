@@ -11859,7 +11859,7 @@ def _infer_section_actual_signature(
                 continue
         if ":" in idx_txt:
             rank += 1
-    return ((vv.ctype or real_type), True, rank)
+    return ((vv.ctype or real_type), bool(rank > 0), rank)
 
 
 def _fixed_char_array_actual_expr(
@@ -18914,6 +18914,92 @@ def _transpile_unit(
                             out.append(" " * (indent + 3) + "}")
                             out.append(" " * indent + "}")
                             continue
+                    m_lhs_row_sec = re.match(
+                        r"^([a-z_]\w*)\s*\(\s*([^,:()]+)\s*,\s*([^:,\)]*)\s*:\s*([^:,\)]*)(?:\s*:\s*([^)]+))?\s*\)$",
+                        lhs_raw,
+                        re.IGNORECASE,
+                    )
+                    if m_lhs_row_sec:
+                        lhs_nm = m_lhs_row_sec.group(1).lower()
+                        lv = vars_map.get(lhs_nm)
+                        if lv is not None and lv.is_array and len(_dim_parts(lv.dim)) == 2:
+                            dparts2 = _resolved_dim_parts(lv, lhs_nm, assumed_extents)
+                            row_expr = _convert_expr((m_lhs_row_sec.group(2) or "").strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            sp = [
+                                (m_lhs_row_sec.group(3) or "").strip(),
+                                (m_lhs_row_sec.group(4) or "").strip(),
+                                (m_lhs_row_sec.group(5) or "").strip(),
+                            ]
+                            base_lo = _dim_lb_expr(dparts2[1], vars_map, real_type, byref_scalars, assumed_extents)
+                            base_ext = _dim_extent_expr(dparts2[1], vars_map, real_type, byref_scalars, assumed_extents)
+                            base_hi = f"(({base_lo}) + ({base_ext}) - 1)"
+                            lo = _convert_expr(sp[0] or base_lo, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            hi = _convert_expr(sp[1] or base_hi, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            st = _convert_expr(sp[2] or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            ctor_items_row = _array_constructor_items(rhs_raw)
+                            if ctor_items_row is not None:
+                                sec_count_row = _section_count_expr(lo, hi, st)
+                                ctor_count_row = " + ".join(
+                                    _array_constructor_item_count_expr(
+                                        it,
+                                        vars_map,
+                                        real_type,
+                                        byref_scalars,
+                                        assumed_extents,
+                                        proc_arg_extent_names,
+                                    )
+                                    for it in ctor_items_row
+                                    if it.strip()
+                                ) or "0"
+                                tmp_ctor_row = "__rhs_ctor_row"
+                                tmp_var_row = Var(
+                                    lv.ctype or real_type,
+                                    is_array=True,
+                                    dim=sec_count_row,
+                                    char_len=lv.char_len,
+                                    is_allocatable=((lv.ctype or "").lower() == "char *"),
+                                )
+                                lhs_idx = _fortran_sub_to_linear(
+                                    [row_expr, f"(({lo}) + (p_fill * ({st})))"],
+                                    dparts2,
+                                    vars_map,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                )
+                                out.append(" " * indent + f"if ({cond}) {{")
+                                out.append(" " * (indent + 3) + f"int __rhs_ctor_n = {ctor_count_row};")
+                                out.append(" " * (indent + 3) + f'if (__rhs_ctor_n != ({sec_count_row})) {{ fprintf(stderr, "shape mismatch in row section constructor assignment\\n"); exit(1); }}')
+                                if (lv.ctype or "").lower() == "char *":
+                                    out.append(" " * (indent + 3) + f"char **{tmp_ctor_row} = (char**) calloc((size_t)__rhs_ctor_n, sizeof(char*));")
+                                else:
+                                    out.append(" " * (indent + 3) + f"{lv.ctype or real_type} *{tmp_ctor_row} = ({lv.ctype or real_type}*) malloc(sizeof({lv.ctype or real_type}) * __rhs_ctor_n);")
+                                out.append(" " * (indent + 3) + f"if (!{tmp_ctor_row} && __rhs_ctor_n > 0) {fail_stmt}")
+                                _emit_whole_array_constructor_assignments(
+                                    out,
+                                    indent + 3,
+                                    tmp_ctor_row,
+                                    tmp_var_row,
+                                    ctor_items_row,
+                                    vars_map,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                    proc_arg_extent_names,
+                                    use_heap_string_slots=((lv.ctype or "").lower() == "char *"),
+                                )
+                                out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < {sec_count_row}; ++p_fill) {{")
+                                if (lv.ctype or "").lower() == "char *":
+                                    out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm}[{lhs_idx}], {tmp_ctor_row}[p_fill]);")
+                                else:
+                                    out.append(" " * (indent + 6) + f"{lhs_nm}[{lhs_idx}] = {tmp_ctor_row}[p_fill];")
+                                out.append(" " * (indent + 3) + "}")
+                                if (lv.ctype or "").lower() == "char *":
+                                    out.append(" " * (indent + 3) + f"if ({tmp_ctor_row}) free_str_array({tmp_ctor_row}, __rhs_ctor_n);")
+                                else:
+                                    out.append(" " * (indent + 3) + f"free({tmp_ctor_row});")
+                                out.append(" " * indent + "}")
+                                continue
                     m_lhs_char_elem = re.match(r"^([a-z_]\w*)\s*\((.*)\)\s*$", lhs_raw, re.IGNORECASE)
                     if m_lhs_char_elem:
                         lhs_nm = m_lhs_char_elem.group(1).lower()
@@ -27009,12 +27095,58 @@ def _transpile_unit(
                     d1 = _simplify_int_expr_text(_rewrite_float_minmax_to_int(_convert_expr(dparts2[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)))
                     ctor_items = _array_constructor_items(rhs_raw)
                     if ctor_items is not None:
-                        ctor_vals = [
-                            _convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        ctor_count = " + ".join(
+                            _array_constructor_item_count_expr(
+                                it,
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
                             for it in ctor_items
-                        ]
-                        for k, cv in enumerate(ctor_vals):
-                            out.append(" " * indent + f"{lhs_nm_sec}[(({row}) - 1) + ({d1}) * {k}] = {cv};")
+                            if it.strip()
+                        ) or "0"
+                        tmp_ctor = "__rhs_ctor_row"
+                        tmp_var = Var(
+                            lv_sec.ctype or real_type,
+                            is_array=True,
+                            dim=ncol,
+                            char_len=lv_sec.char_len,
+                            is_allocatable=((lv_sec.ctype or "").lower() == "char *"),
+                        )
+                        out.append(" " * indent + "{")
+                        out.append(" " * (indent + 3) + f"int __rhs_ctor_n = {ctor_count};")
+                        out.append(" " * (indent + 3) + f'if (__rhs_ctor_n != ({ncol})) {{ fprintf(stderr, "shape mismatch in row constructor assignment\\n"); exit(1); }}')
+                        if (lv_sec.ctype or "").lower() == "char *":
+                            out.append(" " * (indent + 3) + f"char **{tmp_ctor} = (char**) calloc((size_t)__rhs_ctor_n, sizeof(char*));")
+                        else:
+                            out.append(" " * (indent + 3) + f"{lv_sec.ctype or real_type} *{tmp_ctor} = ({lv_sec.ctype or real_type}*) malloc(sizeof({lv_sec.ctype or real_type}) * __rhs_ctor_n);")
+                        out.append(" " * (indent + 3) + f"if (!{tmp_ctor} && __rhs_ctor_n > 0) {fail_stmt}")
+                        _emit_whole_array_constructor_assignments(
+                            out,
+                            indent + 3,
+                            tmp_ctor,
+                            tmp_var,
+                            ctor_items,
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                            use_heap_string_slots=((lv_sec.ctype or "").lower() == "char *"),
+                        )
+                        out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < __rhs_ctor_n; ++p_fill) {{")
+                        if (lv_sec.ctype or "").lower() == "char *":
+                            out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_sec}[(({row}) - 1) + ({d1}) * p_fill], {tmp_ctor}[p_fill]);")
+                        else:
+                            out.append(" " * (indent + 6) + f"{lhs_nm_sec}[(({row}) - 1) + ({d1}) * p_fill] = {tmp_ctor}[p_fill];")
+                        out.append(" " * (indent + 3) + "}")
+                        if (lv_sec.ctype or "").lower() == "char *":
+                            out.append(" " * (indent + 3) + f"if ({tmp_ctor}) free_str_array({tmp_ctor}, __rhs_ctor_n);")
+                        else:
+                            out.append(" " * (indent + 3) + f"free({tmp_ctor});")
+                        out.append(" " * indent + "}")
                         continue
                     sum_red_sec = _extract_rank_reducing_sum(rhs_raw)
                     if sum_red_sec is not None:
@@ -28327,6 +28459,70 @@ def _transpile_unit(
                         )
                         out.append(" " * indent + f"for (int p_fill = 0; p_fill < {_section_count_expr(lo, hi, st)}; ++p_fill) {{")
                         out.append(" " * (indent + 3) + f"{lhs_nm_sec}[{lhs_idx}] = {rhs};")
+                        out.append(" " * indent + "}")
+                        continue
+                    ctor_items_row = _array_constructor_items(rhs_raw)
+                    if ctor_items_row is not None:
+                        sec_count_row = _section_count_expr(lo, hi, st)
+                        ctor_count_row = " + ".join(
+                            _array_constructor_item_count_expr(
+                                it,
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
+                            for it in ctor_items_row
+                            if it.strip()
+                        ) or "0"
+                        tmp_ctor_row = "__rhs_ctor_row"
+                        tmp_var_row = Var(
+                            lv_sec.ctype or real_type,
+                            is_array=True,
+                            dim=sec_count_row,
+                            char_len=lv_sec.char_len,
+                            is_allocatable=((lv_sec.ctype or "").lower() == "char *"),
+                        )
+                        lhs_idx = _fortran_sub_to_linear(
+                            [row_expr, f"(({lo}) + (p_fill * ({st})))"],
+                            dparts2,
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                        )
+                        out.append(" " * indent + "{")
+                        out.append(" " * (indent + 3) + f"int __rhs_ctor_n = {ctor_count_row};")
+                        out.append(" " * (indent + 3) + f'if (__rhs_ctor_n != ({sec_count_row})) {{ fprintf(stderr, "shape mismatch in row section constructor assignment\\n"); exit(1); }}')
+                        if (lv_sec.ctype or "").lower() == "char *":
+                            out.append(" " * (indent + 3) + f"char **{tmp_ctor_row} = (char**) calloc((size_t)__rhs_ctor_n, sizeof(char*));")
+                        else:
+                            out.append(" " * (indent + 3) + f"{lv_sec.ctype or real_type} *{tmp_ctor_row} = ({lv_sec.ctype or real_type}*) malloc(sizeof({lv_sec.ctype or real_type}) * __rhs_ctor_n);")
+                        out.append(" " * (indent + 3) + f"if (!{tmp_ctor_row} && __rhs_ctor_n > 0) {fail_stmt}")
+                        _emit_whole_array_constructor_assignments(
+                            out,
+                            indent + 3,
+                            tmp_ctor_row,
+                            tmp_var_row,
+                            ctor_items_row,
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                            use_heap_string_slots=((lv_sec.ctype or "").lower() == "char *"),
+                        )
+                        out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < {sec_count_row}; ++p_fill) {{")
+                        if (lv_sec.ctype or "").lower() == "char *":
+                            out.append(" " * (indent + 6) + f"assign_str_alloc(&{lhs_nm_sec}[{lhs_idx}], {tmp_ctor_row}[p_fill]);")
+                        else:
+                            out.append(" " * (indent + 6) + f"{lhs_nm_sec}[{lhs_idx}] = {tmp_ctor_row}[p_fill];")
+                        out.append(" " * (indent + 3) + "}")
+                        if (lv_sec.ctype or "").lower() == "char *":
+                            out.append(" " * (indent + 3) + f"if ({tmp_ctor_row}) free_str_array({tmp_ctor_row}, __rhs_ctor_n);")
+                        else:
+                            out.append(" " * (indent + 3) + f"free({tmp_ctor_row});")
                         out.append(" " * indent + "}")
                         continue
                     call_info_col = _array_result_call_info(rhs_raw, vars_map, real_type, preferred_rank=1)
