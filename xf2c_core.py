@@ -1331,6 +1331,20 @@ def _resolve_generic_proc_name(
                 sec_sig = _infer_section_actual_signature(a, vars_map, real_type)
                 if sec_sig is not None:
                     act_sig = sec_sig
+                else:
+                    temp_sig = _rank1_actual_temp_info(
+                        a,
+                        "__i_probe",
+                        vars_map,
+                        real_type,
+                        exp_ctys[i] if i < len(exp_ctys) else None,
+                        None,
+                        None,
+                        None,
+                    )
+                    if temp_sig is not None:
+                        _temp_kind, temp_cty, _temp_extent, _temp_payload = temp_sig
+                        act_sig = (temp_cty, True, 1)
             actuals.append(act_sig)
         ok = True
         score = 0
@@ -11212,6 +11226,40 @@ def _expand_assumed_shape_actual_arg(
                 npr_expr, carg_expr = mat_expr
                 extent_args.append(npr_expr)
                 return extent_args, carg_expr
+            temp_info = _rank1_actual_temp_info(
+                a_strip,
+                "__i_tmp",
+                vars_map,
+                real_type,
+                dummy_ctype,
+                byref_scalars,
+                assumed_extents,
+                proc_arg_extent_names,
+            )
+            if temp_info is not None:
+                temp_kind, base_cty, extent_expr, payload = temp_info
+                extent_args.append(extent_expr)
+                if temp_kind == "pack":
+                    src_elem, mask_elem = payload.split("@@", 1)
+                    return extent_args, (
+                        "({ "
+                        + f"int __n_tmp = {extent_expr}; "
+                        + f"{base_cty} *__tmp_arr = ({base_cty}*) malloc(sizeof({base_cty}) * (__n_tmp)); "
+                        + "if (!__tmp_arr && __n_tmp > 0) exit(1); "
+                        + "int __fill_tmp = 0; "
+                        + f"for (int __i_tmp = 0; __i_tmp < ({extent_expr}); ++__i_tmp) {{ "
+                        + f"if ({mask_elem}) __tmp_arr[__fill_tmp++] = {src_elem}; "
+                        + "} "
+                        + "__tmp_arr; })"
+                    )
+                return extent_args, (
+                    "({ "
+                    + f"int __n_tmp = {extent_expr}; "
+                    + f"{base_cty} *__tmp_arr = ({base_cty}*) malloc(sizeof({base_cty}) * (__n_tmp)); "
+                    + "if (!__tmp_arr && __n_tmp > 0) exit(1); "
+                    + f"for (int __i_tmp = 0; __i_tmp < ({extent_expr}); ++__i_tmp) __tmp_arr[__i_tmp] = {payload}; "
+                    + "__tmp_arr; })"
+                )
         m_comp_sec = re.match(
             r"^\s*([a-z_]\w*(?:%[a-z_]\w*)+)\s*\((.*)\)\s*$",
             a_strip,
@@ -11763,6 +11811,17 @@ def _actual_should_preserve_expected_extents(
         None,
         assumed_extents=None,
         proc_arg_extent_names=None,
+    ) is not None:
+        return True
+    if _rank1_actual_temp_info(
+        a_strip,
+        "__i_probe",
+        vars_map,
+        real_type,
+        None,
+        None,
+        None,
+        None,
     ) is not None:
         return True
     return _match_whole_name_call(a_strip) is not None
