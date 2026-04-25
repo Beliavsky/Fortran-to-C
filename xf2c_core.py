@@ -8255,6 +8255,72 @@ def _rank1_view_term(
     proc_arg_extent_names: Optional[Dict[str, List[List[str]]]],
 ) -> Optional[tuple[str, str, str]]:
     s = expr.strip()
+
+    def _rank2_logical_base_view(
+        expr_txt: str,
+        row_idx: str,
+        col_idx: str,
+    ) -> Optional[tuple[str, str, str]]:
+        t = _drop_redundant_outer_parens(expr_txt.strip())
+        negate = False
+        while True:
+            tl = t.lower()
+            if tl.startswith(".not."):
+                negate = not negate
+                t = _drop_redundant_outer_parens(t[5:].strip())
+                continue
+            if tl.startswith("!"):
+                negate = not negate
+                t = _drop_redundant_outer_parens(t[1:].strip())
+                continue
+            break
+
+        m_base_id = re.fullmatch(r"[a-z_]\w*", t, re.IGNORECASE)
+        if not m_base_id:
+            return None
+        nm_base = m_base_id.group(0).lower()
+        vv_base = vars_map.get(nm_base)
+        if vv_base is None or (not vv_base.is_array):
+            return None
+        dps_base = _resolved_dim_parts(vv_base, nm_base, assumed_extents)
+        if len(dps_base) != 2:
+            return None
+        d1_base = _dim_extent_expr(dps_base[0], vars_map, real_type, byref_scalars, assumed_extents)
+        d2_base = _dim_extent_expr(dps_base[1], vars_map, real_type, byref_scalars, assumed_extents)
+        elem_base = f"{nm_base}[({row_idx}) + ({d1_base}) * ({col_idx})]"
+        if negate:
+            elem_base = f"(!({elem_base}))"
+        return elem_base, d1_base, d2_base
+
+    m_reduce_view = _match_whole_name_call(s)
+    if m_reduce_view is not None and m_reduce_view[0].lower() in {"count", "any", "all"}:
+        reduce_name = m_reduce_view[0].lower()
+        reduce_args = [x.strip() for x in _split_args_top_level(_drop_redundant_outer_parens(m_reduce_view[1].strip())) if x.strip()]
+        if len(reduce_args) == 2:
+            dim_txt = reduce_args[1]
+            m_dim_kw = re.match(r"(?is)^dim\s*=\s*(.+)$", dim_txt)
+            if m_dim_kw:
+                dim_txt = m_dim_kw.group(1).strip()
+            dim_norm = _simplify_int_expr_text(
+                _rewrite_float_minmax_to_int(
+                    _convert_expr(dim_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                )
+            ).replace(" ", "")
+            if dim_norm in {"1", "2"}:
+                base_view = _rank2_logical_base_view(reduce_args[0], idx_name if dim_norm == "2" else "__i_red", "__i_red" if dim_norm == "2" else idx_name)
+                if base_view is not None:
+                    elem_red, d1_red, d2_red = base_view
+                    red_extent = d2_red if dim_norm == "2" else d1_red
+                    out_extent = d1_red if dim_norm == "2" else d2_red
+                    if reduce_name == "count":
+                        red_expr = f"({{ int __count = 0; for (int __i_red = 0; __i_red < ({red_extent}); ++__i_red) if ({elem_red}) ++__count; __count; }})"
+                        return red_expr, out_extent, "int"
+                    if reduce_name == "any":
+                        red_expr = f"({{ int __any = 0; for (int __i_red = 0; __i_red < ({red_extent}); ++__i_red) if ({elem_red}) {{ __any = 1; break; }} __any; }})"
+                        return red_expr, out_extent, "int"
+                    red_expr = f"({{ int __all = 1; for (int __i_red = 0; __i_red < ({red_extent}); ++__i_red) if (!({elem_red})) {{ __all = 0; break; }} __all; }})"
+                    return red_expr, out_extent, "int"
+
     comp_sig = _derived_component_array_signature(
         s,
         vars_map,
@@ -8482,6 +8548,25 @@ def _rewrite_rank1_view_expr(
         return False
 
     expr_rw = expr
+
+    def _is_rank1_dim_reduction_call(name_txt: str, inner_txt: str) -> bool:
+        lname_txt = name_txt.lower()
+        if lname_txt not in {"count", "any", "all"}:
+            return False
+        parts_txt = [x.strip() for x in _split_args_top_level(_drop_redundant_outer_parens(inner_txt.strip())) if x.strip()]
+        if len(parts_txt) != 2:
+            return False
+        dim_txt = parts_txt[1]
+        m_dim_kw_txt = re.match(r"(?is)^dim\s*=\s*(.+)$", dim_txt)
+        if m_dim_kw_txt:
+            dim_txt = m_dim_kw_txt.group(1).strip()
+        dim_norm_txt = _simplify_int_expr_text(
+            _rewrite_float_minmax_to_int(
+                _convert_expr(dim_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            )
+        ).replace(" ", "")
+        return dim_norm_txt in {"1", "2"}
+
     m_scalar_reduction = re.match(
         r"(?is)^\s*(sum|product|minval|maxval)\s*\(\s*([a-z_]\w*)\s*(?:,\s*(?:dim\s*=\s*)?(1))?\s*\)\s*$",
         expr_rw.strip(),
@@ -8516,6 +8601,7 @@ def _rewrite_rank1_view_expr(
             top_sig is not None
             and (not top_sig[1] or top_sig[2] != 1)
             and (top_name in _SCALAR_REDUCTION_INTRINSICS or top_known_proc)
+            and (not _is_rank1_dim_reduction_call(top_call[0], top_call[1]))
         ):
             return None
 
@@ -8639,10 +8725,11 @@ def _rewrite_rank1_view_expr(
         # the inner argument and incorrectly expand array sections element-wise.
         lname = name.lower()
         if lname in _SCALAR_REDUCTION_INTRINSICS:
-            marker = f"__xf2c_scalar_call_{scalar_call_seq}__"
-            scalar_call_seq += 1
-            scalar_call_repls[marker] = _convert_expr(call_text, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-            return marker
+            if not _is_rank1_dim_reduction_call(name, inner):
+                marker = f"__xf2c_scalar_call_{scalar_call_seq}__"
+                scalar_call_seq += 1
+                scalar_call_repls[marker] = _convert_expr(call_text, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                return marker
         if lname in {"fabs", "fabsf", "trim_s", "adjustl_s", "adjustr_s"}:
             inner_view = _rewrite_rank1_view_expr(
                 inner,
@@ -8789,20 +8876,21 @@ def _rewrite_rank1_view_expr(
                     if depth2 == 0 and p2 < len(text):
                         fname2 = text[i2:j2].lower()
                         if fname2 in _SCALAR_REDUCTION_INTRINSICS:
-                            # Don't expand array sections inside a scalar reduction.
-                            # Convert the whole call to a scalar C expression instead.
-                            whole_call2 = text[i2:p2 + 1]
-                            scalar_c2 = _convert_expr(
-                                whole_call2,
-                                vars_map,
-                                real_type,
-                                byref_scalars,
-                                assumed_extents,
-                                proc_arg_extent_names,
-                            )
-                            out_parts2.append(scalar_c2)
-                            i2 = p2 + 1
-                            continue
+                            if not _is_rank1_dim_reduction_call(text[i2:j2], text[k2 + 1:p2]):
+                                # Don't expand array sections inside a scalar reduction.
+                                # Convert the whole call to a scalar C expression instead.
+                                whole_call2 = text[i2:p2 + 1]
+                                scalar_c2 = _convert_expr(
+                                    whole_call2,
+                                    vars_map,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                    proc_arg_extent_names,
+                                )
+                                out_parts2.append(scalar_c2)
+                                i2 = p2 + 1
+                                continue
                         inner2 = _rewrite_section_views(text[k2 + 1:p2])
                         cand2 = f"{text[i2:j2]}({inner2})"
                         term2 = _rank1_view_term(
