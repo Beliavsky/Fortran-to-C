@@ -13003,6 +13003,7 @@ def _convert_expr(
         nm = m_sub.group(1).lower()
         vv = vars_map.get(nm)
         if vv is not None and (vv.ctype or '').lower() == 'char *' and not vv.is_array:
+            base_nm = f"(*{nm})" if vv.optional else nm
             lo = _convert_expr(m_sub.group(2).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             hi_raw = m_sub.group(3).strip()
             if hi_raw:
@@ -13010,13 +13011,14 @@ def _convert_expr(
             elif vv.char_len and vv.char_len.strip() != "*":
                 hi = _simplify_int_expr_text(vv.char_len)
             else:
-                hi = f"((int) strlen({nm}))"
-            return f"substr_s({nm}, {lo}, {hi})"
+                hi = f"((int) strlen({base_nm}))"
+            return f"substr_s({base_nm}, {lo}, {hi})"
     for nm, vv in sorted(vars_map.items(), key=lambda kv: len(kv[0]), reverse=True):
         if (vv.ctype or "").lower() != "char *" or vv.is_array:
             continue
         pat_sub_any = re.compile(rf"(?<!['\"])\b{re.escape(nm)}\s*\(\s*([^()]*?)\s*:\s*([^()]*)\s*\)", re.IGNORECASE)
         def _sub_any(m: re.Match[str]) -> str:
+            base_nm = f"(*{nm})" if vv.optional else nm
             lo_raw = m.group(1).strip() or "1"
             hi_raw = m.group(2).strip()
             lo = _convert_expr(lo_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
@@ -13025,8 +13027,8 @@ def _convert_expr(
             elif vv.char_len and vv.char_len.strip() != "*":
                 hi = _simplify_int_expr_text(vv.char_len)
             else:
-                hi = f"((int) strlen({nm}))"
-            return f"substr_s({nm}, {lo}, {hi})"
+                hi = f"((int) strlen({base_nm}))"
+            return f"substr_s({base_nm}, {lo}, {hi})"
         out = pat_sub_any.sub(_sub_any, out)
     out = _rewrite_array_refs(out)
     ident_name_map = {nm: _c_safe_ident(nm) for nm in vars_map.keys()}
@@ -14424,6 +14426,33 @@ def _convert_expr(
     while out != prev:
         prev = out
         out = re.sub(r"\(\*\s*\(\*\s*([a-z_]\w*)\s*\)\s*\)", r"(*\1)", out, flags=re.IGNORECASE)
+
+    def _rewrite_remaining_generic_calls(name: str, inner: str) -> Optional[str]:
+        if name.lower() not in _ACTIVE_GENERIC_BINDINGS:
+            return None
+        args = _split_args_top_level(inner)
+        changed = False
+        for i, a in enumerate(args):
+            t = a.strip()
+            m_ptr = re.match(r"^\(\*\s*([a-z_]\w*)\s*\)$", t, re.IGNORECASE)
+            if m_ptr:
+                nm = m_ptr.group(1).lower()
+                vv = vars_map.get(nm)
+                if vv is not None and vv.optional and not vv.is_array:
+                    args[i] = nm
+                    changed = True
+                    continue
+            m_addr = re.match(r"^&\s*([a-z_]\w*)\s*$", t, re.IGNORECASE)
+            if m_addr:
+                nm = m_addr.group(1).lower()
+                vv = vars_map.get(nm)
+                if vv is not None and vv.optional and not vv.is_array:
+                    args[i] = nm
+                    changed = True
+        inner_norm = ", ".join(args) if changed else inner
+        return _rewrite_generic_call(name, inner_norm)
+
+    out = _rewrite_named_calls(out, _rewrite_remaining_generic_calls)
 
     def _restore_optional_actual_args(name: str, inner: str) -> Optional[str]:
         cl = name.lower()
