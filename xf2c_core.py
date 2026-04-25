@@ -182,12 +182,13 @@ def _convert_optional_call_expr_global(
     raw_args: List[str],
     vars_map: Dict[str, Var],
     real_type: str,
-    byref_scalars: Set[str],
-    assumed_extents: Dict[str, List[str]],
-    proc_arg_extent_names: Dict[str, List[List[str]]],
+    byref_scalars: Optional[Set[str]],
+    assumed_extents: Optional[Dict[str, List[str]]],
+    proc_arg_extent_names: Optional[Dict[str, List[List[str]]]],
 ) -> str:
     cl = callee.lower()
     callee_key = _c_proc_name(callee).lower()
+    byref_scalars = byref_scalars or set()
     raw_args = _normalize_actual_args(callee, raw_args, _ACTIVE_PROC_ARG_NAMES)
     modes = _ACTIVE_PROC_ARG_MODES.get(cl, [])
     opts = _ACTIVE_PROC_ARG_OPTIONAL.get(cl, [])
@@ -598,6 +599,8 @@ def _infer_actual_signature(expr: str, vars_map: Dict[str, Var], real_type: str)
         return (real_type.lower(), False, 0)
     m_name = re.fullmatch(r"([a-z_]\w*)", s, re.IGNORECASE)
     if m_name:
+        if re.fullmatch(r"(?:__)?n_[a-z_]\w*(?:_\d+)?", m_name.group(1), re.IGNORECASE):
+            return ("int", False, 0)
         vv = vars_map.get(m_name.group(1).lower())
         if vv is not None:
             rank = len(_dim_parts(vv.dim)) if vv.is_array else 0
@@ -3339,6 +3342,8 @@ def _format_item_ctype(expr: str, vars_map: Dict[str, Var], real_type: str) -> s
             return fld_base
     if re.fullmatch(r'__n_[a-z_]\w*(?:_\d+)?', s, re.IGNORECASE):
         return 'int'
+    if re.fullmatch(r'n_[a-z_]\w*(?:_\d+)?', s, re.IGNORECASE):
+        return 'int'
     m_bare = re.fullmatch(r'([a-z_]\w*)', s, re.IGNORECASE)
     if m_bare:
         vv = vars_map.get(m_bare.group(1).lower())
@@ -3487,6 +3492,29 @@ def _format_item_ctype(expr: str, vars_map: Dict[str, Var], real_type: str) -> s
             inner = t[1:-1].strip()
             if inner:
                 return _infer_numeric_ctype(inner)
+        for ops in (["+", "-"], ["*", "/"]):
+            hit = _find_top_level_binary_operator(t, ops)
+            if hit is not None:
+                pos, op = hit
+                lhs_t = t[:pos].strip()
+                rhs_t = t[pos + len(op):].strip()
+                if lhs_t and rhs_t:
+                    lhs_ct = _infer_numeric_ctype(lhs_t)
+                    rhs_ct = _infer_numeric_ctype(rhs_t)
+                    if lhs_ct == 'string' or rhs_ct == 'string':
+                        return 'string'
+                    if lhs_ct == 'logical' or rhs_ct == 'logical':
+                        return 'logical'
+                    if lhs_ct == 'complex' or rhs_ct == 'complex':
+                        return 'complex'
+                    if lhs_ct in {'long long', 'long long int'} and rhs_ct in {'int', 'long long', 'long long int'}:
+                        return 'long long'
+                    if rhs_ct in {'long long', 'long long int'} and lhs_ct in {'int', 'long long', 'long long int'}:
+                        return 'long long'
+                    if lhs_ct == 'int' and rhs_ct == 'int':
+                        return 'int'
+                    if lhs_ct is not None and rhs_ct is not None:
+                        return real_type.lower()
         m_int_lit_local = re.fullmatch(r'[+\-]?\d+(?:_([a-z_]\w*|\d+))?', t, re.IGNORECASE)
         if m_int_lit_local:
             kind_tok = (m_int_lit_local.group(1) or "").lower()
@@ -3531,6 +3559,9 @@ def _format_item_ctype(expr: str, vars_map: Dict[str, Var], real_type: str) -> s
             any_real = bool(re.search(r'[.]|[eEdD][+\-]?\d', t))
             for tok in toks:
                 if tok in {'true', 'false', 'and', 'or', 'not', 'eqv', 'neqv'}:
+                    continue
+                if re.fullmatch(r'(?:__)?n_[a-z_]\w*(?:_\d+)?', tok, re.IGNORECASE):
+                    saw_var = True
                     continue
                 vv = vars_map.get(tok)
                 if vv is None:
@@ -10922,6 +10953,11 @@ def _rewrite_assumed_shape_calls(
         # calls already include synthesized extent arguments, so rewriting them
         # again would prepend bogus placeholder extents like `1, 1, ...`.
         if len(raw_args) != len(ex_lists):
+            out.append(expr[i : p + 1])
+            i = p + 1
+            continue
+        arg_names = _ACTIVE_PROC_ARG_NAMES.get(callee, [])
+        if arg_names and len(raw_args) != len(arg_names):
             out.append(expr[i : p + 1])
             i = p + 1
             continue
