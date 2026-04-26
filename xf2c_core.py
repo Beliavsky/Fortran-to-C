@@ -900,12 +900,9 @@ def _rank1_array_expr_extent(
                     return _dim_extent_expr(_resolved_dim_parts(vv, base_nm, assumed_extents)[0], vars_map, real_type, byref_scalars, assumed_extents)
     m_bare = re.fullmatch(r"\s*([a-z_]\w*)\s*", expr_raw, re.IGNORECASE)
     if m_bare:
-        nm_bare = m_bare.group(1).lower()
-        vv_bare = vars_map.get(nm_bare)
-        if vv_bare is not None and vv_bare.is_array:
-            dps_bare = _resolved_dim_parts(vv_bare, nm_bare, assumed_extents)
-            if len(dps_bare) == 1:
-                return _dim_extent_expr(dps_bare[0], vars_map, real_type, byref_scalars, assumed_extents)
+        vv_bare = vars_map.get(m_bare.group(1).lower())
+        if vv_bare is not None and vv_bare.is_array and len(_resolved_dim_parts(vv_bare, m_bare.group(1).lower(), assumed_extents)) == 1:
+            return None
     ctor_spans = _find_array_constructor_spans(expr_raw)
     toks0 = {t.lower() for t in re.findall(r'\b[a-z_]\w*\b', _strip_comment(expr_raw), flags=re.IGNORECASE)}
     arrs0 = [t for t in sorted(toks0) if t in vars_map and vars_map[t].is_array]
@@ -8582,19 +8579,6 @@ def _rewrite_rank1_view_expr(
         return False
 
     expr_rw = expr
-    expr_rw_arrcall = _rewrite_overloaded_operator_expr(
-        expr_rw,
-        vars_map,
-        real_type,
-        byref_scalars,
-        assumed_extents,
-        proc_arg_extent_names,
-    )
-    if (
-        expr_rw_arrcall != expr_rw
-        and _extract_single_array_result_call_expr(expr_rw_arrcall, vars_map, real_type) is not None
-    ):
-        return None
 
     def _is_rank1_dim_reduction_call(name_txt: str, inner_txt: str) -> bool:
         lname_txt = name_txt.lower()
@@ -27548,16 +27532,8 @@ def _transpile_unit(
                         assumed_extents,
                         proc_arg_extent_names,
                     )
-                    rhs_raw_arrcall = _rewrite_overloaded_operator_expr(
-                        rhs_raw,
-                        vars_map,
-                        real_type,
-                        byref_scalars,
-                        assumed_extents,
-                        proc_arg_extent_names,
-                    )
                     rhs_has_scalar_sum = _extract_single_scalar_sum_call_expr(rhs_raw) is not None
-                    rhs_has_array_result_call = _extract_single_array_result_call_expr(rhs_raw_arrcall, vars_map, real_type) is not None
+                    rhs_has_array_result_call = _extract_single_array_result_call_expr(rhs_raw, vars_map, real_type) is not None
                     if rhs_view is not None and (not rhs_has_scalar_sum) and (not rhs_has_array_result_call):
                         rhs, _, _ = rhs_view
                     else:
@@ -27651,16 +27627,8 @@ def _transpile_unit(
                         assumed_extents,
                         proc_arg_extent_names,
                     )
-                    rhs_raw_arrcall = _rewrite_overloaded_operator_expr(
-                        rhs_raw,
-                        vars_map,
-                        real_type,
-                        byref_scalars,
-                        assumed_extents,
-                        proc_arg_extent_names,
-                    )
                     rhs_has_scalar_sum = _extract_single_scalar_sum_call_expr(rhs_raw) is not None
-                    rhs_has_array_result_call = _extract_single_array_result_call_expr(rhs_raw_arrcall, vars_map, real_type) is not None
+                    rhs_has_array_result_call = _extract_single_array_result_call_expr(rhs_raw, vars_map, real_type) is not None
                     # rhs_view correctly handles scalar sums via the _SCALAR_REDUCTION_INTRINSICS
                     # guard in _rw, so no need to exclude rhs_has_scalar_sum here.
                     if rhs_view is not None and (not rhs_has_array_result_call):
@@ -32260,15 +32228,7 @@ def _transpile_unit(
                 lhs_nm_fb = m_lhs_name_fallback.group(1).lower()
                 lv_fb = vars_map.get(lhs_nm_fb)
                 if lv_fb is not None and lv_fb.is_array and len(_resolved_dim_parts(lv_fb, lhs_nm_fb, assumed_extents)) == 1:
-                    rhs_raw_arrcall_fb = _rewrite_overloaded_operator_expr(
-                        rhs_raw,
-                        vars_map,
-                        real_type,
-                        byref_scalars,
-                        assumed_extents,
-                        proc_arg_extent_names,
-                    )
-                    arr_call_fb = _extract_single_array_result_call_expr(rhs_raw_arrcall_fb, vars_map, real_type)
+                    arr_call_fb = _extract_single_array_result_call_expr(rhs_raw, vars_map, real_type)
                     if arr_call_fb is not None:
                         rewritten_expr_fb, callee_fb, rv_fb, raw_args_fb = arr_call_fb
                         arr_rank_fb = len(_dim_parts(rv_fb.dim)) if rv_fb.is_array else 0
