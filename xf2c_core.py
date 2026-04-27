@@ -803,6 +803,8 @@ def _addressable_actual_expr(cexpr: str, cty: str, opt: bool = False, arrk: bool
             ):
                 return cexpr.strip()
             return f"((const char *[]){{{cexpr}}})"
+        if cexpr.strip().startswith("&"):
+            return cexpr.strip()
         return f"&(({cty}){{{cexpr}}})"
     if simple_lvalue:
         return f"&({cexpr})"
@@ -3321,7 +3323,7 @@ def _format_item_ctype(expr: str, vars_map: Dict[str, Var], real_type: str) -> s
         return 'logical'
     if re.match(r'^(?:shape|lbound|ubound)\s*\(', s, re.IGNORECASE):
         return 'int'
-    if re.match(r'^(?:trim|adjustl|adjustr|repeat|achar|char|new_line|compiler_version|compiler_options)\s*\(', s, re.IGNORECASE):
+    if re.match(r'^(?:trim|adjustl|adjustr|repeat|achar|char|new_line|compiler_version|compiler_options|trim_s|adjustl_s|adjustr_s|substr_s|concat_s\d*)\s*\(', s, re.IGNORECASE):
         return 'string'
     m_c_arr = re.match(r'^([a-z_]\w*)\s*\[', s, re.IGNORECASE)
     if m_c_arr:
@@ -12329,6 +12331,65 @@ def _rewrite_overloaded_operator_expr(
     return s
 
 
+def _rewrite_literal_substring_refs(
+    expr: str,
+    vars_map: Dict[str, Var],
+    real_type: str,
+    byref_scalars: Optional[set[str]],
+    assumed_extents: Optional[Dict[str, List[str]]],
+    proc_arg_extent_names: Optional[Dict[str, List[List[str]]]],
+) -> str:
+    out: List[str] = []
+    i = 0
+    changed = False
+    while i < len(expr):
+        ch = expr[i]
+        if ch not in {"'", '"'}:
+            out.append(ch)
+            i += 1
+            continue
+        quote = ch
+        j = i + 1
+        while j < len(expr):
+            if expr[j] == quote:
+                if j + 1 < len(expr) and expr[j + 1] == quote:
+                    j += 2
+                    continue
+                break
+            j += 1
+        if j >= len(expr):
+            out.append(expr[i:])
+            break
+        lit_raw = expr[i : j + 1]
+        k = j + 1
+        while k < len(expr) and expr[k].isspace():
+            k += 1
+        if k >= len(expr) or expr[k] != "(":
+            out.append(lit_raw)
+            i = j + 1
+            continue
+        close = _scan_balanced_parens(expr, k)
+        if close is None:
+            out.append(lit_raw)
+            i = j + 1
+            continue
+        sec_txt = expr[k + 1 : close].strip()
+        sec_parts = _split_colon_top_level(sec_txt)
+        if len(sec_parts) < 2 or not _is_fortran_string_literal(lit_raw):
+            out.append(lit_raw)
+            i = j + 1
+            continue
+        lo_txt = sec_parts[0].strip() or "1"
+        hi_txt = sec_parts[1].strip() or f"len_s({_c_string_literal(_unquote_fortran_string_literal(lit_raw))})"
+        lo_c = _convert_expr(lo_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+        hi_c = _convert_expr(hi_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+        lit_c = _c_string_literal(_unquote_fortran_string_literal(lit_raw))
+        out.append(f"substr_s({lit_c}, {lo_c}, {hi_c})")
+        changed = True
+        i = close + 1
+    return "".join(out) if changed else expr
+
+
 def _convert_expr(
     expr: str,
     vars_map: Dict[str, Var],
@@ -12669,6 +12730,15 @@ def _convert_expr(
     out = _replace_single_quoted_literals_outside_double(out)
     out = re.sub(r"(?i)\boutput_unit\b", "6", out)
     out = _rewrite_type_bound_calls(out, vars_map, real_type)
+    if "(" in out and ":" in out and ("'" in out or '"' in out):
+        out = _rewrite_literal_substring_refs(
+            out,
+            vars_map,
+            real_type,
+            byref_scalars,
+            assumed_extents,
+            proc_arg_extent_names,
+        )
     if _is_fortran_string_literal(out) and ("//" not in out):
         return _c_string_literal(_unquote_fortran_string_literal(out))
     complex_lit = _parse_complex_literal(out)
@@ -32762,12 +32832,12 @@ def _enclosing_module_name_for_unit(unit: Dict[str, object]) -> Optional[str]:
         code = _strip_comment(str(raw)).strip().lower()
         if not code:
             continue
-        if re.match(r"^module\s+[a-z_]\w*\b", code, re.IGNORECASE) and not code.startswith("module procedure"):
-            m_mod = re.match(r"^module\s+([a-z_]\w*)\b", code, re.IGNORECASE)
-            if m_mod:
-                stack.append(m_mod.group(1).lower())
+        if code.startswith("module ") and not code.startswith("module procedure"):
+            parts = code.split(None, 2)
+            if len(parts) >= 2 and re.fullmatch(r"[a-z_]\w*", parts[1], re.IGNORECASE):
+                stack.append(parts[1].lower())
             continue
-        if re.match(r"^end\s+module\b", code, re.IGNORECASE):
+        if code == "end module" or code.startswith("end module "):
             if stack:
                 stack.pop()
             continue
