@@ -902,7 +902,13 @@ def _rank1_array_expr_extent(
     if m_bare:
         vv_bare = vars_map.get(m_bare.group(1).lower())
         if vv_bare is not None and vv_bare.is_array and len(_resolved_dim_parts(vv_bare, m_bare.group(1).lower(), assumed_extents)) == 1:
-            return None
+            return _dim_extent_expr(
+                _resolved_dim_parts(vv_bare, m_bare.group(1).lower(), assumed_extents)[0],
+                vars_map,
+                real_type,
+                byref_scalars,
+                assumed_extents,
+            )
     ctor_spans = _find_array_constructor_spans(expr_raw)
     toks0 = {t.lower() for t in re.findall(r'\b[a-z_]\w*\b', _strip_comment(expr_raw), flags=re.IGNORECASE)}
     arrs0 = [t for t in sorted(toks0) if t in vars_map and vars_map[t].is_array]
@@ -1061,7 +1067,7 @@ def _materialize_rank1_array_expr(
     )
     if direct_view is not None:
         expr_i_direct, npr_direct, expr_cty_direct = direct_view
-        expr_cty = elem_ctype or _c_ctype_for_dummy(expr_cty_direct, real_type)
+        expr_cty = _c_ctype_for_dummy(elem_ctype or expr_cty_direct, real_type)
         if expr_cty.replace("const ", "").strip() == "char *":
             return None
         parts: List[str] = ["({ "]
@@ -6739,13 +6745,48 @@ def _replace_pow(expr: str) -> str:
             return -1
         if s[i] == ")":
             depth = 0
+            end_paren = i
             while i >= 0:
                 if s[i] == ")":
                     depth += 1
                 elif s[i] == "(":
                     depth -= 1
                     if depth == 0:
-                        return i
+                        start_paren = i
+                        j = start_paren - 1
+                        while j >= 0 and s[j].isspace():
+                            j -= 1
+                        if j >= 0 and (s[j].isalnum() or s[j] == "_" or s[j] == "]"):
+                            if s[j] == "]":
+                                start_br = _scan_bwd_brackets(j)
+                                if start_br == -1:
+                                    return start_paren
+                                j = start_br - 1
+                                while j >= 0 and s[j].isspace():
+                                    j -= 1
+                            while j >= 0 and (s[j].isalnum() or s[j] == "_"):
+                                j -= 1
+                            while True:
+                                jj = j
+                                while jj >= 0 and s[jj].isspace():
+                                    jj -= 1
+                                if jj >= 0 and s[jj] == ".":
+                                    j = jj - 1
+                                    while j >= 0 and s[j].isspace():
+                                        j -= 1
+                                    while j >= 0 and (s[j].isalnum() or s[j] == "_"):
+                                        j -= 1
+                                    continue
+                                if jj >= 1 and s[jj] == ">" and s[jj - 1] == "-":
+                                    j = jj - 2
+                                    while j >= 0 and s[j].isspace():
+                                        j -= 1
+                                    while j >= 0 and (s[j].isalnum() or s[j] == "_"):
+                                        j -= 1
+                                    continue
+                                break
+                            return j + 1
+                        return start_paren
                 i -= 1
             return -1
         if s[i] == "]":
@@ -8608,6 +8649,8 @@ def _rewrite_rank1_view_expr(
         if red_v is not None and red_v.is_array:
             if len(_resolved_dim_parts(red_v, red_nm, assumed_extents)) == 1:
                 return None
+    if _extract_single_array_result_call_expr(expr_rw.strip(), vars_map, real_type) is not None:
+        return None
     base_extent: Optional[str] = None
     base_ctype: Optional[str] = None
     direct_term = _rank1_view_term(
@@ -10577,6 +10620,9 @@ def _extract_single_array_result_call_expr(
 ) -> Optional[tuple[str, str, Var, List[str]]]:
     placeholder = "__XF2C_ARRCALL__"
     found: List[tuple[str, Var, List[str]]] = []
+    expr_scan = _rewrite_overloaded_operator_expr(expr, vars_map, real_type)
+    if expr_scan == expr:
+        expr_scan = expr
 
     def _rw(name: str, inner: str) -> Optional[str]:
         call_text = f"{name}({inner})"
@@ -10588,7 +10634,7 @@ def _extract_single_array_result_call_expr(
         found.append((callee, rv, raw_args))
         return placeholder
 
-    rewritten = _rewrite_named_calls(expr, _rw)
+    rewritten = _rewrite_named_calls(expr_scan, _rw)
     if len(found) != 1 or placeholder not in rewritten:
         return None
     callee, rv, raw_args = found[0]
@@ -11337,6 +11383,15 @@ def _expand_assumed_shape_actual_arg(
                 return extent_args, f"(({base_cty}[]){{{cinit}}})"
             return extent_args, _convert_expr(a_strip, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
         if len(exts) == 1:
+            m_id_direct = re.match(r"^\s*([a-z_]\w*)\s*$", a_strip, re.IGNORECASE)
+            if m_id_direct:
+                nm_direct = m_id_direct.group(1).lower()
+                vv_direct = vars_map.get(nm_direct)
+                if vv_direct is not None and vv_direct.is_array and vv_direct.char_len is None:
+                    dps_direct = _resolved_dim_parts(vv_direct, nm_direct, assumed_extents)
+                    if dps_direct:
+                        extent_args.append(_dim_extent_expr(dps_direct[0], vars_map, real_type, byref_scalars, assumed_extents))
+                        return extent_args, nm_direct
             mat_expr = _materialize_rank1_array_expr(
                 a_strip,
                 vars_map,
@@ -17291,6 +17346,7 @@ def _transpile_unit(
         if saw_random and not _CURRENT_FILE_HAS_EXPLICIT_RANDOM_SEED:
             out.append(" " * indent + "gfortran_random_seed_default_i4();")
         main_skip_names = set(blocked_field_names)
+        explicit_main_names = _explicit_declared_names_in_unit(unit)
         for nm, v in _ordered_local_decl_items(vars_map, main_skip_names):
             if v.comment:
                 out.append(" " * indent + f"/* {nm}: {v.comment} */")
@@ -17302,7 +17358,7 @@ def _transpile_unit(
             if nm in blocked_field_names:
                 continue
             if v.is_array:
-                if v.is_module_var:
+                if v.is_module_var and nm not in explicit_main_names:
                     continue
                 if v.is_allocatable or _is_assumed_shape(v.dim):
                     continue
