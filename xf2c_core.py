@@ -10,6 +10,32 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
 import fortran_scan as fscan
+from f2c_call_utils import (
+    _addressable_actual_expr,
+    _cleanup_optional_actual_placeholders,
+    _optional_char_actual_wrapper,
+)
+from f2c_expr_utils import (
+    _c_string_literal,
+    _find_top_level_binary_operator,
+    _is_fortran_string_literal,
+    _replace_single_quoted_literals_outside_double,
+    _scan_balanced_parens,
+    _split_colon_top_level,
+    _split_concat_top_level,
+    _unquote_fortran_string_literal,
+)
+from f2c_type_utils import (
+    _c_ctype_for_dummy,
+    _compatible_actual_for_dummy,
+    _complex_abs_expr,
+    _complex_conj_expr,
+    _complex_ctype,
+    _complex_imag_expr,
+    _complex_real_expr,
+    _compatibility_score,
+    _is_complex_ctype,
+)
 from xf2c_derived import _local_derived_type_index_ranges, _index_in_ranges, _parse_local_derived_types, emit_local_derived_type_typedefs
 
 _PARENT_DIR = Path(__file__).resolve().parent.parent
@@ -143,24 +169,8 @@ def _c_proc_name(name: str, module_name: Optional[str] = None) -> str:
     return _c_safe_ident(_ACTIVE_C_PROC_NAMES.get(nm, nm))
 
 
-def _cleanup_optional_actual_placeholders(text: str) -> str:
-    return re.sub(r"(?:__)?XF2C_OPTARG_([a-z_]\w*)__", r"\1", text, flags=re.IGNORECASE)
-
-
 def _host_assoc_global_name(host_name: str, var_name: str) -> str:
     return _c_safe_ident(f"__host_{host_name.lower()}_{var_name.lower()}")
-
-
-def _optional_char_actual_wrapper(expr: str, intent: Optional[str]) -> str:
-    t = expr.strip()
-    compact = "".join(t.split())
-    if compact.startswith("((constchar*[])") or compact.startswith("((char*[])"):
-        return t
-    if compact.startswith("(constchar*[])") or compact.startswith("(char*[])"):
-        return t
-    if (intent or "").lower() == "in":
-        return f"((const char*[]){{{expr}}})"
-    return f"((char*[]){{(char*)({expr})}})"
 
 
 _OMITTED_ACTUAL_SENTINEL = "__XF2C_OMITTED__"
@@ -384,30 +394,6 @@ def _call_needs_value_actual_conversion(
         if vv_is_ptr and vv is not None and (not vv.is_array) and cty_norm in _ACTIVE_DERIVED_TYPES:
             return True
     return False
-
-
-def _complex_ctype(real_type: str) -> str:
-    return "double complex" if real_type == "double" else "float complex"
-
-
-def _is_complex_ctype(ctype: Optional[str]) -> bool:
-    return "complex" in (ctype or "").lower()
-
-
-def _complex_real_expr(expr: str, real_type: str) -> str:
-    return f"({'creal' if real_type == 'double' else 'crealf'}({expr}))"
-
-
-def _complex_imag_expr(expr: str, real_type: str) -> str:
-    return f"({'cimag' if real_type == 'double' else 'cimagf'}({expr}))"
-
-
-def _complex_abs_expr(expr: str, real_type: str) -> str:
-    return f"({'cabs' if real_type == 'double' else 'cabsf'}({expr}))"
-
-
-def _complex_conj_expr(expr: str, real_type: str) -> str:
-    return f"({'conj' if real_type == 'double' else 'conjf'}({expr}))"
 
 
 def _complex_sqrt_expr(expr: str, real_type: str) -> str:
@@ -746,69 +732,6 @@ def _infer_actual_signature(expr: str, vars_map: Dict[str, Var], real_type: str)
                 return (first_cty, True, first_rank)
     cty = _format_item_ctype(s, vars_map, real_type)
     return (cty, False, 0)
-
-
-def _compatible_actual_for_dummy(actual_ctype: str, expected_ctype: str) -> bool:
-    return _compatibility_score(actual_ctype, expected_ctype) >= 0
-
-
-def _compatibility_score(actual_ctype: str, expected_ctype: str) -> int:
-    a = (actual_ctype or "").lower()
-    e = (expected_ctype or "").lower()
-    if e == "char *":
-        return 3 if a == "char *" else (2 if a == "string" else -1)
-    if e == "logical":
-        return 3 if a == "logical" else -1
-    if e == "int":
-        return 3 if a == "int" else -1
-    if e in {"float", "double"}:
-        if a == e:
-            return 3
-        if a == "int":
-            return 1
-        if {a, e} == {"float", "double"}:
-            return 2
-        return -1
-    return 3 if a == e else -1
-
-
-def _c_ctype_for_dummy(expected_ctype: str, real_type: str) -> str:
-    e = (expected_ctype or "").lower()
-    if e == "logical":
-        return "int"
-    return expected_ctype or real_type
-
-def _addressable_actual_expr(cexpr: str, cty: str, opt: bool = False, arrk: bool = False) -> str:
-    if opt and cexpr.strip().upper() == "NULL":
-        return "NULL"
-    compact = "".join(cexpr.strip().split())
-    simple_lvalue = re.match(r"^\s*[a-z_]\w*(?:\[[^\]]+\])?(?:\s*(?:->|\.)\s*[a-z_]\w*)*\s*$", cexpr, re.IGNORECASE)
-    if arrk:
-        t = cexpr.strip()
-        if t.startswith("&") or t.startswith("({"):
-            return t
-        if re.match(r"^\(\([^()]+?\[\]\)\{.*\}\)$", t):
-            return t
-        if simple_lvalue:
-            return t
-        return f"&(({cty}){{{cexpr}}})"
-    if opt and (not arrk):
-        cty_l = re.sub(r"\s+", " ", (cty or "").lower()).strip()
-        if cty_l.replace("const ", "") == "char *":
-            if (
-                compact.startswith("((constchar*[]){")
-                or compact.startswith("((char*[]){")
-                or compact.startswith("(constchar*[]){")
-                or compact.startswith("(char*[]){")
-            ):
-                return cexpr.strip()
-            return f"((const char *[]){{{cexpr}}})"
-        if cexpr.strip().startswith("&"):
-            return cexpr.strip()
-        return f"&(({cty}){{{cexpr}}})"
-    if simple_lvalue:
-        return f"&({cexpr})"
-    return f"&(({cty}){{{cexpr}}})"
 
 
 def _rewrite_size_of_ctor_expr(expr: str) -> str:
@@ -2085,68 +2008,6 @@ def _eval_int_expr_with_params(expr: str, vars_map: Dict[str, Var]) -> Optional[
         if not changed:
             break
     return _eval_int_expr(s)
-
-
-
-def _is_fortran_string_literal(text: str) -> bool:
-    t = text.strip()
-    while len(t) >= 2 and t[0] == "(" and t[-1] == ")":
-        inner_end = _scan_balanced_parens(t, 0)
-        if inner_end != len(t) - 1:
-            break
-        t = t[1:-1].strip()
-    if len(t) < 2 or t[0] not in {"'", '"'}:
-        return False
-    q = t[0]
-    i = 1
-    while i < len(t):
-        ch = t[i]
-        if ch == q:
-            if i + 1 < len(t) and t[i + 1] == q:
-                i += 2
-                continue
-            return i == len(t) - 1
-        i += 1
-    return False
-
-
-def _unquote_fortran_string_literal(text: str) -> str:
-    t = text.strip()
-    while len(t) >= 2 and t[0] == "(" and t[-1] == ")":
-        inner_end = _scan_balanced_parens(t, 0)
-        if inner_end != len(t) - 1:
-            break
-        t = t[1:-1].strip()
-    if len(t) >= 2 and t[0] == "'" and t[-1] == "'":
-        return t[1:-1].replace("''", "'")
-    if len(t) >= 2 and t[0] == '"' and t[-1] == '"':
-        return t[1:-1].replace('""', '"')
-    return t
-
-
-def _c_string_literal(text: str) -> str:
-    out: List[str] = ['"']
-    for ch in text:
-        code = ord(ch)
-        if ch == "\\":
-            out.append("\\\\")
-        elif ch == '"':
-            out.append('\\"')
-        elif ch == "\n":
-            out.append("\\n")
-        elif ch == "\r":
-            out.append("\\r")
-        elif ch == "\t":
-            out.append("\\t")
-        elif ch == "\0":
-            out.append("\\0")
-        elif 32 <= code <= 126:
-            out.append(ch)
-        else:
-            out.append(f"\\x{code:02x}")
-    out.append('"')
-    return "".join(out)
-
 
 def _parse_basic_format_tokens(fmt_text: str) -> List[Dict[str, object]]:
     """Parse a small subset of Fortran character format strings.
@@ -6926,60 +6787,6 @@ def _split_decl_entity(ent: str) -> tuple[str, Optional[str], Optional[str]]:
     return text, None, None
 
 
-def _split_concat_top_level(text: str) -> List[str]:
-    out: List[str] = []
-    cur: List[str] = []
-    depth = 0
-    bdepth = 0
-    in_single = False
-    in_double = False
-    i = 0
-    while i < len(text):
-        ch = text[i]
-        if ch == "'" and not in_double:
-            if in_single and i + 1 < len(text) and text[i + 1] == "'":
-                cur.append(ch)
-                cur.append(text[i + 1])
-                i += 2
-                continue
-            in_single = not in_single
-            cur.append(ch)
-            i += 1
-            continue
-        if ch == '"' and not in_single:
-            if in_double and i + 1 < len(text) and text[i + 1] == '"':
-                cur.append(ch)
-                cur.append(text[i + 1])
-                i += 2
-                continue
-            in_double = not in_double
-            cur.append(ch)
-            i += 1
-            continue
-        if not in_single and not in_double:
-            if ch == "(":
-                depth += 1
-            elif ch == ")" and depth > 0:
-                depth -= 1
-            elif ch == "[":
-                bdepth += 1
-            elif ch == "]" and bdepth > 0:
-                bdepth -= 1
-            elif ch == "/" and i + 1 < len(text) and text[i + 1] == "/" and depth == 0 and bdepth == 0:
-                part = "".join(cur).strip()
-                if part:
-                    out.append(part)
-                cur = []
-                i += 2
-                continue
-        cur.append(ch)
-        i += 1
-    tail = "".join(cur).strip()
-    if tail:
-        out.append(tail)
-    return out
-
-
 def _emit_string_concat_expr(
     out: List[str],
     indent: int,
@@ -7095,51 +6902,6 @@ def _emit_string_concat_expr(
         out.append(' ' * (indent + 3) + 'printf("\\n");')
     out.append(' ' * indent + '}')
     return True
-
-
-def _split_colon_top_level(text: str) -> List[str]:
-    out: List[str] = []
-    cur: List[str] = []
-    depth = 0
-    bdepth = 0
-    in_single = False
-    in_double = False
-    i = 0
-    while i < len(text):
-        ch = text[i]
-        if ch == "'" and not in_double:
-            if in_single and i + 1 < len(text) and text[i + 1] == "'":
-                cur.append(ch)
-                cur.append(ch)
-                i += 2
-                continue
-            in_single = not in_single
-            cur.append(ch)
-            i += 1
-            continue
-        if ch == '"' and not in_single:
-            in_double = not in_double
-            cur.append(ch)
-            i += 1
-            continue
-        if not in_single and not in_double:
-            if ch == "(":
-                depth += 1
-            elif ch == ")" and depth > 0:
-                depth -= 1
-            elif ch == "[":
-                bdepth += 1
-            elif ch == "]" and bdepth > 0:
-                bdepth -= 1
-            elif ch == ":" and depth == 0 and bdepth == 0:
-                out.append("".join(cur).strip())
-                cur = []
-                i += 1
-                continue
-        cur.append(ch)
-        i += 1
-    out.append("".join(cur).strip())
-    return out
 
 
 def _parse_simple_forall_specs(text: str) -> Optional[tuple[List[tuple[str, str, str]], str]]:
@@ -10397,37 +10159,6 @@ def _unit_is_elemental(unit: Dict[str, object]) -> bool:
     return False
 
 
-def _scan_balanced_parens(text: str, open_pos: int) -> Optional[int]:
-    if open_pos < 0 or open_pos >= len(text) or text[open_pos] != "(":
-        return None
-    depth = 0
-    in_single = False
-    in_double = False
-    i = open_pos
-    while i < len(text):
-        ch = text[i]
-        if ch == "'" and not in_double:
-            if in_single and i + 1 < len(text) and text[i + 1] == "'":
-                i += 2
-                continue
-            in_single = not in_single
-            i += 1
-            continue
-        if ch == '"' and not in_single:
-            in_double = not in_double
-            i += 1
-            continue
-        if not in_single and not in_double:
-            if ch == "(":
-                depth += 1
-            elif ch == ")":
-                depth -= 1
-                if depth == 0:
-                    return i
-        i += 1
-    return None
-
-
 def _match_whole_name_call(text: str) -> Optional[tuple[str, str]]:
     m = re.match(r"^\s*([a-z_]\w*)\s*\(", text, re.IGNORECASE)
     if not m:
@@ -12136,101 +11867,6 @@ def _fixed_char_array_actual_expr(
     n_el_i = int(n_el_s)
     elems = ", ".join(f"{nm}[{i}]" for i in range(n_el_i))
     return f"((char *[] ){{{elems}}})".replace("[] ", "[]")
-
-
-def _replace_single_quoted_literals_outside_double(text: str) -> str:
-    out = []
-    i = 0
-    in_double = False
-    while i < len(text):
-        ch = text[i]
-        if ch == '"':
-            out.append(ch)
-            if in_double and i + 1 < len(text) and text[i + 1] == '"':
-                out.append(text[i + 1])
-                i += 2
-                continue
-            in_double = not in_double
-            i += 1
-            continue
-        if ch == "'" and not in_double:
-            j = i + 1
-            buf = []
-            while j < len(text):
-                if text[j] == "'":
-                    if j + 1 < len(text) and text[j + 1] == "'":
-                        buf.append("'")
-                        j += 2
-                        continue
-                    break
-                buf.append(text[j])
-                j += 1
-            if j < len(text) and text[j] == "'":
-                out.append(_c_string_literal(''.join(buf)))
-                i = j + 1
-                continue
-        out.append(ch)
-        i += 1
-    return ''.join(out)
-
-
-def _find_top_level_binary_operator(expr: str, ops: List[str]) -> Optional[tuple[int, str]]:
-    depth = 0
-    in_single = False
-    in_double = False
-    last: Optional[tuple[int, str]] = None
-    i = 0
-    while i < len(expr):
-        ch = expr[i]
-        if ch == "'" and not in_double:
-            if in_single and i + 1 < len(expr) and expr[i + 1] == "'":
-                i += 2
-                continue
-            in_single = not in_single
-            i += 1
-            continue
-        if ch == '"' and not in_single:
-            in_double = not in_double
-            i += 1
-            continue
-        if in_single or in_double:
-            i += 1
-            continue
-        if ch in "([":
-            depth += 1
-            i += 1
-            continue
-        if ch in ")]":
-            depth = max(0, depth - 1)
-            i += 1
-            continue
-        if depth == 0:
-            matched = None
-            for op in sorted(ops, key=len, reverse=True):
-                if expr.startswith(op, i):
-                    matched = op
-                    break
-            if matched is not None:
-                if matched in {"+", "-"}:
-                    j = i - 1
-                    while j >= 0 and expr[j].isspace():
-                        j -= 1
-                    prev = expr[j] if j >= 0 else ""
-                    if j < 0 or prev in "(,+-*/<>=:":
-                        i += len(matched)
-                        continue
-                    if prev in "eEdD":
-                        k = j - 1
-                        while k >= 0 and expr[k].isspace():
-                            k -= 1
-                        if k >= 0 and (expr[k].isdigit() or expr[k] == "."):
-                            i += len(matched)
-                            continue
-                last = (i, matched)
-                i += len(matched)
-                continue
-        i += 1
-    return last
 
 
 def _rewrite_overloaded_operator_expr(
@@ -23992,9 +23628,10 @@ def _transpile_unit(
                         and all(_parse_implied_do_item(it) is None for it in items_file)
                         and sum(1 for tok in toks_internal if tok.get("kind") == "data") == len(items_file)
                     ):
+                        unit_store_internal = f"*{unit_nm_internal}" if uv_internal.optional else unit_nm_internal
                         len_c_internal = _convert_expr(uv_internal.char_len or "0", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                         if str(uv_internal.char_len or "").strip() == "*":
-                            len_c_internal = f"((int) strlen({unit_nm_internal}))"
+                            len_c_internal = f"((int) strlen({unit_store_internal}))"
                         out.append(" " * indent + "{")
                         out.append(" " * (indent + 3) + f"char __write_buf[({len_c_internal}) + 1];")
                         out.append(" " * (indent + 3) + "int __write_pos = 0;")
@@ -24027,7 +23664,7 @@ def _transpile_unit(
                         if uv_internal.is_allocatable:
                             out.append(" " * (indent + 3) + f"assign_str_alloc(&{unit_nm_internal}, __write_buf);")
                         else:
-                            out.append(" " * (indent + 3) + f"assign_str({unit_nm_internal}, {len_c_internal}, __write_buf);")
+                            out.append(" " * (indent + 3) + f"assign_str({unit_store_internal}, {len_c_internal}, __write_buf);")
                         out.append(" " * indent + "}")
                         continue
                     if (
