@@ -1244,6 +1244,9 @@ def _resolve_generic_proc_name(
     real_type: str,
 ) -> str:
     nm = name.lower()
+    vv_shadow = vars_map.get(nm)
+    if vv_shadow is not None and not vv_shadow.is_external and vv_shadow.proc_sig is None:
+        return nm
     cands = _ACTIVE_GENERIC_BINDINGS.get(nm, [])
     if not cands:
         return nm
