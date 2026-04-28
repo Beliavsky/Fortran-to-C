@@ -96,6 +96,11 @@ class Var:
     is_module_var: bool = False
 
 
+def _local_data_name_shadows_callable(name: str, vars_map: Dict[str, Var]) -> bool:
+    vv = vars_map.get(name.lower())
+    return vv is not None and not vv.is_external and vv.proc_sig is None
+
+
 _ACTIVE_DERIVED_TYPES: Dict[str, List[tuple[str, str]]] = {}
 _ACTIVE_PROC_RESULTS: Dict[str, Var] = {}
 _ACTIVE_GENERIC_BINDINGS: Dict[str, List[str]] = {}
@@ -1244,8 +1249,7 @@ def _resolve_generic_proc_name(
     real_type: str,
 ) -> str:
     nm = name.lower()
-    vv_shadow = vars_map.get(nm)
-    if vv_shadow is not None and not vv_shadow.is_external and vv_shadow.proc_sig is None:
+    if _local_data_name_shadows_callable(nm, vars_map):
         return nm
     cands = _ACTIVE_GENERIC_BINDINGS.get(nm, [])
     if not cands:
@@ -1657,6 +1661,8 @@ def _array_result_call_info(
     if not m_call:
         return None
     raw_name = m_call.group(1)
+    if _local_data_name_shadows_callable(raw_name, vars_map):
+        return None
     raw_args = [x.strip() for x in _split_args_top_level(m_call.group(2)) if x.strip()]
     callee = _resolve_generic_proc_name(raw_name, raw_args, vars_map, real_type)
     rv = _proc_result_var(callee)
@@ -26984,7 +26990,7 @@ def _transpile_unit(
                     rhs_is_array_call = rhs_array_call_info is not None
                     if not rhs_is_array_call:
                         m_rhs_call_sec = re.match(r"^([a-z_]\w*)\s*\((.*)\)\s*$", rhs_raw, re.IGNORECASE)
-                        if m_rhs_call_sec:
+                        if m_rhs_call_sec and not _local_data_name_shadows_callable(m_rhs_call_sec.group(1), vars_map):
                             raw_args_sec = _split_args_top_level(m_rhs_call_sec.group(2).strip()) if m_rhs_call_sec.group(2).strip() else []
                             callee_sec = _resolve_generic_proc_name(m_rhs_call_sec.group(1), raw_args_sec, vars_map, real_type)
                             rv_sec_call = _proc_result_var(callee_sec)
@@ -29692,7 +29698,7 @@ def _transpile_unit(
                         raw_args = _split_args_top_level(m_rhs_call_whole.group(2).strip()) if m_rhs_call_whole.group(2).strip() else []
                         callee = _resolve_generic_proc_name(m_rhs_call_whole.group(1), raw_args, vars_map, real_type)
                         callee_key = _proc_key_local(callee)
-                        if callee_key in array_result_funcs:
+                        if callee_key in array_result_funcs and not _local_data_name_shadows_callable(m_rhs_call_whole.group(1), vars_map):
                             raw_args = _normalize_actual_args(callee, raw_args, proc_arg_names)
                             cargs: List[str] = []
                             extent_lists = proc_arg_extent_names.get(callee_key, [])
@@ -30050,7 +30056,10 @@ def _transpile_unit(
                     if m_rhs_call_whole:
                         raw_args_whole = _split_args_top_level(m_rhs_call_whole.group(2).strip()) if m_rhs_call_whole.group(2).strip() else []
                         callee_whole = _resolve_generic_proc_name(m_rhs_call_whole.group(1), raw_args_whole, vars_map, real_type)
-                        rhs_call_is_array_result = _proc_key_local(callee_whole) in array_result_funcs
+                        rhs_call_is_array_result = (
+                            _proc_key_local(callee_whole) in array_result_funcs
+                            and not _local_data_name_shadows_callable(m_rhs_call_whole.group(1), vars_map)
+                        )
                     if (not rhs_uses_array) and (not rhs_call_is_array_result) and (not rhs_contains_array_result):
                         # Scalar-to-whole-array assignment.
                         rhs = _convert_expr(
@@ -31235,7 +31244,12 @@ def _transpile_unit(
                     continue
                 callee = _resolve_generic_proc_name(m_rhs_call.group(1), raw_args, vars_map, real_type)
                 callee_key = _proc_key_local(callee)
-                if lv_eff is not None and lv_eff.is_array and callee_key in array_result_funcs:
+                if (
+                    lv_eff is not None
+                    and lv_eff.is_array
+                    and callee_key in array_result_funcs
+                    and not _local_data_name_shadows_callable(m_rhs_call.group(1), vars_map)
+                ):
                     raw_args = _normalize_actual_args(callee, raw_args, proc_arg_names)
                     cargs: List[str] = []
                     extent_lists = proc_arg_extent_names.get(callee_key, [])
