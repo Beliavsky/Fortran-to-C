@@ -644,6 +644,10 @@ def _infer_actual_signature(expr: str, vars_map: Dict[str, Var], real_type: str)
                     if base_v.is_logical:
                         return ("logical", True, rank_vec)
                     return (((base_v.ctype or real_type).lower()), True, rank_vec)
+                if ok_vec and rank_vec == 0:
+                    if base_v.is_logical:
+                        return ("logical", False, 0)
+                    return (((base_v.ctype or real_type).lower()), False, 0)
             if len(dps_vec) == 1 and len(idx_parts_vec) == 1:
                 idx_txt_vec = idx_parts_vec[0].strip()
                 ctor_items_vec = _array_constructor_items(idx_txt_vec)
