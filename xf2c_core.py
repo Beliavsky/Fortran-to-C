@@ -19,6 +19,7 @@ from f2c_expr_utils import (
     _c_string_literal,
     _find_top_level_binary_operator,
     _is_fortran_string_literal,
+    _replace_double_quoted_literals_outside_single,
     _replace_single_quoted_literals_outside_double,
     _scan_balanced_parens,
     _split_colon_top_level,
@@ -253,9 +254,15 @@ def _convert_optional_call_expr_global(
                 tmp_n = f"__n_arg_{k}"
                 tmp_p = f"__tmp_arg_{k}"
                 idx_n = f"__i_arg_{k}"
-                cargs.append(extent_expr)
                 if temp_kind == "pack":
                     src_elem, mask_elem = elem_c.split("@@", 1)
+                    cargs.append(
+                        "({ "
+                        + f"int {tmp_n} = 0; "
+                        + f"for (int {idx_n} = 0; {idx_n} < ({extent_expr}); ++{idx_n}) if ({mask_elem}) ++{tmp_n}; "
+                        + f"{tmp_n}; "
+                        + "})"
+                    )
                     cargs.append(
                         "({ "
                         + f"int {tmp_n} = 0; "
@@ -268,6 +275,7 @@ def _convert_optional_call_expr_global(
                         + "})"
                     )
                 else:
+                    cargs.append(extent_expr)
                     cargs.append(
                         "({ "
                         + f"int {tmp_n} = {extent_expr}; "
@@ -10428,6 +10436,35 @@ def _rank1_actual_temp_info(
                 assumed_extents,
                 proc_arg_extent_names,
             )
+            if src_term is not None and mask_term is None:
+                mask_ctor = _array_constructor_items(pack_args[1])
+                if mask_ctor is not None and len(mask_ctor) == 2:
+                    first_mask = _convert_expr(
+                        mask_ctor[0],
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+                    tail_mask = _rewrite_rank1_view_expr(
+                        mask_ctor[1],
+                        idx_name,
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+                    if tail_mask is not None:
+                        tail_elem, _tail_extent_raw, _tail_ctype = tail_mask
+                        shifted_idx = f"(({idx_name}) - 1)"
+                        tail_elem = re.sub(
+                            rf"\b{re.escape(idx_name)}\b",
+                            shifted_idx,
+                            tail_elem,
+                        )
+                        mask_term = (f"(({idx_name}) == 0 ? ({first_mask}) : ({tail_elem}))", src_term[1], "logical")
             if src_term is not None and mask_term is not None:
                 src_elem, src_extent_raw, src_ctype = src_term
                 mask_elem, _mask_extent_raw, _ = mask_term
@@ -11167,12 +11204,19 @@ def _expand_assumed_shape_actual_arg(
             )
             if temp_info is not None:
                 temp_kind, base_cty, extent_expr, payload = temp_info
-                extent_args.append(extent_expr)
                 if temp_kind == "pack":
                     src_elem, mask_elem = payload.split("@@", 1)
+                    extent_args.append(
+                        "({ "
+                        + "int __n_tmp_count = 0; "
+                        + f"for (int __i_tmp = 0; __i_tmp < ({extent_expr}); ++__i_tmp) if ({mask_elem}) ++__n_tmp_count; "
+                        + "__n_tmp_count; "
+                        + "})"
+                    )
                     return extent_args, (
                         "({ "
-                        + f"int __n_tmp = {extent_expr}; "
+                        + "int __n_tmp = 0; "
+                        + f"for (int __i_tmp = 0; __i_tmp < ({extent_expr}); ++__i_tmp) if ({mask_elem}) ++__n_tmp; "
                         + f"{base_cty} *__tmp_arr = ({base_cty}*) malloc(sizeof({base_cty}) * (__n_tmp)); "
                         + "if (!__tmp_arr && __n_tmp > 0) exit(1); "
                         + "int __fill_tmp = 0; "
@@ -11181,6 +11225,7 @@ def _expand_assumed_shape_actual_arg(
                         + "} "
                         + "__tmp_arr; })"
                     )
+                extent_args.append(extent_expr)
                 return extent_args, (
                     "({ "
                     + f"int __n_tmp = {extent_expr}; "
@@ -12179,6 +12224,54 @@ def _convert_expr(
                         arr_extent_reduce = rhs_extent_reduce
                         scalar_expr_reduce = lhs_reduce
                 if arr_expr_reduce:
+                    arr_view_reduce = _rewrite_rank1_view_expr(
+                        arr_expr_reduce,
+                        "__i_char_red",
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+                    if arr_view_reduce is not None and arr_extent_reduce == "0":
+                        arr_elem_reduce, arr_extent_view_reduce, _arr_ctype_reduce = arr_view_reduce
+                        extent_c_reduce = _convert_expr(
+                            arr_extent_view_reduce,
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        )
+                        scalar_c_reduce = _convert_expr(
+                            scalar_expr_reduce,
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        )
+                        cmp_reduce = f"(strcmp(trim_s({arr_elem_reduce}), trim_s({scalar_c_reduce})) {'==' if op_reduce == '==' else '!='} 0)"
+                        if m_reduce_scalar[0].lower() == "count":
+                            return (
+                                f"({{ int __count = 0; "
+                                f"for (int __i_char_red = 0; __i_char_red < ({extent_c_reduce}); ++__i_char_red) "
+                                f"if ({cmp_reduce}) ++__count; "
+                                f"__count; }})"
+                            )
+                        if m_reduce_scalar[0].lower() == "any":
+                            return (
+                                f"({{ int __any = 0; "
+                                f"for (int __i_char_red = 0; __i_char_red < ({extent_c_reduce}); ++__i_char_red) "
+                                f"if ({cmp_reduce}) {{ __any = 1; break; }} "
+                                f"__any; }})"
+                            )
+                        return (
+                            f"({{ int __all = 1; "
+                            f"for (int __i_char_red = 0; __i_char_red < ({extent_c_reduce}); ++__i_char_red) "
+                            f"if (!({cmp_reduce})) {{ __all = 0; break; }} "
+                            f"__all; }})"
+                        )
                     arr_c_reduce = _convert_expr(
                         arr_expr_reduce,
                         vars_map,
@@ -12378,8 +12471,8 @@ def _convert_expr(
         return "".join(out_arr)
 
     out = expr.strip()
-    # Convert Fortran single-quoted strings to C double-quoted strings,
-    # but leave apostrophes inside double-quoted literals untouched.
+    # Convert Fortran quoted strings to C strings while preserving quote contents.
+    out = _replace_double_quoted_literals_outside_single(out)
     out = _replace_single_quoted_literals_outside_double(out)
     out = re.sub(r"(?i)\boutput_unit\b", "6", out)
     out = _rewrite_type_bound_calls(out, vars_map, real_type)
@@ -27322,6 +27415,79 @@ def _transpile_unit(
                     )
                     rhs_has_scalar_sum = _extract_single_scalar_sum_call_expr(rhs_raw) is not None
                     rhs_has_array_result_call = _extract_single_array_result_call_expr(rhs_raw, vars_map, real_type) is not None
+                    if rhs_has_array_result_call:
+                        m_rhs_call_whole_sec = re.match(r"^([a-z_]\w*)\s*\((.*)\)\s*$", rhs_raw, re.IGNORECASE)
+                        if m_rhs_call_whole_sec:
+                            raw_args_sec = _split_args_top_level(m_rhs_call_whole_sec.group(2).strip()) if m_rhs_call_whole_sec.group(2).strip() else []
+                            call_info_sec = _array_result_call_info(rhs_raw, vars_map, real_type, preferred_rank=1)
+                            if call_info_sec is not None:
+                                callee_sec, _, _ = call_info_sec
+                                callee_sec_key = _proc_key_local(callee_sec)
+                                raw_args_sec = _normalize_actual_args(callee_sec, raw_args_sec, proc_arg_names)
+                                cargs_sec: List[str] = []
+                                extent_lists_sec = proc_arg_extent_names.get(callee_sec_key, [])
+                                ctypes_sec = proc_arg_ctypes.get(callee_sec_key, [])
+                                opts_sec = proc_arg_optional.get(callee_sec_key, [])
+                                modes_sec = proc_arg_modes.get(callee_sec_key, [])
+                                is_arr_sec = proc_arg_is_array.get(callee_sec_key, [])
+                                if len(raw_args_sec) > len(modes_sec):
+                                    raw_args_sec = raw_args_sec[: len(modes_sec)]
+                                n_expected_sec = max(len(modes_sec), len(opts_sec), len(ctypes_sec), len(is_arr_sec), len(raw_args_sec))
+                                for k in range(n_expected_sec):
+                                    exts = extent_lists_sec[k] if k < len(extent_lists_sec) else []
+                                    if k >= len(raw_args_sec):
+                                        cargs_sec.extend(["0"] * len(exts))
+                                        cargs_sec.append("NULL" if (k < len(opts_sec) and opts_sec[k]) else "0")
+                                        continue
+                                    a = raw_args_sec[k]
+                                    if not _infer_actual_signature(a, vars_map, real_type)[1]:
+                                        exts = []
+                                    extent_args, carg = _expand_assumed_shape_actual_arg(
+                                        a,
+                                        exts,
+                                        vars_map,
+                                        real_type,
+                                        ctypes_sec[k] if k < len(ctypes_sec) else None,
+                                        byref_scalars,
+                                        assumed_extents,
+                                        proc_arg_extent_names,
+                                    )
+                                    cargs_sec.extend(extent_args)
+                                    mode_sec = modes_sec[k] if k < len(modes_sec) else "value"
+                                    arrk_sec = is_arr_sec[k] if k < len(is_arr_sec) else False
+                                    cty_sec = _c_ctype_for_dummy(ctypes_sec[k] if k < len(ctypes_sec) else real_type, real_type)
+                                    if mode_sec == "value":
+                                        cargs_sec.append(carg)
+                                    else:
+                                        if (arrk_sec or bool(exts)) and re.match(r"^\s*\(\([^)]*\[\]\)\{", carg):
+                                            cargs_sec.append(carg)
+                                            continue
+                                        if arrk_sec and carg.lstrip().startswith("&"):
+                                            cargs_sec.append(carg)
+                                            continue
+                                        m_id_sec = re.match(r"^\s*([a-z_]\w*)\s*$", a, re.IGNORECASE)
+                                        if m_id_sec:
+                                            nm_sec = m_id_sec.group(1).lower()
+                                            vv_sec = vars_map.get(nm_sec)
+                                            if vv_sec is not None:
+                                                if vv_sec.is_array or nm_sec in byref_scalars:
+                                                    cargs_sec.append(nm_sec)
+                                                else:
+                                                    cargs_sec.append(f"&{nm_sec}")
+                                                continue
+                                        if (arrk_sec or bool(exts)) and re.match(r"^\s*\(\([^)]*\[\]\)\{", carg):
+                                            cargs_sec.append(carg)
+                                        elif arrk_sec and carg.lstrip().startswith("&"):
+                                            cargs_sec.append(carg)
+                                        else:
+                                            cargs_sec.append(_addressable_actual_expr(carg, cty_sec, k < len(opts_sec) and opts_sec[k], arrk_sec))
+                                tmp_sec = "__tmp_row_rhs"
+                                out.append(" " * indent + f"{lv_sec.ctype} *{tmp_sec} = {_c_proc_name(callee_sec)}({', '.join(cargs_sec)});")
+                                out.append(" " * indent + f"for (int p_fill = 0; p_fill < {ncol}; ++p_fill) {{")
+                                out.append(" " * (indent + 3) + f"{lhs_nm_sec}[(({row}) - 1) + ({d1}) * p_fill] = {tmp_sec}[p_fill];")
+                                out.append(" " * indent + "}")
+                                out.append(" " * indent + f"free({tmp_sec});")
+                                continue
                     if rhs_view is not None and (not rhs_has_scalar_sum) and (not rhs_has_array_result_call):
                         rhs, _, _ = rhs_view
                     else:
