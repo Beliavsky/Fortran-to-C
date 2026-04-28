@@ -98,7 +98,11 @@ class Var:
 
 def _local_data_name_shadows_callable(name: str, vars_map: Dict[str, Var]) -> bool:
     vv = vars_map.get(name.lower())
-    return vv is not None and not vv.is_external and vv.proc_sig is None
+    return (
+        vv is not None
+        and vv.proc_sig is None
+        and (not vv.is_external or vv.is_array or vv.intent is not None or vv.is_allocatable or vv.is_pointer)
+    )
 
 
 _ACTIVE_DERIVED_TYPES: Dict[str, List[tuple[str, str]]] = {}
@@ -12473,6 +12477,8 @@ def _convert_expr(
             return acc
 
     def _rewrite_generic_call(name: str, inner: str) -> Optional[str]:
+        if _local_data_name_shadows_callable(name, vars_map):
+            return None
         args = [x.strip() for x in _split_args_top_level(inner) if x.strip()]
         resolved = _resolve_generic_proc_name(name, args, vars_map, real_type)
         resolved_key = _c_proc_name(resolved).lower()
@@ -12541,6 +12547,8 @@ def _convert_expr(
     out = _rewrite_named_calls(out, _rewrite_generic_call)
     def _rewrite_proc_call_name(name: str, inner: str) -> Optional[str]:
         nm = name.lower()
+        if _local_data_name_shadows_callable(nm, vars_map):
+            return None
         vv = vars_map.get(nm)
         is_known_proc = (
             (vv is not None and vv.is_external)
@@ -18856,7 +18864,11 @@ def _transpile_unit(
                     if use_implicit_result and lhs_raw.lower() == unit_name_l:
                         lhs_raw = implicit_result_name
                     m_rhs_any_call = re.match(r"^\s*([a-z_]\w*)\s*\((.*)\)\s*$", rhs_raw, re.IGNORECASE)
-                    if m_rhs_any_call and any(proc_arg_optional.get(m_rhs_any_call.group(1).lower(), [])):
+                    if (
+                        m_rhs_any_call
+                        and any(proc_arg_optional.get(m_rhs_any_call.group(1).lower(), []))
+                        and not _local_data_name_shadows_callable(m_rhs_any_call.group(1), vars_map)
+                    ):
                         args_rhs = _split_args_top_level(m_rhs_any_call.group(2).strip()) if m_rhs_any_call.group(2).strip() else []
                         rhs = _convert_optional_call_expr(m_rhs_any_call.group(1), args_rhs)
                     else:
@@ -29106,6 +29118,50 @@ def _transpile_unit(
                                     out.append(" " * (indent + 3) + "}")
                                     out.append(" " * indent + "}")
                                     continue
+                        call_info_sec = _array_result_call_info(rhs_raw, vars_map, real_type, preferred_rank=1)
+                        if call_info_sec is not None:
+                            callee_sec, rv_sec, _ = call_info_sec
+                            raw_args_sec = _split_args_top_level(m_rhs_sec[1]) if (m_rhs_sec := _match_whole_name_call(rhs_raw.strip())) else []
+                            rhs_call_sec = _convert_optional_call_expr_global(
+                                callee_sec,
+                                raw_args_sec,
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
+                            tmp_rhs_sec = _new_tmp_name(callee_sec.split("::")[-1])
+                            out.append(" " * indent + "{")
+                            out.append(" " * (indent + 3) + f"{rv_sec.ctype or lv_sec.ctype or real_type} *{tmp_rhs_sec} = {rhs_call_sec};")
+                            out.append(" " * (indent + 3) + f"if ({st} > 0) {{")
+                            out.append(" " * (indent + 6) + f"for (int i_fill = {lo}, p_fill = 0; i_fill <= {hi}; i_fill += {st}, ++p_fill) {{")
+                            if (lv_sec.ctype or "").lower() == "char *":
+                                if lv_sec.is_allocatable or _is_assumed_shape(lv_sec.dim):
+                                    out.append(" " * (indent + 9) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {tmp_rhs_sec}[p_fill]);")
+                                elif lv_sec.char_len:
+                                    out.append(" " * (indent + 9) + f"assign_str({lhs_nm_sec}[i_fill - 1], {_simplify_int_expr_text(lv_sec.char_len)}, {tmp_rhs_sec}[p_fill]);")
+                                else:
+                                    out.append(" " * (indent + 9) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {tmp_rhs_sec}[p_fill]);")
+                            else:
+                                out.append(" " * (indent + 9) + f"{lhs_nm_sec}[i_fill - 1] = {tmp_rhs_sec}[p_fill];")
+                            out.append(" " * (indent + 6) + "}")
+                            out.append(" " * (indent + 3) + "} else {")
+                            out.append(" " * (indent + 6) + f"for (int i_fill = {lo}, p_fill = 0; i_fill >= {hi}; i_fill += {st}, ++p_fill) {{")
+                            if (lv_sec.ctype or "").lower() == "char *":
+                                if lv_sec.is_allocatable or _is_assumed_shape(lv_sec.dim):
+                                    out.append(" " * (indent + 9) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {tmp_rhs_sec}[p_fill]);")
+                                elif lv_sec.char_len:
+                                    out.append(" " * (indent + 9) + f"assign_str({lhs_nm_sec}[i_fill - 1], {_simplify_int_expr_text(lv_sec.char_len)}, {tmp_rhs_sec}[p_fill]);")
+                                else:
+                                    out.append(" " * (indent + 9) + f"assign_str_alloc(&{lhs_nm_sec}[i_fill - 1], {tmp_rhs_sec}[p_fill]);")
+                            else:
+                                out.append(" " * (indent + 9) + f"{lhs_nm_sec}[i_fill - 1] = {tmp_rhs_sec}[p_fill];")
+                            out.append(" " * (indent + 6) + "}")
+                            out.append(" " * (indent + 3) + "}")
+                            out.append(" " * (indent + 3) + f"free({tmp_rhs_sec});")
+                            out.append(" " * indent + "}")
+                            continue
                         rhs = _convert_expr(rhs_expr_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                         out.append(" " * indent + f"if ({st} > 0) {{")
                         out.append(" " * (indent + 3) + f"for (int i_fill = {lo}, p_fill = 0; i_fill <= {hi}; i_fill += {st}, ++p_fill) {{")
@@ -31364,7 +31420,11 @@ def _transpile_unit(
                         pass
                     else:
                         m_rhs_any_call = re.match(r"^\s*([a-z_]\w*)\s*\((.*)\)\s*$", rhs_raw, re.IGNORECASE)
-                        if m_rhs_any_call and any(proc_arg_optional.get(m_rhs_any_call.group(1).lower(), [])):
+                        if (
+                            m_rhs_any_call
+                            and any(proc_arg_optional.get(m_rhs_any_call.group(1).lower(), []))
+                            and not _local_data_name_shadows_callable(m_rhs_any_call.group(1), vars_map)
+                        ):
                             args_rhs = _split_args_top_level(m_rhs_any_call.group(2).strip()) if m_rhs_any_call.group(2).strip() else []
                             rhs = _convert_optional_call_expr(m_rhs_any_call.group(1), args_rhs)
                         else:
@@ -31384,7 +31444,11 @@ def _transpile_unit(
                 lv = vars_map.get(lhs_nm)
                 if lv is not None and (lv.ctype or '').lower() == 'char *' and (not lv.is_array):
                     m_rhs_any_call = re.match(r"^\s*([a-z_]\w*)\s*\((.*)\)\s*$", rhs_raw, re.IGNORECASE)
-                    if m_rhs_any_call and any(proc_arg_optional.get(m_rhs_any_call.group(1).lower(), [])):
+                    if (
+                        m_rhs_any_call
+                        and any(proc_arg_optional.get(m_rhs_any_call.group(1).lower(), []))
+                        and not _local_data_name_shadows_callable(m_rhs_any_call.group(1), vars_map)
+                    ):
                         args_rhs = _split_args_top_level(m_rhs_any_call.group(2).strip()) if m_rhs_any_call.group(2).strip() else []
                         rhs = _convert_optional_call_expr(m_rhs_any_call.group(1), args_rhs)
                     else:
@@ -31570,7 +31634,11 @@ def _transpile_unit(
                     hi_raw = m_lhs_sub.group(3).strip()
                     hi = _convert_expr(hi_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names) if hi_raw else len_expr
                     m_rhs_any_call = re.match(r"^\s*([a-z_]\w*)\s*\((.*)\)\s*$", rhs_raw, re.IGNORECASE)
-                    if m_rhs_any_call and any(proc_arg_optional.get(m_rhs_any_call.group(1).lower(), [])):
+                    if (
+                        m_rhs_any_call
+                        and any(proc_arg_optional.get(m_rhs_any_call.group(1).lower(), []))
+                        and not _local_data_name_shadows_callable(m_rhs_any_call.group(1), vars_map)
+                    ):
                         args_rhs = _split_args_top_level(m_rhs_any_call.group(2).strip()) if m_rhs_any_call.group(2).strip() else []
                         rhs = _convert_optional_call_expr(m_rhs_any_call.group(1), args_rhs)
                     else:
@@ -31754,7 +31822,11 @@ def _transpile_unit(
                     if len(lhs_idx_parts_fb) == 1 and not _split_colon_top_level(lhs_idx_parts_fb[0].strip()):
                         idx_fb = _convert_expr(lhs_idx_text_fb, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                         m_rhs_any_call_fb = re.match(r"^\s*([a-z_]\w*)\s*\((.*)\)\s*$", rhs_raw, re.IGNORECASE)
-                        if m_rhs_any_call_fb and any(proc_arg_optional.get(m_rhs_any_call_fb.group(1).lower(), [])):
+                        if (
+                            m_rhs_any_call_fb
+                            and any(proc_arg_optional.get(m_rhs_any_call_fb.group(1).lower(), []))
+                            and not _local_data_name_shadows_callable(m_rhs_any_call_fb.group(1), vars_map)
+                        ):
                             args_rhs_fb = _split_args_top_level(m_rhs_any_call_fb.group(2).strip()) if m_rhs_any_call_fb.group(2).strip() else []
                             rhs_fb = _convert_optional_call_expr(m_rhs_any_call_fb.group(1), args_rhs_fb)
                         else:
@@ -31918,7 +31990,11 @@ def _transpile_unit(
 
             lhs = _convert_expr(lhs_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             m_rhs_any_call = re.match(r"^\s*([a-z_]\w*)\s*\((.*)\)\s*$", rhs_raw, re.IGNORECASE)
-            if m_rhs_any_call and any(proc_arg_optional.get(m_rhs_any_call.group(1).lower(), [])):
+            if (
+                m_rhs_any_call
+                and any(proc_arg_optional.get(m_rhs_any_call.group(1).lower(), []))
+                and not _local_data_name_shadows_callable(m_rhs_any_call.group(1), vars_map)
+            ):
                 args_rhs = _split_args_top_level(m_rhs_any_call.group(2).strip()) if m_rhs_any_call.group(2).strip() else []
                 rhs = _convert_optional_call_expr(m_rhs_any_call.group(1), args_rhs)
             else:
