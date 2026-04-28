@@ -18360,6 +18360,63 @@ def _transpile_unit(
                             out.append(" " * (indent + 3) + f"if (!__read_ok) {fail_stmt}")
                         out.append(" " * indent + "}")
                         continue
+                if src_cty in {"char *", "string", "trim_string"}:
+                    rank1_view_rd = _rewrite_rank1_view_expr(
+                        tgt_raw,
+                        "__read_i",
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+                    if rank1_view_rd is not None:
+                        elem_expr_rd, n_expr_rd, elem_cty_rd = rank1_view_rd
+                        if elem_cty_rd in {"int", "float", "double"}:
+                            if elem_cty_rd == "int":
+                                scan_fmt = "%d%n"
+                            elif elem_cty_rd == "float":
+                                scan_fmt = "%f%n"
+                            else:
+                                scan_fmt = "%lf%n"
+                            out.append(" " * indent + "{")
+                            out.append(" " * (indent + 3) + f"const char *__read_p = {src_c};")
+                            out.append(" " * (indent + 3) + "int __read_n = 0;")
+                            out.append(" " * (indent + 3) + "int __read_ok = 1;")
+                            out.append(" " * (indent + 3) + f"for (int __read_i = 0; __read_i < ({n_expr_rd}); ++__read_i) {{")
+                            out.append(" " * (indent + 6) + "while (*__read_p == ' ' || *__read_p == '\\t' || *__read_p == '\\r' || *__read_p == '\\n' || *__read_p == '\\f' || *__read_p == '\\v' || *__read_p == ',') ++__read_p;")
+                            out.append(" " * (indent + 6) + f'if (sscanf(__read_p, "{scan_fmt}", &({elem_expr_rd}), &__read_n) != 1) {{ __read_ok = 0; break; }}')
+                            out.append(" " * (indent + 6) + "__read_p += __read_n;")
+                            out.append(" " * (indent + 3) + "}")
+                            if iostat_txt:
+                                out.append(" " * (indent + 3) + f"{iostat_txt} = __read_ok ? 0 : 1;")
+                            else:
+                                out.append(" " * (indent + 3) + f"if (!__read_ok) {fail_stmt}")
+                            out.append(" " * indent + "}")
+                            continue
+                        if (elem_cty_rd or "").lower() == "char *":
+                            out.append(" " * indent + "{")
+                            out.append(" " * (indent + 3) + f"const char *__read_p = {src_c};")
+                            out.append(" " * (indent + 3) + "int __read_ok = 1;")
+                            out.append(" " * (indent + 3) + f"for (int __read_i = 0; __read_i < ({n_expr_rd}); ++__read_i) {{")
+                            out.append(" " * (indent + 6) + "while (*__read_p == ' ' || *__read_p == '\\t' || *__read_p == '\\r' || *__read_p == '\\n' || *__read_p == '\\f' || *__read_p == '\\v' || *__read_p == ',') ++__read_p;")
+                            out.append(" " * (indent + 6) + "if (*__read_p == '\\0') { __read_ok = 0; break; }")
+                            out.append(" " * (indent + 6) + "const char *__word_start = __read_p;")
+                            out.append(" " * (indent + 6) + "while (*__read_p != '\\0' && *__read_p != ' ' && *__read_p != '\\t' && *__read_p != '\\r' && *__read_p != '\\n' && *__read_p != '\\f' && *__read_p != '\\v' && *__read_p != ',') ++__read_p;")
+                            out.append(" " * (indent + 6) + "int __word_len = (int)(__read_p - __word_start);")
+                            out.append(" " * (indent + 6) + "char *__word_tmp = (char*) malloc((size_t)__word_len + 1);")
+                            out.append(" " * (indent + 6) + f"if (!__word_tmp) {{ __read_ok = 0; break; }}")
+                            out.append(" " * (indent + 6) + "memcpy(__word_tmp, __word_start, (size_t)__word_len);")
+                            out.append(" " * (indent + 6) + "__word_tmp[__word_len] = '\\0';")
+                            out.append(" " * (indent + 6) + f"assign_str_alloc(&({elem_expr_rd}), __word_tmp);")
+                            out.append(" " * (indent + 6) + "free(__word_tmp);")
+                            out.append(" " * (indent + 3) + "}")
+                            if iostat_txt:
+                                out.append(" " * (indent + 3) + f"{iostat_txt} = __read_ok ? 0 : 1;")
+                            else:
+                                out.append(" " * (indent + 3) + f"if (!__read_ok) {fail_stmt}")
+                            out.append(" " * indent + "}")
+                            continue
                 if (
                     src_cty in {"char *", "string", "trim_string"}
                     and tv is not None
