@@ -33662,6 +33662,9 @@ def transpile_fortran_to_c(
             emitted_module_globals.add(nm)
             vv_global = Var(**{**vv.__dict__, "is_module_var": True})
             out.append(_emit_decl(nm, vv_global, decls, real_type, False))
+            if (vv.is_allocatable or vv.is_pointer) and vv.is_array:
+                for en in _alloc_extent_names(nm, max(1, len(_dim_parts(vv.dim)))):
+                    out.append(f"static int {en} = 0;")
     for decls in host_program_decl_maps.values():
         for nm, vv in decls.items():
             if vv.is_external:
