@@ -8948,6 +8948,8 @@ def _rewrite_rank1_view_expr(
         expr_rw = _rewrite_named_calls(expr_rw, _drop_extent_leading_arg)
     for marker, scalar_c in scalar_call_repls.items():
         expr_rw = expr_rw.replace(marker, scalar_c)
+        if base_extent is not None:
+            base_extent = base_extent.replace(marker, scalar_c)
     elem_c = _convert_expr(
         expr_rw,
         vars_map,
