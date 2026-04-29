@@ -1680,7 +1680,13 @@ def _array_result_call_info(
     real_type: str,
     preferred_rank: Optional[int] = None,
 ) -> Optional[tuple[str, Var, str]]:
-    m_call = re.fullmatch(r"\s*([a-z_]\w*)\s*\((.*)\)\s*", expr, re.IGNORECASE)
+    expr_s = expr.strip()
+    m_call = re.fullmatch(r"\s*([a-z_]\w*)\s*\((.*)\)\s*", expr_s, re.IGNORECASE)
+    if not m_call:
+        rewritten = _rewrite_overloaded_operator_expr(expr_s, vars_map, real_type)
+        if rewritten != expr_s:
+            expr_s = rewritten
+            m_call = re.fullmatch(r"\s*([a-z_]\w*)\s*\((.*)\)\s*", expr_s, re.IGNORECASE)
     if not m_call:
         return None
     raw_name = m_call.group(1)
@@ -4279,10 +4285,9 @@ def _emit_basic_formatted_items_output(
         if len(items) == 1:
             call_info0 = _array_result_call_info(items[0], vars_map, real_type)
             if call_info0 is not None:
-                callee0, av0, _ = call_info0
+                callee0, av0, args_text0 = call_info0
                 if _var_render_ctype(av0, real_type) == "string":
-                    m_call0 = re.match(r"^([a-z_]\w*)\s*\((.*)\)\s*$", items[0], re.IGNORECASE)
-                    raw_args0 = _split_args_top_level(m_call0.group(2).strip()) if m_call0 and m_call0.group(2).strip() else []
+                    raw_args0 = _split_args_top_level(args_text0.strip()) if args_text0.strip() else []
                     raw_args0 = _normalize_actual_args(callee0, raw_args0, _ACTIVE_PROC_ARG_NAMES)
                     cargs0: List[str] = []
                     out_len0: Optional[str] = None
@@ -4350,10 +4355,9 @@ def _emit_basic_formatted_items_output(
     if len(items) == 1:
         call_info0 = _array_result_call_info(items[0], vars_map, real_type)
         if call_info0 is not None:
-            callee0, av0, _ = call_info0
+            callee0, av0, args_text0 = call_info0
             if av0.is_array and len(_dim_parts(av0.dim)) == 1:
-                m_call0 = re.match(r"^([a-z_]\w*)\s*\((.*)\)\s*$", items[0], re.IGNORECASE)
-                raw_args0 = _split_args_top_level(m_call0.group(2).strip()) if m_call0 and m_call0.group(2).strip() else []
+                raw_args0 = _split_args_top_level(args_text0.strip()) if args_text0.strip() else []
                 raw_args0 = _normalize_actual_args(callee0, raw_args0, _ACTIVE_PROC_ARG_NAMES)
                 cargs0: List[str] = []
                 callee0_key = callee0
@@ -4739,9 +4743,8 @@ def _emit_basic_formatted_items_output(
                 return True
         call_info_tail = _array_result_call_info(items[-1], vars_map, real_type, preferred_rank=1)
         if call_info_tail is not None and prefix_data == len(items) - 1:
-            callee0, av0, _ = call_info_tail
-            m_call0 = re.match(r"^([a-z_]\w*)\s*\((.*)\)\s*$", items[-1], re.IGNORECASE)
-            raw_args0 = _split_args_top_level(m_call0.group(2).strip()) if m_call0 and m_call0.group(2).strip() else []
+            callee0, av0, args_text0 = call_info_tail
+            raw_args0 = _split_args_top_level(args_text0.strip()) if args_text0.strip() else []
             raw_args0 = _normalize_actual_args(callee0, raw_args0, _ACTIVE_PROC_ARG_NAMES)
             cargs0: List[str] = []
             out_len0: Optional[str] = None
@@ -4860,10 +4863,9 @@ def _emit_basic_formatted_items_output(
     if len(items) == 1:
         call_info0 = _array_result_call_info(items[0], vars_map, real_type)
         if call_info0 is not None:
-            callee0, av0, _ = call_info0
+            callee0, av0, args_text0 = call_info0
             if _var_render_ctype(av0, real_type) == "string":
-                m_call0 = re.match(r"^([a-z_]\w*)\s*\((.*)\)\s*$", items[0], re.IGNORECASE)
-                raw_args0 = _split_args_top_level(m_call0.group(2).strip()) if m_call0 and m_call0.group(2).strip() else []
+                raw_args0 = _split_args_top_level(args_text0.strip()) if args_text0.strip() else []
                 raw_args0 = _normalize_actual_args(callee0, raw_args0, _ACTIVE_PROC_ARG_NAMES)
                 cargs0: List[str] = []
                 out_len0: Optional[str] = None
@@ -4934,10 +4936,9 @@ def _emit_basic_formatted_items_output(
     if repeat_group is not None and len(items) == 1:
         call_info0 = _array_result_call_info(items[0], vars_map, real_type)
         if call_info0 is not None:
-            callee0, av0, _ = call_info0
+            callee0, av0, args_text0 = call_info0
             if _var_render_ctype(av0, real_type) == "string":
-                m_call0 = re.match(r"^([a-z_]\w*)\s*\((.*)\)\s*$", items[0], re.IGNORECASE)
-                raw_args0 = _split_args_top_level(m_call0.group(2).strip()) if m_call0 and m_call0.group(2).strip() else []
+                raw_args0 = _split_args_top_level(args_text0.strip()) if args_text0.strip() else []
                 raw_args0 = _normalize_actual_args(callee0, raw_args0, _ACTIVE_PROC_ARG_NAMES)
                 cargs0: List[str] = []
                 out_len0: Optional[str] = None
@@ -5173,9 +5174,8 @@ def _emit_basic_formatted_items_output(
             prefix_vals = [(_convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names), _format_item_ctype(it, vars_map, real_type)) for it in items[:-1]]
             data_fixed = sum(1 for tok in fixed_toks if tok.get('kind') == 'data')
             if data_fixed == len(prefix_vals):
-                callee0, av0, _ = call_info_tail
-                m_call0 = re.match(r"^([a-z_]\w*)\s*\((.*)\)\s*$", items[-1], re.IGNORECASE)
-                raw_args0 = _split_args_top_level(m_call0.group(2).strip()) if m_call0 and m_call0.group(2).strip() else []
+                callee0, av0, args_text0 = call_info_tail
+                raw_args0 = _split_args_top_level(args_text0.strip()) if args_text0.strip() else []
                 raw_args0 = _normalize_actual_args(callee0, raw_args0, _ACTIVE_PROC_ARG_NAMES)
                 cargs0: List[str] = []
                 out_len0: Optional[str] = None
@@ -5896,9 +5896,8 @@ def _array_constructor_item_count_expr(
     item_text = str(item).strip()
     call_info = _array_result_call_info(item_text, vars_map, real_type, preferred_rank=1)
     if call_info is not None:
-        callee, av, _ = call_info
-        m_call = re.match(r"^([a-z_]\w*)\s*\((.*)\)\s*$", item_text, re.IGNORECASE)
-        raw_args = _split_args_top_level(m_call.group(2).strip()) if m_call and m_call.group(2).strip() else []
+        callee, av, args_text = call_info
+        raw_args = _split_args_top_level(args_text.strip()) if args_text.strip() else []
         raw_args = _normalize_actual_args(callee, raw_args, _ACTIVE_PROC_ARG_NAMES)
         if _is_dynamic_array_result(av) and len(_dim_parts(av.dim)) == 1:
             extent_lists = (proc_arg_extent_names or {}).get(callee, [])
@@ -6040,9 +6039,8 @@ def _emit_whole_array_constructor_assignments(
         nonlocal loop_seq
         call_info = _array_result_call_info(item_text, cur_vars, real_type, preferred_rank=1)
         if call_info is not None:
-            callee_arr, av_arr, _ = call_info
-            m_call_arr = re.match(r"^([a-z_]\w*)\s*\((.*)\)\s*$", item_text, re.IGNORECASE)
-            raw_args_arr = _split_args_top_level(m_call_arr.group(2).strip()) if m_call_arr and m_call_arr.group(2).strip() else []
+            callee_arr, av_arr, args_text_arr = call_info
+            raw_args_arr = _split_args_top_level(args_text_arr.strip()) if args_text_arr.strip() else []
             raw_args_arr = _normalize_actual_args(callee_arr, raw_args_arr, _ACTIVE_PROC_ARG_NAMES)
             cargs_arr: List[str] = []
             extent_lists_arr = (proc_arg_extent_names or {}).get(callee_arr, [])
