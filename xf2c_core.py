@@ -209,7 +209,7 @@ def _convert_optional_call_expr_global(
     cl = callee.lower()
     callee_key = _c_proc_name(callee).lower()
     byref_scalars = byref_scalars or set()
-    raw_args = _normalize_actual_args(callee, raw_args, _ACTIVE_PROC_ARG_NAMES)
+    raw_args = _normalize_actual_args(callee, raw_args, _ACTIVE_PROC_ARG_NAMES, preserve_omitted=True)
     modes = _ACTIVE_PROC_ARG_MODES.get(cl, [])
     opts = _ACTIVE_PROC_ARG_OPTIONAL.get(cl, [])
     ctypes = _ACTIVE_PROC_ARG_CTYPES.get(cl, [])
@@ -3137,6 +3137,7 @@ def _normalize_actual_args(
     callee: str,
     raw_args: List[str],
     proc_arg_names: Dict[str, List[str]],
+    preserve_omitted: bool = False,
 ) -> List[str]:
     callee_l = callee.lower()
     qn = f"{_ACTIVE_CURRENT_MODULE.lower()}::{callee_l}" if _ACTIVE_CURRENT_MODULE else ""
@@ -3162,6 +3163,15 @@ def _normalize_actual_args(
             next_pos += 1
         else:
             extras.append(a.strip())
+    if preserve_omitted:
+        last = len(ordered) - 1
+        while last >= 0 and ordered[last] is None:
+            last -= 1
+        if last >= 0:
+            return [
+                x if x is not None else _OMITTED_ACTUAL_SENTINEL
+                for x in ordered[: last + 1]
+            ] + extras
     return [x for x in ordered if x is not None] + extras
 
 def _format_item_ctype(expr: str, vars_map: Dict[str, Var], real_type: str) -> str:
@@ -12703,7 +12713,19 @@ def _convert_expr(
     out = re.sub(r"(?<![<>=!])/=", "!=", out)
     out = re.sub(r"(?i)\.true\.", "1", out)
     out = re.sub(r"(?i)\.false\.", "0", out)
-    out = re.sub(r"(?i)\bpresent\s*\(\s*([a-z_]\w*)\s*\)", r"(\1 != NULL)", out)
+    def _rewrite_present_scalar(m: re.Match[str]) -> str:
+        nm = m.group(1).lower()
+        vv = vars_map.get(nm)
+        if (
+            vv is not None
+            and vv.optional
+            and vv.is_array
+            and (vv.is_allocatable or vv.is_pointer)
+        ):
+            return f"({_arg_c_name(nm, vv)} != NULL)"
+        return f"({nm} != NULL)"
+
+    out = re.sub(r"(?i)\bpresent\s*\(\s*([a-z_]\w*)\s*\)", _rewrite_present_scalar, out)
 
     def _rewrite_derived_ctor(name: str, inner: str) -> Optional[str]:
         nm = name.lower()
@@ -17353,7 +17375,7 @@ def _transpile_unit(
 
     def _convert_optional_call_expr(callee: str, raw_args: List[str]) -> str:
         cl = _proc_key_local(callee)
-        raw_args = _normalize_actual_args(callee, raw_args, proc_arg_names)
+        raw_args = _normalize_actual_args(callee, raw_args, proc_arg_names, preserve_omitted=True)
         modes = proc_arg_modes.get(cl, [])
         opts = proc_arg_optional.get(cl, [])
         intents = proc_arg_intents.get(cl, [])
@@ -19324,7 +19346,7 @@ def _transpile_unit(
                     out.append(" " * indent + f"mvbits_{kind_suffix}_s({from_c}, {frompos_c}, {len_c}, &({to_c}), {topos_c});")
                 continue
             callee = _resolve_generic_proc_name(raw_callee, fargs, vars_map, real_type)
-            fargs = _normalize_actual_args(callee, fargs, proc_arg_names)
+            fargs = _normalize_actual_args(callee, fargs, proc_arg_names, preserve_omitted=True)
             if callee.lower() == "move_alloc" and len(fargs) >= 2:
                 src_raw = fargs[0].strip()
                 dst_raw = fargs[1].strip()
