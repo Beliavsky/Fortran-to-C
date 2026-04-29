@@ -300,6 +300,13 @@ def _convert_optional_call_expr_global(
         if mode == "value":
             cargs.append(_pass_value_actual_expr(a, cexpr, vars_map, cty, byref_scalars))
             continue
+        m_opt_deref = re.match(r"^\s*\(\*\s*([a-z_]\w*)\s*\)\s*$", a, re.IGNORECASE)
+        if opt and not arrk and m_opt_deref:
+            nm_opt = m_opt_deref.group(1).lower()
+            vv_opt = vars_map.get(nm_opt)
+            if vv_opt is not None and vv_opt.optional and not vv_opt.is_array:
+                cargs.append(nm_opt)
+                continue
         if exts:
             cargs.append(cexpr)
             continue
@@ -14336,26 +14343,35 @@ def _convert_expr(
             return None
         args = _split_args_top_level(inner)
         changed = False
-        for i, a in enumerate(args):
-            if i >= len(opts) or not opts[i]:
+        assumed_ranks = _ACTIVE_PROC_ARG_ASSUMED_RANKS.get(cl, [])
+        arg_i = 0
+        for formal_i, opt_formal in enumerate(opts):
+            rank_i = assumed_ranks[formal_i] if formal_i < len(assumed_ranks) else 0
+            arg_i += max(0, rank_i or 0)
+            if arg_i >= len(args):
+                break
+            if not opt_formal:
+                arg_i += 1
                 continue
-            t = a.strip()
+            t = args[arg_i].strip()
             m_ptr = re.match(r"^\(\*\s*([a-z_]\w*)\s*\)$", t, re.IGNORECASE)
             if m_ptr:
                 nm = m_ptr.group(1).lower()
                 vv = vars_map.get(nm)
                 if vv is not None and vv.optional and not vv.is_array:
-                    args[i] = nm
+                    args[arg_i] = nm
                     changed = True
+                    arg_i += 1
                     continue
             m_addr = re.match(r"^&\s*([a-z_]\w*)\s*$", t, re.IGNORECASE)
             if m_addr:
                 nm = m_addr.group(1).lower()
                 vv = vars_map.get(nm)
                 if vv is not None and vv.optional and not vv.is_array:
-                    args[i] = nm
+                    args[arg_i] = nm
                     changed = True
                     continue
+            arg_i += 1
         if changed:
             return f"{name}({', '.join(args)})"
         return None
@@ -17373,6 +17389,13 @@ def _transpile_unit(
             if mode == "value":
                 cargs.append(_pass_value_actual_expr(a, cexpr, vars_map, cty, byref_scalars))
                 continue
+            m_opt_deref = re.match(r"^\s*\(\*\s*([a-z_]\w*)\s*\)\s*$", a, re.IGNORECASE)
+            if opt and not arrk and m_opt_deref:
+                nm_opt = m_opt_deref.group(1).lower()
+                vv_opt = vars_map.get(nm_opt)
+                if vv_opt is not None and vv_opt.optional and not vv_opt.is_array:
+                    cargs.append(nm_opt)
+                    continue
             m_id = re.match(r"^\s*([a-z_]\w*)\s*$", a, re.IGNORECASE)
             if m_id:
                 nm = m_id.group(1).lower()
@@ -18436,6 +18459,36 @@ def _transpile_unit(
                 char_target = tgt_cty in {"char *", "string"} or (
                     tv is not None and (tv.ctype or "").lower() == "char *"
                 )
+                if (
+                    src_cty not in {"char *", "string", "trim_string"}
+                    and tv is not None
+                    and (tv.ctype or "").lower() == "char *"
+                    and (not tv.is_array)
+                    and tv.char_len
+                    and (not tv.is_allocatable)
+                    and (not tv.is_pointer)
+                ):
+                    len_c = _convert_char_len_expr(
+                        tv.char_len,
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+                    if str(tv.char_len).strip() == "*":
+                        len_c = f"((int) strlen({tgt_c}))"
+                    word_tmp = _new_tmp_name("read_word")
+                    stat_tmp = _new_tmp_name("read_word_iostat")
+                    out.append(" " * indent + f"char *{word_tmp} = NULL;")
+                    out.append(" " * indent + f"int {stat_tmp} = read_first_word_alloc_unit({src_c}, &{word_tmp});")
+                    out.append(" " * indent + f"if ({stat_tmp} == 0) assign_str({tgt_c}, {len_c}, {word_tmp});")
+                    out.append(" " * indent + f"free({word_tmp});")
+                    if iostat_txt:
+                        out.append(" " * indent + f"{iostat_txt} = {stat_tmp};")
+                    else:
+                        out.append(" " * indent + f"if ({stat_tmp} != 0) {fail_stmt}")
+                    continue
                 if src_cty in {"char *", "string", "trim_string"}:
                     if char_target:
                         helper = "read_first_word_alloc_s"
