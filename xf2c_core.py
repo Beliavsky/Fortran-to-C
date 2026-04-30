@@ -6545,6 +6545,87 @@ def _emit_list_directed_item_sequence(
                     tmp.append(" " * (ind + 3) + "__first = 0;")
                     tmp.append(" " * ind + "}")
                     return True
+        call_info_arr = _array_result_call_info(item_text, vars_map, real_type, preferred_rank=1)
+        if call_info_arr is not None:
+            callee_arr, av_arr, args_text_arr = call_info_arr
+            raw_args_arr = _split_args_top_level(args_text_arr.strip()) if args_text_arr.strip() else []
+            raw_args_arr = _normalize_actual_args(callee_arr, raw_args_arr, _ACTIVE_PROC_ARG_NAMES)
+            cargs_arr: List[str] = []
+            callee_arr_key = callee_arr
+            extent_lists_arr = (proc_arg_extent_names or {}).get(callee_arr_key, [])
+            ctypes_arr = _ACTIVE_PROC_ARG_CTYPES.get(callee_arr_key, [])
+            opts_arr = _ACTIVE_PROC_ARG_OPTIONAL.get(callee_arr_key, [])
+            modes_arr = _ACTIVE_PROC_ARG_MODES.get(callee_arr_key, [])
+            is_arrs_arr = _ACTIVE_PROC_ARG_IS_ARRAY.get(callee_arr_key, [])
+            n_expected_arr = max(len(modes_arr), len(opts_arr), len(ctypes_arr), len(is_arrs_arr), len(raw_args_arr))
+            for k_arr in range(n_expected_arr):
+                exts_arr = extent_lists_arr[k_arr] if k_arr < len(extent_lists_arr) else []
+                if k_arr >= len(raw_args_arr):
+                    cargs_arr.extend(["0"] * len(exts_arr))
+                    cargs_arr.append("NULL" if (k_arr < len(opts_arr) and opts_arr[k_arr]) else "0")
+                    continue
+                a_arr = raw_args_arr[k_arr]
+                extent_args_arr, carg_arr = _expand_assumed_shape_actual_arg(
+                    a_arr,
+                    exts_arr,
+                    vars_map,
+                    real_type,
+                    ctypes_arr[k_arr] if k_arr < len(ctypes_arr) else None,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                )
+                cargs_arr.extend(extent_args_arr)
+                mode_arr = modes_arr[k_arr] if k_arr < len(modes_arr) else "value"
+                arrk_arr = is_arrs_arr[k_arr] if k_arr < len(is_arrs_arr) else False
+                cty_arr = _c_ctype_for_dummy(ctypes_arr[k_arr] if k_arr < len(ctypes_arr) else real_type, real_type)
+                if mode_arr == "value":
+                    cargs_arr.append(_pass_value_actual_expr(a_arr, carg_arr, vars_map, cty_arr, byref_scalars))
+                else:
+                    m_id_arr = re.match(r"^\s*([a-z_]\w*)\s*$", a_arr, re.IGNORECASE)
+                    if m_id_arr:
+                        nm_arr = m_id_arr.group(1).lower()
+                        vv_arr = vars_map.get(nm_arr)
+                        if vv_arr is not None:
+                            cargs_arr.append(_pass_byref_actual_name(nm_arr, vv_arr, byref_scalars))
+                            continue
+                    cargs_arr.append(_addressable_actual_expr(carg_arr, cty_arr, (k_arr < len(opts_arr) and opts_arr[k_arr]), arrk_arr))
+            out_len_arr = _array_result_copy_length_expr(
+                callee_arr,
+                av_arr,
+                raw_args_arr,
+                _ACTIVE_PROC_ARG_NAMES,
+                vars_map,
+                real_type,
+                byref_scalars,
+                assumed_extents,
+                proc_arg_extent_names,
+                callee_arr_key,
+            )
+            cargs_arr = [
+                _fixed_char_array_actual_expr(arg_arr, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                for arg_arr in cargs_arr
+            ]
+            arr_cty = _var_render_ctype(av_arr, real_type)
+            tmp.append(" " * ind + "{")
+            tmp.append(" " * (ind + 3) + f"{av_arr.ctype} *__ld_arr_call = {callee_arr}({', '.join(cargs_arr)});")
+            tmp.append(" " * (ind + 3) + f"for (int i_pr = 0; i_pr < {out_len_arr}; ++i_pr) {{")
+            if arr_cty == "logical":
+                tmp.append(" " * (ind + 6) + 'printf("%s%s", __first ? "" : " ", (__ld_arr_call[i_pr]) ? "T" : "F");')
+            elif arr_cty == "int":
+                tmp.append(" " * (ind + 6) + 'printf("%s%12d", __first ? "" : " ", __ld_arr_call[i_pr]);')
+            elif arr_cty == "string":
+                tmp.append(" " * (ind + 6) + 'printf("%s%s", (i_pr == 0) ? (__first ? "" : " ") : "", __ld_arr_call[i_pr]);')
+            else:
+                tmp.append(" " * (ind + 6) + f'printf("%s{_list_directed_scalar_fmt(arr_cty)}", __first ? "" : " ", __ld_arr_call[i_pr]);')
+            tmp.append(" " * (ind + 6) + "__first = 0;")
+            tmp.append(" " * (ind + 3) + "}")
+            if arr_cty == "string":
+                tmp.append(" " * (ind + 3) + f"if (__ld_arr_call) free_str_array(__ld_arr_call, {out_len_arr});")
+            else:
+                tmp.append(" " * (ind + 3) + "free(__ld_arr_call);")
+            tmp.append(" " * ind + "}")
+            return True
         cexpr = _convert_expr(item_text, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
         ctype = _format_item_ctype(item_text, vars_map, real_type)
         if typed_char_len is not None and ctype == "string":
@@ -20520,6 +20601,18 @@ def _transpile_unit(
             if not items:
                 out.append(" " * indent + 'printf("\\n");')
                 continue
+            if any(_array_result_call_info(it, vars_map, real_type, preferred_rank=1) is not None for it in items):
+                if _emit_list_directed_item_sequence(
+                    out,
+                    indent,
+                    items,
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                ):
+                    continue
             if len(items) == 1:
                 if _typed_character_constructor_len(items[0]) is not None:
                     if _emit_list_directed_ctor_output(out, indent, items[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names):
@@ -24485,6 +24578,18 @@ def _transpile_unit(
                     continue
                 items = [x.strip() for x in _split_args_top_level(tail) if x.strip()]
                 if any(_parse_implied_do_item(it) is not None for it in items):
+                    if _emit_list_directed_item_sequence(
+                        out,
+                        indent,
+                        items,
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    ):
+                        continue
+                if any(_array_result_call_info(it, vars_map, real_type, preferred_rank=1) is not None for it in items):
                     if _emit_list_directed_item_sequence(
                         out,
                         indent,
