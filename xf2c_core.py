@@ -5669,9 +5669,9 @@ def _emit_basic_formatted_items_output(
                                 out.append(' ' * (indent + 3) + '}')
                                 out.append(' ' * indent + '}')
                                 return True
-        m_ctor = re.match(r'^\[\s*(.*)\s*\]$', items[0])
-        if m_ctor:
-            items = [x.strip() for x in _split_args_top_level(m_ctor.group(1)) if x.strip()]
+        ctor_items = _array_constructor_items(items[0])
+        if ctor_items is not None:
+            items = ctor_items
     for it in items:
         vals.append((_convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names), _format_item_ctype(it, vars_map, real_type)))
     if not vals and not any(tok.get('kind') in {'space','literal'} for tok in toks):
