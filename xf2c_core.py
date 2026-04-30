@@ -6330,6 +6330,39 @@ def _emit_list_directed_ctor_output(
     )
 
 
+def _elemental_scalar_call_has_array_actual(
+    item_text: str,
+    vars_map: Dict[str, Var],
+    real_type: str,
+) -> bool:
+    m = re.match(r"^\s*([a-z_]\w*)\s*\((.*)\)\s*$", item_text, re.IGNORECASE)
+    if not m:
+        return False
+    raw_name = m.group(1)
+    raw_args = _split_args_top_level(m.group(2).strip()) if m.group(2).strip() else []
+    if not raw_args:
+        return False
+    callee = _resolve_generic_proc_name(raw_name, raw_args, vars_map, real_type)
+    rv = _proc_result_var(callee)
+    is_arrs = _ACTIVE_PROC_ARG_IS_ARRAY.get(callee.lower(), [])
+    if not (
+        _ACTIVE_PROC_IS_ELEMENTAL.get(callee.lower(), False)
+        and rv is not None
+        and (not rv.is_array)
+        and all(not arr for arr in is_arrs[:len(raw_args)])
+    ):
+        return False
+    for arg in raw_args:
+        if _array_constructor_items(arg) is not None:
+            return True
+        m_id = re.match(r"^\s*([a-z_]\w*)\s*$", arg, re.IGNORECASE)
+        if m_id:
+            vv = vars_map.get(m_id.group(1).lower())
+            if vv is not None and vv.is_array:
+                return True
+    return False
+
+
 def _emit_list_directed_item_sequence(
     out: List[str],
     indent: int,
@@ -6418,6 +6451,97 @@ def _emit_list_directed_item_sequence(
             vv = vars_map.get(item_text.strip().lower())
             if vv is not None and vv.is_array:
                 return False
+        m_el_call = re.match(r"^\s*([a-z_]\w*)\s*\((.*)\)\s*$", item_text, re.IGNORECASE)
+        if m_el_call:
+            raw_name_el = m_el_call.group(1)
+            raw_args_el = _split_args_top_level(m_el_call.group(2).strip()) if m_el_call.group(2).strip() else []
+            callee_el = _resolve_generic_proc_name(raw_name_el, raw_args_el, vars_map, real_type)
+            rv_el = _proc_result_var(callee_el)
+            modes_el = _ACTIVE_PROC_ARG_MODES.get(callee_el.lower(), [])
+            is_arrs_el = _ACTIVE_PROC_ARG_IS_ARRAY.get(callee_el.lower(), [])
+            ctypes_el = _ACTIVE_PROC_ARG_CTYPES.get(callee_el.lower(), [])
+            if (
+                _ACTIVE_PROC_IS_ELEMENTAL.get(callee_el.lower(), False)
+                and rv_el is not None
+                and (not rv_el.is_array)
+                and raw_args_el
+                and all(not arr for arr in is_arrs_el[:len(raw_args_el)])
+            ):
+                elem_setup: List[str] = []
+                elem_args: List[str] = []
+                loop_len: Optional[str] = None
+                loop_shape: Optional[tuple[str, ...]] = None
+                elemental_ok = True
+                suffix = len(tmp)
+                for k_el, a_el in enumerate(raw_args_el):
+                    mode_el = modes_el[k_el] if k_el < len(modes_el) else "value"
+                    cty_el = _c_ctype_for_dummy(ctypes_el[k_el] if k_el < len(ctypes_el) else real_type, real_type)
+                    ctor_items_el = _array_constructor_items(a_el)
+                    if ctor_items_el is not None:
+                        if mode_el != "value":
+                            elemental_ok = False
+                            break
+                        ctor_cty_el = _array_constructor_ctype(ctor_items_el, vars_map, real_type)
+                        base_cty_el = "int" if ctor_cty_el == "logical" else ("char *" if ctor_cty_el == "string" else ctor_cty_el)
+                        tmp_nm_el = f"__elem_arr_{suffix}_{k_el}"
+                        init_el = ", ".join(
+                            _convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            for it in ctor_items_el
+                        )
+                        elem_setup.append(" " * ind + f"{base_cty_el} {tmp_nm_el}[] = {{{init_el}}};")
+                        cur_len = str(len(ctor_items_el))
+                        cur_shape = (cur_len.replace(" ", "").lower(),)
+                        if loop_len is None:
+                            loop_len = cur_len
+                            loop_shape = cur_shape
+                        elif loop_shape != cur_shape:
+                            elemental_ok = False
+                            break
+                        elem_args.append(f"{tmp_nm_el}[i_el]")
+                        continue
+                    m_id_el = re.match(r"^\s*([a-z_]\w*)\s*$", a_el, re.IGNORECASE)
+                    if m_id_el:
+                        nm_el = m_id_el.group(1).lower()
+                        vv_el = vars_map.get(nm_el)
+                        if vv_el is not None and vv_el.is_array:
+                            dparts_el = _resolved_dim_parts(vv_el, nm_el, assumed_extents)
+                            if len(dparts_el) == 1:
+                                cur_shape = tuple(
+                                    _convert_expr(dp, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names).replace(" ", "").lower()
+                                    for dp in dparts_el
+                                )
+                                cur_len = _dim_product_from_parts(dparts_el, vars_map, real_type, byref_scalars, assumed_extents)
+                                if loop_len is None:
+                                    loop_len = cur_len
+                                    loop_shape = cur_shape
+                                elif loop_shape != cur_shape:
+                                    elemental_ok = False
+                                    break
+                                elem_args.append(f"{nm_el}[i_el]" if mode_el == "value" else f"&{nm_el}[i_el]")
+                                continue
+                        if vv_el is not None:
+                            elem_args.append(_pass_byref_actual_name(nm_el, vv_el, byref_scalars) if mode_el != "value" else nm_el)
+                            continue
+                    cexpr_el = _convert_expr(a_el, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    elem_args.append(cexpr_el if mode_el == "value" else _addressable_actual_expr(cexpr_el, cty_el, False, False))
+                if elemental_ok and loop_len is not None:
+                    rv_cty = "logical" if rv_el.is_logical else _var_render_ctype(rv_el, real_type)
+                    call_expr = f"{_c_proc_name(callee_el)}({', '.join(elem_args)})"
+                    tmp.extend(elem_setup)
+                    tmp.append(" " * ind + f"for (int i_el = 0; i_el < ({loop_len}); ++i_el) {{")
+                    if rv_cty == "logical":
+                        tmp.append(" " * (ind + 3) + f'printf("%s%s", __first ? "" : " ", ({call_expr}) ? "T" : "F");')
+                    elif rv_cty == "int":
+                        tmp.append(" " * (ind + 3) + f'printf("%s%12d", __first ? "" : " ", {call_expr});')
+                    elif rv_cty == "string":
+                        tmp.append(" " * (ind + 3) + f'printf("%s%s", __first ? "" : " ", {call_expr});')
+                    elif rv_cty in {"float", "double"}:
+                        tmp.append(" " * (ind + 3) + f'printf("%s{_list_directed_scalar_fmt(rv_cty)}", __first ? "" : " ", {call_expr});')
+                    else:
+                        tmp.append(" " * (ind + 3) + f'printf("%s{_list_directed_scalar_fmt(rv_cty)}", __first ? "" : " ", {call_expr});')
+                    tmp.append(" " * (ind + 3) + "__first = 0;")
+                    tmp.append(" " * ind + "}")
+                    return True
         cexpr = _convert_expr(item_text, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
         ctype = _format_item_ctype(item_text, vars_map, real_type)
         if typed_char_len is not None and ctype == "string":
@@ -10172,6 +10296,43 @@ def _array_result_extent_exprs(
             return _result_extent_names(callee, max(1, len(parts)))
     formal_names = proc_arg_names.get(callee_key, []) or proc_arg_names.get(callee, [])
     out: List[str] = []
+
+    def _actual_extent_exprs(actual_txt: str) -> Optional[List[str]]:
+        actual_s = actual_txt.strip()
+        arr_call = _array_result_call_info(actual_s, vars_map, real_type)
+        if arr_call is not None:
+            nested_callee, nested_rv, nested_args_txt = arr_call
+            nested_args = [x.strip() for x in _split_args_top_level(nested_args_txt) if x.strip()]
+            return _array_result_extent_exprs(
+                nested_callee,
+                nested_rv,
+                nested_args,
+                proc_arg_names,
+                vars_map,
+                real_type,
+                byref_scalars,
+                assumed_extents,
+                proc_arg_extent_names,
+                callee_key=_c_proc_name(nested_callee).lower(),
+            )
+        ctor_items = _array_constructor_items(actual_s)
+        if ctor_items is not None:
+            return [str(len(ctor_items))]
+        m_id = re.match(r"^\s*([a-z_]\w*)\s*$", actual_s, re.IGNORECASE)
+        if m_id:
+            nm = m_id.group(1).lower()
+            vv = vars_map.get(nm)
+            if vv is not None and vv.is_array:
+                return _resolved_dim_parts(vv, nm, assumed_extents)
+        return _section_shape_exprs(
+            actual_s,
+            vars_map,
+            real_type,
+            byref_scalars,
+            assumed_extents,
+            proc_arg_extent_names,
+        )
+
     def _rw_count(name: str, inner: str) -> Optional[str]:
         if name.lower() != "count":
             return None
@@ -10227,6 +10388,25 @@ def _array_result_extent_exprs(
         for formal_i, formal_nm in enumerate(formal_names):
             if formal_i < len(raw_args):
                 actual_txt = raw_args[formal_i]
+                actual_exts = _actual_extent_exprs(actual_txt)
+                if actual_exts:
+                    def _rw_size_formal(name: str, inner: str, formal: str = formal_nm, exts: List[str] = actual_exts) -> Optional[str]:
+                        if name.lower() != "size":
+                            return None
+                        sz_args = [x.strip() for x in _split_args_top_level(inner) if x.strip()]
+                        if not sz_args:
+                            return None
+                        if _drop_redundant_outer_parens(sz_args[0]).strip().lower() != formal.lower():
+                            return None
+                        if len(sz_args) == 1:
+                            return " * ".join(f"({p})" for p in exts) if len(exts) > 1 else exts[0]
+                        if len(sz_args) == 2 and re.fullmatch(r"[0-9]+", sz_args[1]):
+                            dim_i = int(sz_args[1]) - 1
+                            if 0 <= dim_i < len(exts):
+                                return exts[dim_i]
+                        return None
+
+                    part_s = _rewrite_named_calls(part_s, _rw_size_formal)
                 part_s = re.sub(rf"\b{re.escape(formal_nm)}\b", f"({actual_txt})", part_s, flags=re.IGNORECASE)
         part_s = _rewrite_named_calls(part_s, _rw_count)
         part_s = _rewrite_size_of_ctor_expr(part_s)
@@ -12764,6 +12944,15 @@ def _convert_expr(
     out = re.sub(r"(?i)\.gt\.", ">", out)
     out = re.sub(r"(?i)\.ge\.", ">=", out)
     out = re.sub(r"(?<![<>=!])/=", "!=", out)
+    _logical_hit = _find_top_level_binary_operator(out, ["||", "&&"])
+    if _logical_hit is not None:
+        _pos_log, _op_log = _logical_hit
+        _lhs_log = out[:_pos_log].strip()
+        _rhs_log = out[_pos_log + len(_op_log):].strip()
+        if _lhs_log and _rhs_log:
+            _lhs_c_log = _convert_expr(_lhs_log, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            _rhs_c_log = _convert_expr(_rhs_log, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            return f"({_lhs_c_log}) {_op_log} ({_rhs_c_log})"
     out = re.sub(r"(?i)\.true\.", "1", out)
     out = re.sub(r"(?i)\.false\.", "0", out)
     def _rewrite_present_scalar(m: re.Match[str]) -> str:
@@ -21012,6 +21201,18 @@ def _transpile_unit(
                     proc_arg_extent_names,
                 ):
                     continue
+                if _elemental_scalar_call_has_array_actual(items[0], vars_map, real_type):
+                    if _emit_list_directed_item_sequence(
+                        out,
+                        indent,
+                        items,
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    ):
+                        continue
                 m_minmax_print = re.match(r"^(minval|maxval)\s*\((.*)\)\s*$", items[0], re.IGNORECASE)
                 if m_minmax_print:
                     kind_mm = m_minmax_print.group(1).lower()
@@ -21125,6 +21326,18 @@ def _transpile_unit(
                                 real_type,
                                 newline=True,
                             )
+                            continue
+                    if _elemental_scalar_call_has_array_actual(items[0], vars_map, real_type):
+                        if _emit_list_directed_item_sequence(
+                            out,
+                            indent,
+                            items,
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        ):
                             continue
                     mm_expr = _convert_expr(items[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                     if mm_expr != items[0]:
