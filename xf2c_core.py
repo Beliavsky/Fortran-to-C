@@ -4574,6 +4574,9 @@ def _emit_basic_formatted_items_output(
                     split_idx = idx_tok + 1
                     break
         if split_idx is not None and split_idx < len(fixed_toks):
+            while split_idx < len(fixed_toks) and fixed_toks[split_idx].get('kind') != 'data':
+                split_idx += 1
+        if split_idx is not None and split_idx < len(fixed_toks):
             tail_toks = list(fixed_toks[split_idx:])
             repeat_group = tail_toks
             for period in range(1, len(tail_toks) + 1):
