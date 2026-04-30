@@ -2737,6 +2737,7 @@ def _emit_list_directed_ctor_broadcast_expr(
     ctor_spans = _find_array_constructor_spans(expr_raw)
     if not ctor_spans:
         return False
+    typed_char_len = _typed_character_constructor_len(expr_raw)
     if re.match(r'^\s*[a-z_]\w*\s*\(.*\)\s*$', expr_raw, re.IGNORECASE):
         return False
     ctor_lens: List[Optional[str]] = []
@@ -2864,7 +2865,18 @@ def _emit_list_directed_ctor_broadcast_expr(
     elif expr_cty == 'string':
         out.append(' ' * (indent + 3) + 'int __first = 1;')
         out.append(' ' * (indent + 3) + f'for (int i_pr = 0; i_pr < {npr_expr}; ++i_pr) {{')
-        out.append(' ' * (indent + 6) + f'printf("%s%s", __first ? "" : "", {cit});')
+        if typed_char_len is not None:
+            clen = _convert_char_len_expr(
+                typed_char_len,
+                vars_map,
+                real_type,
+                byref_scalars,
+                assumed_extents,
+                proc_arg_extent_names,
+            )
+            out.append(' ' * (indent + 6) + f'printf("%s%-*.*s", __first ? " " : " ", {clen}, {clen}, {cit});')
+        else:
+            out.append(' ' * (indent + 6) + f'printf("%s%s", __first ? "" : "", {cit});')
         out.append(' ' * (indent + 6) + '__first = 0;')
         out.append(' ' * (indent + 3) + '}')
         out.append(' ' * (indent + 3) + 'printf("\\n");')
@@ -6299,6 +6311,7 @@ def _emit_list_directed_ctor_output(
     assumed_extents: Dict[str, List[str]],
     proc_arg_extent_names: Dict[str, List[List[str]]],
 ) -> bool:
+    typed_char_len = _typed_character_constructor_len(expr_text)
     ctor_items = _array_constructor_items(expr_text)
     if ctor_items is None:
         if _parse_implied_do_item(expr_text) is None:
@@ -6313,6 +6326,7 @@ def _emit_list_directed_ctor_output(
         byref_scalars,
         assumed_extents,
         proc_arg_extent_names,
+        typed_char_len,
     )
 
 
@@ -6325,6 +6339,7 @@ def _emit_list_directed_item_sequence(
     byref_scalars: set[str],
     assumed_extents: Dict[str, List[str]],
     proc_arg_extent_names: Dict[str, List[List[str]]],
+    typed_char_len: Optional[str] = None,
 ) -> bool:
     tmp: List[str] = []
 
@@ -6405,6 +6420,18 @@ def _emit_list_directed_item_sequence(
                 return False
         cexpr = _convert_expr(item_text, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
         ctype = _format_item_ctype(item_text, vars_map, real_type)
+        if typed_char_len is not None and ctype == "string":
+            clen = _convert_char_len_expr(
+                typed_char_len,
+                vars_map,
+                real_type,
+                byref_scalars,
+                assumed_extents,
+                proc_arg_extent_names,
+            )
+            tmp.append(' ' * ind + f'printf("%s%-*.*s", __first ? " " : " ", {clen}, {clen}, {cexpr});')
+            tmp.append(' ' * ind + "__first = 0;")
+            return True
         _emit_list_directed_scalar_printf(
             tmp,
             ind,
@@ -7772,6 +7799,32 @@ def _array_constructor_items(init: Optional[str]) -> Optional[List[str]]:
         if inner == "":
             return []
     return [x.strip() for x in _split_args_top_level(inner) if x.strip()]
+
+
+def _typed_character_constructor_len(init: str) -> Optional[str]:
+    s = init.strip()
+    inner: Optional[str] = None
+    if s.startswith("[") and s.endswith("]"):
+        inner = s[1:-1].strip()
+    elif s.startswith("(/") and s.endswith("/)"):
+        inner = s[2:-2].strip()
+    if inner is None or "::" not in inner:
+        return None
+    lhs, _rhs = inner.split("::", 1)
+    lhs = lhs.strip()
+    m_star = re.match(r"(?is)^character\s*\*\s*([^,\s]+)", lhs)
+    if m_star:
+        return m_star.group(1).strip()
+    m_char = re.match(r"(?is)^character\s*\((.*)\)\s*$", lhs)
+    if not m_char:
+        return None
+    selector = m_char.group(1).strip()
+    parts = [p.strip() for p in _split_args_top_level(selector) if p.strip()]
+    for part in parts:
+        m_len = re.match(r"(?is)^len\s*=\s*(.+)$", part)
+        if m_len:
+            return m_len.group(1).strip()
+    return parts[0] if parts else None
 
 
 def _infer_array_dim_from_init(dim: Optional[str], init: Optional[str]) -> Optional[str]:
@@ -20261,6 +20314,9 @@ def _transpile_unit(
                 out.append(" " * indent + 'printf("\\n");')
                 continue
             if len(items) == 1:
+                if _typed_character_constructor_len(items[0]) is not None:
+                    if _emit_list_directed_ctor_output(out, indent, items[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names):
+                        continue
                 if _is_fortran_string_literal(items[0].strip()):
                     lit0 = _unquote_fortran_string_literal(items[0].strip()).replace("\\", "\\\\").replace('"', '\\"')
                     out.append(" " * indent + f'printf(" %s\\n", "{lit0}");')
