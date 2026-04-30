@@ -5768,16 +5768,15 @@ def _emit_basic_formatted_items_output(
         if m_arr_last:
             an = m_arr_last.group(1).lower()
             av = vars_map.get(an)
-            if av is not None and av.is_array and len(_resolved_dim_parts(av, an, assumed_extents)) == 1:
+            if av is not None and av.is_array:
                 prefix_vals = vals[:-1]
                 data_seen = 0
-                d1 = _convert_expr(
-                    _resolved_dim_parts(av, an, assumed_extents)[0],
+                d1 = _dim_product_from_parts(
+                    _resolved_dim_parts(av, an, assumed_extents),
                     vars_map,
                     real_type,
                     byref_scalars,
                     assumed_extents,
-                    proc_arg_extent_names,
                 )
                 ctype = (av.ctype or real_type).lower()
                 out.append(' ' * indent + '{')
@@ -5804,6 +5803,54 @@ def _emit_basic_formatted_items_output(
                             out.append(' ' * (indent + 3) + f'if (__idx_arr < {d1}) printf("{pf}", {an}[__idx_arr]);')
                             out.append(' ' * (indent + 3) + '__idx_arr += 1;')
                         data_seen += 1
+                out.append(' ' * indent + '}')
+                out.append(' ' * indent + 'printf("\\n");')
+                return True
+    if repeat_group is not None and len(items) >= 2:
+        m_arr_last = re.match(r'^([a-z_]\w*)$', items[-1].strip(), re.IGNORECASE)
+        if m_arr_last:
+            an = m_arr_last.group(1).lower()
+            av = vars_map.get(an)
+            if av is not None and av.is_array:
+                prefix_vals = vals[:-1]
+                n_arr = _dim_product_from_parts(
+                    _resolved_dim_parts(av, an, assumed_extents),
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                )
+                ctype = (av.ctype or real_type).lower()
+                out.append(' ' * indent + '{')
+                out.append(' ' * (indent + 3) + 'int __idx_arr = 0;')
+                vi_prefix = 0
+                for tok in fixed_toks:
+                    if tok.get('kind') == 'data':
+                        if vi_prefix < len(prefix_vals):
+                            expr_part, cty_part = prefix_vals[vi_prefix]
+                            if str(tok.get('desc', '')).lower() == 'l' or (cty_part or '').lower() == 'logical':
+                                width = int(tok.get('width', 1) or 1)
+                                out.append(' ' * (indent + 3) + f'printf("%*s", {width}, ({expr_part}) ? "T" : "F");')
+                            else:
+                                pf = _printf_fmt_for_basic_format_token(tok, cty_part or real_type).replace('\\', '\\\\').replace('"', '\\"')
+                                out.append(' ' * (indent + 3) + f'printf("{pf}", {expr_part});')
+                            vi_prefix += 1
+                    else:
+                        emit_tok(tok)
+                out.append(' ' * (indent + 3) + f'while (__idx_arr < {n_arr}) {{')
+                for tok in repeat_group:
+                    kind = tok.get('kind')
+                    if kind == 'data':
+                        if str(tok.get('desc', '')).lower() == 'l' or ctype == 'logical':
+                            width = int(tok.get('width', 1) or 1)
+                            out.append(' ' * (indent + 6) + f'if (__idx_arr < {n_arr}) printf("%*s", {width}, ({an}[__idx_arr]) ? "T" : "F");')
+                        else:
+                            pf = _printf_fmt_for_basic_format_token(tok, ctype).replace('\\', '\\\\').replace('"', '\\"')
+                            out.append(' ' * (indent + 6) + f'if (__idx_arr < {n_arr}) printf("{pf}", {an}[__idx_arr]);')
+                        out.append(' ' * (indent + 6) + '__idx_arr += 1;')
+                    else:
+                        emit_tok(tok)
+                out.append(' ' * (indent + 3) + '}')
                 out.append(' ' * indent + '}')
                 out.append(' ' * indent + 'printf("\\n");')
                 return True
