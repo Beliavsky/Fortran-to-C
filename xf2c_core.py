@@ -17212,7 +17212,22 @@ def _transpile_unit(
     implicit_result_name = "__result"
     use_implicit_result = bool(unit["kind"] == "function" and not (unit.get("result") or "").strip())
     ret_name_c = ""
+    ret_var = Var("int")
+    ret_is_array = False
     fail_stmt = "return 1;"
+
+    def _function_return_expr(expr: str) -> str:
+        if unit["kind"] != "function":
+            return expr
+        if (
+            (ret_var.ctype or "").lower() == "char *"
+            and ret_var.char_len
+            and (not ret_var.is_allocatable)
+            and (not ret_var.is_pointer)
+            and (not ret_is_array)
+        ):
+            return f"copy_str_s({expr})"
+        return expr
 
     if unit["kind"] == "function":
         ret_name = (unit.get("result") or "").lower()
@@ -18912,9 +18927,9 @@ def _transpile_unit(
         if low == "return":
             if unit["kind"] == "function":
                 if unit.get("result"):
-                    out.append(" " * indent + f"return {unit['result']};")
+                    out.append(" " * indent + f"return {_function_return_expr(str(unit['result']))};")
                 else:
-                    out.append(" " * indent + f"return {implicit_result_name};")
+                    out.append(" " * indent + f"return {_function_return_expr(implicit_result_name)};")
             elif unit["kind"] == "subroutine":
                 out.append(" " * indent + "return;")
             else:
@@ -19249,9 +19264,9 @@ def _transpile_unit(
             cond = _convert_condition_expr(m_if_ret.group(1).strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             if unit["kind"] == "function":
                 if unit.get("result"):
-                    out.append(" " * indent + f"if ({cond}) return {unit['result']};")
+                    out.append(" " * indent + f"if ({cond}) return {_function_return_expr(str(unit['result']))};")
                 else:
-                    out.append(" " * indent + f"if ({cond}) return {implicit_result_name};")
+                    out.append(" " * indent + f"if ({cond}) return {_function_return_expr(implicit_result_name)};")
             elif unit["kind"] == "subroutine":
                 out.append(" " * indent + f"if ({cond}) return;")
             else:
@@ -19276,7 +19291,7 @@ def _transpile_unit(
                 out.append(" " * indent + f"if ({cond}) goto {info['continue_label']};")
             continue
         m_if_inline = None
-        if code.lower().startswith("if"):
+        if re.match(r"^if\b", code, re.IGNORECASE):
             open_pos = code.find("(")
             close_pos = _scan_balanced_parens(code, open_pos) if open_pos != -1 else None
             if open_pos != -1 and close_pos is not None:
