@@ -5693,8 +5693,12 @@ def _emit_basic_formatted_items_output(
             lit = str(tok.get('text', '')).replace('\\', '\\\\').replace('"', '\\"')
             out.append(' ' * indent + f'printf("%s", "{lit}");')
         elif kind == 'data' and val_expr is not None:
-            pf = _printf_fmt_for_basic_format_token(tok, val_ctype or real_type).replace('\\', '\\\\').replace('"', '\\"')
-            out.append(' ' * indent + f'printf("{pf}", {val_expr});')
+            if str(tok.get('desc', '')).lower() == 'l' or (val_ctype or '').lower() == 'logical':
+                width = int(tok.get('width', 1) or 1)
+                out.append(' ' * indent + f'printf("%*s", {width}, ({val_expr}) ? "T" : "F");')
+            else:
+                pf = _printf_fmt_for_basic_format_token(tok, val_ctype or real_type).replace('\\', '\\\\').replace('"', '\\"')
+                out.append(' ' * indent + f'printf("{pf}", {val_expr});')
     if repeat_group is None and len(items) >= 1 and data_fixed >= 1:
         item_specs: List[tuple[str, str, str]] = []
         total_data = 0
@@ -17969,6 +17973,7 @@ def _transpile_unit(
             )
 
         lhs_shape_key = _shape_key(lhs_nm_w, lv_w)
+        lhs_rank_w = len(lhs_parts_w)
 
         def _collect_array_names(expr: str) -> list[str]:
             toks = {t.lower() for t in re.findall(r"\b[a-z_]\w*\b", _strip_comment(expr), flags=re.IGNORECASE)}
@@ -17985,7 +17990,7 @@ def _transpile_unit(
             vv = vars_map.get(an)
             if vv is None or (not vv.is_array):
                 return False
-            if _shape_key(an, vv) != lhs_shape_key:
+            if len(_resolved_dim_parts(vv, an, assumed_extents)) != lhs_rank_w:
                 return False
 
         nfill_w = _dim_product_from_parts(lhs_parts_w, vars_map, real_type, byref_scalars, assumed_extents)
@@ -18007,7 +18012,7 @@ def _transpile_unit(
                 vv = vars_map.get(an)
                 if vv is None or (not vv.is_array):
                     return False
-                if _shape_key(an, vv) != lhs_shape_key:
+                if len(_resolved_dim_parts(vv, an, assumed_extents)) != lhs_rank_w:
                     return False
             else_elem = else_rhs_raw
             for an in sorted(else_array_names, key=len, reverse=True):
