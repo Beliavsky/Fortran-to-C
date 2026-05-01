@@ -3108,20 +3108,26 @@ def _infer_dynamic_write_spec(
         line = _strip_comment(raw_line).strip()
         if not line:
             continue
-        m_write = re.match(r'(?is)^write\s*\(\s*([a-z_]\w*)\s*,\s*(.+?)\s*\)\s*(.*)$', line, re.IGNORECASE)
-        if not m_write or m_write.group(1).lower() != target_nm:
+        parsed_write = _split_leading_paren_group(line, "write")
+        if not parsed_write:
             continue
-        fmt_raw = m_write.group(2).strip()
+        ctl = parsed_write[0].strip()
+        ctl_items = [x.strip() for x in _split_args_top_level(ctl) if x.strip()]
+        if len(ctl_items) < 2 or ctl_items[0].lower() != target_nm:
+            continue
+        fmt_raw = ctl_items[1].strip()
         if not _is_fortran_string_literal(fmt_raw):
             continue
         fmt_clean = _unquote_fortran_string_literal(fmt_raw).strip().lower()
-        items = [x.strip() for x in _split_args_top_level(m_write.group(3).strip()) if x.strip()]
+        items = [x.strip() for x in _split_args_top_level(parsed_write[1].strip()) if x.strip()]
         if len(items) != 1:
             continue
         if fmt_clean == '("(a",i0,",2x,a14,2x,a14)")':
             return ("a_a14_a14", items[0])
         if fmt_clean == '("(a",i0,",2x,f14.8,2x,f14.8)")':
             return ("a_f14_8_f14_8", items[0])
+        if fmt_clean == '("(10000a",i0,")")' or fmt_clean == "('(10000a',i0,')')":
+            return ("repeat_a_width", items[0])
     return None
 
 
@@ -6279,6 +6285,13 @@ def _extract_scalar_repeat_group_tokens(fmt_text: str):
         group = list(toks[0].get('tokens') or [])
     else:
         group = list(toks)
+        for period in range(1, len(group) + 1):
+            if len(group) % period != 0:
+                continue
+            chunk = group[:period]
+            if chunk and chunk * (len(group) // period) == group:
+                group = chunk
+                break
     if len(group) > 1 and all(tok.get('kind') == 'data' for tok in group):
         first = group[0]
         if all(tok == first for tok in group[1:]):
@@ -12948,7 +12961,7 @@ def _convert_expr(
     if len(concat_parts) > 1:
         cparts: List[str] = []
         for part in concat_parts:
-            if _format_item_ctype(part.strip(), vars_map, real_type) != "string":
+            if _format_item_ctype(part.strip(), vars_map, real_type) not in {"string", "trim_string", "char *"}:
                 cparts = []
                 break
             cparts.append(_convert_expr(part.strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names))
@@ -24259,8 +24272,49 @@ def _transpile_unit(
             unit_norm = unit_txt.strip().lower() if unit_txt is not None else ""
             write_to_stdout = unit_norm == "*" or unit_norm in stdout_unit_names or ctl.startswith("*")
             if fmt_txt is not None and re.match(r"^\s*[a-z_]\w*\s*$", fmt_txt, re.IGNORECASE):
+                fmt_var_nm_for_write = re.match(r"^\s*([a-z_]\w*)\s*$", fmt_txt, re.IGNORECASE).group(1).lower()
                 tail_fmt_var = tail[1:].strip() if tail.startswith(",") else tail
                 items_fmt_var = [x.strip() for x in _split_args_top_level(tail_fmt_var) if x.strip()]
+                dyn_spec_fmt_var = dynamic_write_formats.get(fmt_var_nm_for_write) or _infer_dynamic_write_spec(fmt_var_nm_for_write, unit["body_lines"][:idx])
+                if (
+                    (not write_to_stdout)
+                    and dyn_spec_fmt_var
+                    and dyn_spec_fmt_var[0] == "repeat_a_width"
+                    and unit_txt is not None
+                    and len(items_fmt_var) == 1
+                ):
+                    m_internal_var = re.match(r"^\s*([a-z_]\w*)\s*$", unit_txt or "", re.IGNORECASE)
+                    node_fmt_var_internal = _parse_implied_do_item(items_fmt_var[0])
+                    if m_internal_var and node_fmt_var_internal is not None and len(node_fmt_var_internal.get("body", [])) == 1:
+                        unit_nm_internal = m_internal_var.group(1).lower()
+                        uv_internal = vars_map.get(unit_nm_internal)
+                        if uv_internal is not None and (uv_internal.ctype or "").lower() == "char *" and not uv_internal.is_array:
+                            var0 = node_fmt_var_internal["var"]
+                            lo0 = _convert_expr(node_fmt_var_internal["lo"], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            hi0 = _convert_expr(node_fmt_var_internal["hi"], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            st0 = _convert_expr(node_fmt_var_internal.get("step") or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            loop_byref = set(byref_scalars or set())
+                            loop_byref.discard(var0)
+                            body_c = _convert_expr(str(node_fmt_var_internal["body"][0]), vars_map, real_type, loop_byref, assumed_extents, proc_arg_extent_names)
+                            width_c = _convert_expr(dyn_spec_fmt_var[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            unit_store_internal = f"*{unit_nm_internal}" if uv_internal.optional else unit_nm_internal
+                            len_c_internal = _convert_expr(uv_internal.char_len or "0", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            if str(uv_internal.char_len or "").strip() == "*":
+                                len_c_internal = f"((int) strlen({unit_store_internal}))"
+                            out.append(" " * indent + "{")
+                            out.append(" " * (indent + 3) + f"char __write_buf[({len_c_internal}) + 1];")
+                            out.append(" " * (indent + 3) + "int __write_pos = 0;")
+                            out.append(" " * (indent + 3) + "__write_buf[0] = '\\0';")
+                            out.append(" " * (indent + 3) + f"for (int {var0} = {lo0}; ({st0}) > 0 ? {var0} <= {hi0} : {var0} >= {hi0}; {var0} += {st0}) {{")
+                            out.append(" " * (indent + 6) + f'if (__write_pos > 0 && __write_pos < ({len_c_internal})) __write_pos += snprintf(__write_buf + __write_pos, (size_t)(({len_c_internal}) - __write_pos + 1), "%s", " ");')
+                            out.append(" " * (indent + 6) + f'if (__write_pos < ({len_c_internal})) __write_pos += snprintf(__write_buf + __write_pos, (size_t)(({len_c_internal}) - __write_pos + 1), "%s", {body_c});')
+                            out.append(" " * (indent + 3) + "}")
+                            if uv_internal.is_allocatable:
+                                out.append(" " * (indent + 3) + f"assign_str_alloc(&{unit_nm_internal}, __write_buf);")
+                            else:
+                                out.append(" " * (indent + 3) + f"assign_str({unit_store_internal}, {len_c_internal}, __write_buf);")
+                            out.append(" " * indent + "}")
+                            continue
                 if unit_txt is not None and len(items_fmt_var) == 2:
                     node_fmt_var = _parse_implied_do_item(items_fmt_var[1])
                     if node_fmt_var is not None and len(node_fmt_var.get("body", [])) == 1:
@@ -24300,6 +24354,51 @@ def _transpile_unit(
                         continue
                     if arg_ty == "string":
                         out.append(" " * indent + f"write_a({unit_c}, {arg_c});")
+                        continue
+            if (not write_to_stdout) and fmt_txt is not None and _is_fortran_string_literal(fmt_txt):
+                fmt_clean_runtime_unit = _unquote_fortran_string_literal(fmt_txt).strip().lower()
+                tail_runtime_unit = tail[1:].strip() if tail.startswith(",") else tail
+                items_runtime_unit = [x.strip() for x in _split_args_top_level(tail_runtime_unit) if x.strip()]
+                node_runtime_unit = _parse_implied_do_item(items_runtime_unit[0]) if len(items_runtime_unit) == 1 else None
+                group_runtime_unit = _extract_scalar_repeat_group_tokens(fmt_txt)
+                if (
+                    unit_txt is not None
+                    and fmt_clean_runtime_unit != '(*(1x,a))'
+                    and node_runtime_unit is not None
+                    and len(node_runtime_unit.get("body", [])) == 1
+                    and group_runtime_unit is not None
+                ):
+                    body_runtime = str(node_runtime_unit["body"][0])
+                    body_ty_runtime = _format_item_ctype(body_runtime, vars_map, real_type)
+                    if body_ty_runtime in {"string", "trim_string", "char *"}:
+                        var_runtime = node_runtime_unit["var"]
+                        lo_runtime = _convert_expr(node_runtime_unit["lo"], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        hi_runtime = _convert_expr(node_runtime_unit["hi"], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        st_runtime = _convert_expr(node_runtime_unit.get("step") or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        loop_byref_runtime = set(byref_scalars or set())
+                        loop_byref_runtime.discard(var_runtime)
+                        body_c_runtime = _convert_expr(body_runtime, vars_map, real_type, loop_byref_runtime, assumed_extents, proc_arg_extent_names)
+                        unit_c_runtime = _convert_expr(unit_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        out.append(" " * indent + f"if (({unit_c_runtime}) == 6) {{")
+                        out.append(" " * (indent + 3) + f"for (int {var_runtime} = {lo_runtime}; ({st_runtime}) > 0 ? {var_runtime} <= {hi_runtime} : {var_runtime} >= {hi_runtime}; {var_runtime} += {st_runtime}) {{")
+                        for tok_runtime in group_runtime_unit:
+                            kind_runtime = tok_runtime.get("kind")
+                            if kind_runtime == "space":
+                                nsp_runtime = int(tok_runtime.get("count", 1))
+                                lit_runtime = (" " * nsp_runtime).replace("\\", "\\\\").replace('"', '\\"')
+                                out.append(" " * (indent + 6) + f'printf("%s", "{lit_runtime}");')
+                            elif kind_runtime == "newline":
+                                for _ in range(int(tok_runtime.get("count", 1))):
+                                    out.append(" " * (indent + 6) + 'printf("\\n");')
+                            elif kind_runtime == "literal":
+                                lit_runtime = str(tok_runtime.get("text", "")).replace("\\", "\\\\").replace('"', '\\"')
+                                out.append(" " * (indent + 6) + f'printf("%s", "{lit_runtime}");')
+                            elif kind_runtime == "data":
+                                pf_runtime = _printf_fmt_for_basic_format_token(tok_runtime, body_ty_runtime).replace("\\", "\\\\").replace('"', '\\"')
+                                out.append(" " * (indent + 6) + f'printf("{pf_runtime}", {body_c_runtime});')
+                        out.append(" " * (indent + 3) + "}")
+                        out.append(" " * (indent + 3) + 'printf("\\n");')
+                        out.append(" " * indent + "}")
                         continue
             if (not write_to_stdout) and fmt_txt is not None and _is_fortran_string_literal(fmt_txt):
                 fmt_clean = _unquote_fortran_string_literal(fmt_txt).strip().lower()
