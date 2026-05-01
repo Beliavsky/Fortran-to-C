@@ -24335,6 +24335,46 @@ def _transpile_unit(
                         uv_internal is not None
                         and (uv_internal.ctype or "").lower() == "char *"
                         and not uv_internal.is_array
+                        and fmt_clean == "(i4.4,2('-',i2.2),1x,i2.2,2(':',i2.2))"
+                        and len(items_file) == 1
+                    ):
+                        m_vec_sub_internal = re.fullmatch(
+                            r"\s*([a-z_]\w*)\s*\(\s*\[\s*([0-9,\s]+)\s*\]\s*\)\s*",
+                            items_file[0],
+                            re.IGNORECASE,
+                        )
+                        if m_vec_sub_internal:
+                            arr_nm_internal = m_vec_sub_internal.group(1).lower()
+                            vv_arr_internal = vars_map.get(arr_nm_internal)
+                            idx_vals_internal = [
+                                int(x.strip())
+                                for x in m_vec_sub_internal.group(2).split(",")
+                                if x.strip()
+                            ]
+                            if vv_arr_internal is not None and vv_arr_internal.is_array and len(idx_vals_internal) == 6:
+                                unit_store_internal = f"*{unit_nm_internal}" if uv_internal.optional else unit_nm_internal
+                                len_c_internal = _convert_expr(uv_internal.char_len or "0", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                if str(uv_internal.char_len or "").strip() == "*":
+                                    len_c_internal = f"((int) strlen({unit_store_internal}))"
+                                citems_internal = [f"{arr_nm_internal}[{idx - 1}]" for idx in idx_vals_internal]
+                                out.append(" " * indent + "{")
+                                out.append(" " * (indent + 3) + f"char __write_buf[({len_c_internal}) + 1];")
+                                out.append(
+                                    " " * (indent + 3)
+                                    + 'snprintf(__write_buf, sizeof(__write_buf), "%04d-%02d-%02d %02d:%02d:%02d", '
+                                    + ", ".join(citems_internal)
+                                    + ");"
+                                )
+                                if uv_internal.is_allocatable:
+                                    out.append(" " * (indent + 3) + f"assign_str_alloc(&{unit_nm_internal}, __write_buf);")
+                                else:
+                                    out.append(" " * (indent + 3) + f"assign_str({unit_store_internal}, {len_c_internal}, __write_buf);")
+                                out.append(" " * indent + "}")
+                                continue
+                    if (
+                        uv_internal is not None
+                        and (uv_internal.ctype or "").lower() == "char *"
+                        and not uv_internal.is_array
                         and toks_internal
                         and all(_parse_implied_do_item(it) is None for it in items_file)
                         and sum(1 for tok in toks_internal if tok.get("kind") == "data") == len(items_file)
