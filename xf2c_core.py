@@ -23554,7 +23554,7 @@ def _transpile_unit(
                                 )
                             else:
                                 npr = _dim_product_expr(av.dim or "1", vars_map, real_type, byref_scalars, assumed_extents)
-                            cty = (av.ctype or real_type).lower()
+                            cty = "logical" if av.is_logical else (av.ctype or real_type).lower()
                             efmt = "%d" if cty == "int" else "%g"
                             out.append(" " * (indent + 3) + f"for (int i_pr = 0; i_pr < {npr}; ++i_pr) {{")
                             if cty == "char *":
@@ -23563,6 +23563,8 @@ def _transpile_unit(
                                     out.append(" " * (indent + 6) + f'printf("%s%-*s", (i_pr == 0) ? (__first_pr ? "" : " ") : "", {clen}, {an}[i_pr]);')
                                 else:
                                     out.append(" " * (indent + 6) + f'printf("%s%s", (i_pr == 0) ? (__first_pr ? "" : " ") : "", {an}[i_pr]);')
+                            elif cty == "logical":
+                                out.append(" " * (indent + 6) + f'printf("%s%s", __first_pr ? "" : " ", ({an}[i_pr]) ? "T" : "F");')
                             else:
                                 out.append(" " * (indent + 6) + f'printf("%s{efmt}", __first_pr ? "" : " ", {an}[i_pr]);')
                             out.append(" " * (indent + 6) + "__first_pr = 0;")
@@ -23634,14 +23636,17 @@ def _transpile_unit(
                                         out_len = _convert_expr(out_len, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                                 out.append(" " * (indent + 3) + f"{av.ctype} *{tmp} = {callee_arr}({', '.join(cargs)});")
                             out.append(" " * (indent + 3) + f"for (int i_pr = 0; i_pr < {out_len}; ++i_pr) {{")
-                            if (av.ctype or real_type).lower() == "char *":
+                            arr_call_cty = "logical" if av.is_logical else (av.ctype or real_type).lower()
+                            if arr_call_cty == "char *":
                                 out.append(" " * (indent + 6) + f'printf("%s%s", (i_pr == 0) ? (__first_pr ? "" : " ") : "", {tmp}[i_pr]);')
+                            elif arr_call_cty == "logical":
+                                out.append(" " * (indent + 6) + f'printf("%s%s", __first_pr ? "" : " ", ({tmp}[i_pr]) ? "T" : "F");')
                             else:
-                                efmt = "%d" if (av.ctype or real_type).lower() == "int" else "%g"
+                                efmt = "%d" if arr_call_cty == "int" else "%g"
                                 out.append(" " * (indent + 6) + f'printf("%s{efmt}", __first_pr ? "" : " ", {tmp}[i_pr]);')
                             out.append(" " * (indent + 6) + "__first_pr = 0;")
                             out.append(" " * (indent + 3) + "}")
-                            if (av.ctype or real_type).lower() == "char *":
+                            if arr_call_cty == "char *":
                                 out.append(" " * (indent + 3) + f"if ({tmp}) free_str_array({tmp}, {out_len});")
                             else:
                                 out.append(" " * (indent + 3) + f"free({tmp});")
@@ -24253,6 +24258,30 @@ def _transpile_unit(
                         fmt_txt = val
             unit_norm = unit_txt.strip().lower() if unit_txt is not None else ""
             write_to_stdout = unit_norm == "*" or unit_norm in stdout_unit_names or ctl.startswith("*")
+            if fmt_txt is not None and re.match(r"^\s*[a-z_]\w*\s*$", fmt_txt, re.IGNORECASE):
+                tail_fmt_var = tail[1:].strip() if tail.startswith(",") else tail
+                items_fmt_var = [x.strip() for x in _split_args_top_level(tail_fmt_var) if x.strip()]
+                if unit_txt is not None and len(items_fmt_var) == 2:
+                    node_fmt_var = _parse_implied_do_item(items_fmt_var[1])
+                    if node_fmt_var is not None and len(node_fmt_var.get("body", [])) == 1:
+                        prefix_c = _convert_expr(items_fmt_var[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        body0 = node_fmt_var["body"][0]
+                        var0 = node_fmt_var["var"]
+                        lo0 = _convert_expr(node_fmt_var["lo"], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        hi0 = _convert_expr(node_fmt_var["hi"], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        st0 = _convert_expr(node_fmt_var.get("step") or "1", vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        loop_byref = set(byref_scalars or set())
+                        loop_byref.discard(var0)
+                        body_c = _convert_expr(str(body0), vars_map, real_type, loop_byref, assumed_extents, proc_arg_extent_names)
+                        body_ty = _format_item_ctype(str(body0), vars_map, real_type)
+                        unit_c = _convert_expr(unit_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                        if body_ty in {"string", "trim_string"}:
+                            out.append(" " * indent + f"if (({unit_c}) == 6) {{")
+                            out.append(" " * (indent + 3) + f'printf("%s", {prefix_c});')
+                            out.append(" " * (indent + 3) + f"for (int {var0} = {lo0}; ({st0}) > 0 ? {var0} <= {hi0} : {var0} >= {hi0}; {var0} += {st0}) printf(\" %s\", {body_c});")
+                            out.append(" " * (indent + 3) + 'printf("\\n");')
+                            out.append(" " * indent + "}")
+                            continue
             if (not write_to_stdout) and fmt_txt is not None and fmt_txt.strip() == "*":
                 tail_file = tail[1:].strip() if tail.startswith(",") else tail
                 items_file = [x.strip() for x in _split_args_top_level(tail_file) if x.strip()]
