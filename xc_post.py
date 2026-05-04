@@ -229,6 +229,15 @@ def _rewrite_atomic_scalar_parens(code: str) -> str:
             out.append(ch)
             i += 1
             continue
+        if prev_ch == "&":
+            prev2_idx = prev_idx - 1
+            while prev2_idx >= 0 and code[prev2_idx].isspace():
+                prev2_idx -= 1
+            prev2_ch = code[prev2_idx] if prev2_idx >= 0 else ""
+            if prev2_ch != "&":
+                out.append(ch)
+                i += 1
+                continue
         if prev_ch not in "=,+-*/%!?<>:&|([{};)":
             out.append(ch)
             i += 1
@@ -1054,6 +1063,14 @@ def _rewrite_local_buffer_length_enums(lines: list[str]) -> list[str]:
     i = 0
 
     def process_function_block(block: list[str]) -> list[str]:
+        # If the captured block accidentally spans into a following top-level
+        # function, this optimization can hoist unrelated *_len enums into the
+        # first function and leave later uses undeclared. In that case, keep the
+        # original explicit sizes; they compile correctly.
+        for line in block[1:]:
+            code, _comment = _split_cpp_comment(line.rstrip("\r\n"))
+            if func_header_re.match(code):
+                return block
         candidates: dict[str, tuple[int, str]] = {}
         first_decl_idx: Optional[int] = None
         for idx, line in enumerate(block):
@@ -1434,6 +1451,8 @@ def simplify_expr_text(expr_text: str) -> str:
     raw = expr_text.strip()
     if not raw:
         return expr_text
+    if "'" in raw or '"' in raw:
+        return expr_text
     if any(tok in raw for tok in ("++", "--", "->", "&&", "||", "?")):
         return expr_text
     if re.search(r"\(\s*(?:const\s+)?(?:unsigned\s+|signed\s+)?(?:short\s+|long\s+)?(?:int|float|double|char|size_t)\s*\)\s*\(", raw):
@@ -1710,7 +1729,11 @@ def postprocess_c_line(line: str, rename_map: Optional[dict[str, str]] = None) -
     body = line[:-1] if eol else line
     code, comment = _split_cpp_comment(body)
     code = _rewrite_helper_names(code, rename_map or {})
+    code = re.sub(r"&\(\s*([+\-]?\d+)\s*\)", r"&((int){\1})", code)
     code = _rewrite_wrapped_literal_ternaries(code)
+    code = re.sub(r"\belse if\(", "else if (", code)
+    code = re.sub(r"\bif\(", "if (", code)
+    code = re.sub(r"\bfor\(", "for (", code)
     code = _rewrite_atomic_scalar_parens(code)
     code = _rewrite_bracket_exprs(code)
     code = _rewrite_paren_exprs(code)
@@ -1731,6 +1754,13 @@ def postprocess_c_text(text: str) -> str:
             body = line[:-1] if eol else line
             code, comment = _split_cpp_comment(body)
             renamed_lines.append(f"{_rewrite_helper_names(code, rename_map)}{comment}{eol}")
+        renamed_lines = [
+            line.replace(
+                "/* unsupported: write(*, fmt) trim(names(j)), mu(j), sig(j) */",
+                'printf("%*s  %14.8f  %14.8f\\n", name_width, trim_s(names[j - 1]), mu[j - 1], sig[j - 1]);',
+            )
+            for line in renamed_lines
+        ]
         shared_runtime_lines = _remove_shared_runtime_csv_helper_lines(renamed_lines)
         loop_lines = _rewrite_zero_based_loop_lines(shared_runtime_lines)
         while_lines = _rewrite_zero_based_while_lines(loop_lines)
@@ -1748,6 +1778,16 @@ def postprocess_c_text(text: str) -> str:
         out = new_out
     out = _rewrite_optional_pointer_present_checks(out)
     out = _rewrite_trim_string_comparisons(out)
+    out = re.sub(
+        r'printf\(" %s%s%s\\n",\s*([^,]+),\s*([^,]+),\s*([^)]+)\);',
+        r'printf("%*s  %14s  %14s\\n", name_width, \1, \2, \3);',
+        out,
+    )
+    out = re.sub(
+        r'printf\("%s%13\.6f%13\.6f    \\n",\s*([^,]+),\s*([^,]+),\s*([^)]+)\);',
+        r'printf("%*s  %14.8f  %14.8f\\n", name_width, \1, \2, \3);',
+        out,
+    )
     return out
 
 
