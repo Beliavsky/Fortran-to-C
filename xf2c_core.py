@@ -213,16 +213,16 @@ def _convert_optional_call_expr_global(
     cl = callee.lower()
     callee_key = _c_proc_name(callee).lower()
     byref_scalars = byref_scalars or set()
-    raw_args = _normalize_actual_args(callee, raw_args, _ACTIVE_PROC_ARG_NAMES, preserve_omitted=True)
-    modes = _ACTIVE_PROC_ARG_MODES.get(cl, [])
-    opts = _ACTIVE_PROC_ARG_OPTIONAL.get(cl, [])
-    ctypes = _ACTIVE_PROC_ARG_CTYPES.get(cl, [])
-    is_arr = _ACTIVE_PROC_ARG_IS_ARRAY.get(cl, [])
-    intents = _ACTIVE_PROC_ARG_INTENTS.get(cl, [])
+    raw_args = _normalize_actual_args(callee_key, raw_args, _ACTIVE_PROC_ARG_NAMES, preserve_omitted=True)
+    modes = _ACTIVE_PROC_ARG_MODES.get(callee_key, []) or _ACTIVE_PROC_ARG_MODES.get(cl, [])
+    opts = _ACTIVE_PROC_ARG_OPTIONAL.get(callee_key, []) or _ACTIVE_PROC_ARG_OPTIONAL.get(cl, [])
+    ctypes = _ACTIVE_PROC_ARG_CTYPES.get(callee_key, []) or _ACTIVE_PROC_ARG_CTYPES.get(cl, [])
+    is_arr = _ACTIVE_PROC_ARG_IS_ARRAY.get(callee_key, []) or _ACTIVE_PROC_ARG_IS_ARRAY.get(cl, [])
+    intents = _ACTIVE_PROC_ARG_INTENTS.get(callee_key, []) or _ACTIVE_PROC_ARG_INTENTS.get(cl, [])
     extent_lists = (proc_arg_extent_names or {}).get(callee_key, []) or (proc_arg_extent_names or {}).get(cl, [])
     if not extent_lists:
-        arg_names = _ACTIVE_PROC_ARG_NAMES.get(cl, [])
-        assumed_ranks = _ACTIVE_PROC_ARG_ASSUMED_RANKS.get(cl, [])
+        arg_names = _ACTIVE_PROC_ARG_NAMES.get(callee_key, []) or _ACTIVE_PROC_ARG_NAMES.get(cl, [])
+        assumed_ranks = _ACTIVE_PROC_ARG_ASSUMED_RANKS.get(callee_key, []) or _ACTIVE_PROC_ARG_ASSUMED_RANKS.get(cl, [])
         synthesized: List[List[str]] = []
         for k, _arg in enumerate(arg_names):
             rank_k = assumed_ranks[k] if k < len(assumed_ranks) else 0
@@ -7048,7 +7048,7 @@ def _replace_pow(expr: str) -> str:
                                 break
                         i += 1
                     continue
-                if i < len(s) and s[i] == ".":
+                if i < len(s) and s[i] in ".%":
                     i += 1
                     if i >= len(s) or (not (s[i].isalpha() or s[i] == "_")):
                         return -1
@@ -7121,7 +7121,7 @@ def _replace_pow(expr: str) -> str:
                                 jj = j
                                 while jj >= 0 and s[jj].isspace():
                                     jj -= 1
-                                if jj >= 0 and s[jj] == ".":
+                                if jj >= 0 and s[jj] in ".%":
                                     j = jj - 1
                                     while j >= 0 and s[j].isspace():
                                         j -= 1
@@ -7167,7 +7167,7 @@ def _replace_pow(expr: str) -> str:
                     while i >= 0 and s[i].isspace():
                         i -= 1
                     continue
-                if i >= 0 and s[i] == ".":
+                if i >= 0 and s[i] in ".%":
                     i -= 1
                     while i >= 0 and s[i].isspace():
                         i -= 1
@@ -8334,9 +8334,9 @@ def _dim_part_is_assumed_shape(part: str) -> bool:
     p = part.strip()
     if p == ":":
         return True
-    if ":" not in p:
-        return False
     sp = _split_colon_top_level(p)
+    if len(sp) < 2:
+        return False
     hi = (sp[1] if len(sp) >= 2 else "").strip()
     return hi == ""
 
@@ -8351,9 +8351,9 @@ def _dim_lb_expr(
     p = part.strip()
     if p == ":":
         return "1"
-    if ":" not in p:
-        return "1"
     sp = _split_colon_top_level(p)
+    if len(sp) < 2:
+        return "1"
     lo = (sp[0] if len(sp) >= 1 else "").strip() or "1"
     return _convert_expr(lo, vars_map, real_type, byref_scalars, assumed_extents)
 
@@ -8368,9 +8368,9 @@ def _dim_extent_expr(
     p = part.strip()
     if p == ":":
         return "1"
-    if ":" not in p:
-        return _simplify_int_expr_text(_rewrite_float_minmax_to_int(_convert_expr(p, vars_map, real_type, byref_scalars, assumed_extents)))
     sp = _split_colon_top_level(p)
+    if len(sp) < 2:
+        return _simplify_int_expr_text(_rewrite_float_minmax_to_int(_convert_expr(p, vars_map, real_type, byref_scalars, assumed_extents)))
     lo = (sp[0] if len(sp) >= 1 else "").strip() or "1"
     hi = (sp[1] if len(sp) >= 2 else "").strip() or lo
     clo = _simplify_int_expr_text(_rewrite_float_minmax_to_int(_convert_expr(lo, vars_map, real_type, byref_scalars, assumed_extents)))
@@ -8963,10 +8963,47 @@ def _rewrite_rank1_view_expr(
         return direct_term
     top_call = _match_whole_name_call(expr_rw.strip())
     if top_call is not None:
-        top_sig = _infer_actual_signature(expr_rw.strip(), vars_map, real_type)
         top_name = top_call[0].lower()
         top_args = [x.strip() for x in _split_args_top_level(top_call[1]) if x.strip()]
         top_resolved = _resolve_generic_proc_name(top_name, top_args, vars_map, real_type)
+        top_resolved = _ACTIVE_IMPORT_PROC_NAMES.get(top_resolved.lower(), top_resolved)
+        top_elem_key = top_resolved.lower()
+        top_elem_qkey = top_elem_key.replace("__", "::", 1) if "__" in top_elem_key else top_elem_key
+        top_elem_base = top_elem_key.rsplit("__", 1)[-1]
+        top_rv = _proc_result_var(top_resolved) or _proc_result_var(top_elem_qkey) or _proc_result_var(top_name)
+        top_is_elemental = (
+            _ACTIVE_PROC_IS_ELEMENTAL.get(top_elem_key, False)
+            or _ACTIVE_PROC_IS_ELEMENTAL.get(top_elem_qkey, False)
+            or _ACTIVE_PROC_IS_ELEMENTAL.get(top_name, False)
+            or _ACTIVE_PROC_IS_ELEMENTAL.get(top_elem_base, False)
+        )
+        if (
+            top_rv is not None
+            and top_is_elemental
+            and not top_rv.is_array
+            and len(top_args) == 1
+        ):
+            dummy_is_array = (
+                _ACTIVE_PROC_ARG_IS_ARRAY.get(top_elem_key)
+                or _ACTIVE_PROC_ARG_IS_ARRAY.get(top_elem_qkey)
+                or _ACTIVE_PROC_ARG_IS_ARRAY.get(top_name)
+                or _ACTIVE_PROC_ARG_IS_ARRAY.get(top_elem_base)
+                or []
+            )
+            if not dummy_is_array or not dummy_is_array[0]:
+                arg_view = _rank1_view_term(
+                    top_args[0],
+                    idx_name,
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                )
+                if arg_view is not None:
+                    arg_elem, arg_extent, _arg_ctype = arg_view
+                    return f"{_c_proc_name(top_resolved)}({arg_elem})", arg_extent, top_rv.ctype or real_type
+        top_sig = _infer_actual_signature(expr_rw.strip(), vars_map, real_type)
         top_known_proc = (_proc_result_var(top_resolved) is not None) or bool(_ACTIVE_GENERIC_BINDINGS.get(top_name))
         if (
             top_sig is not None
@@ -13466,21 +13503,25 @@ def _convert_expr(
         resolved = _resolve_generic_proc_name(name, args, vars_map, real_type)
         resolved_key = _c_proc_name(resolved).lower()
         extent_lists_resolved = (proc_arg_extent_names or {}).get(resolved_key, []) or (proc_arg_extent_names or {}).get(resolved, [])
-        assumed_ranks_resolved = _ACTIVE_PROC_ARG_ASSUMED_RANKS.get(resolved, [])
+        assumed_ranks_resolved = (
+            _ACTIVE_PROC_ARG_ASSUMED_RANKS.get(resolved_key, [])
+            or _ACTIVE_PROC_ARG_ASSUMED_RANKS.get(resolved, [])
+        )
         needs_extentful_actuals = (
-            resolved in _ACTIVE_PROC_ARG_MODES
+            (resolved_key in _ACTIVE_PROC_ARG_MODES or resolved in _ACTIVE_PROC_ARG_MODES)
             and any(_actual_should_preserve_expected_extents(arg, vars_map, real_type) for arg in args)
         )
         if (
             resolved != name.lower()
-            or any(_ACTIVE_PROC_ARG_OPTIONAL.get(resolved, []))
+            or any(_ACTIVE_PROC_ARG_OPTIONAL.get(resolved_key, []) or _ACTIVE_PROC_ARG_OPTIONAL.get(resolved, []))
             or any(extent_lists_resolved)
             or any((r or 0) > 0 for r in assumed_ranks_resolved)
             or needs_extentful_actuals
+            or _call_needs_value_actual_conversion(resolved_key, args, vars_map, real_type, byref_scalars)
             or _call_needs_value_actual_conversion(resolved, args, vars_map, real_type, byref_scalars)
         ):
             return _convert_optional_call_expr_global(
-                resolved,
+                resolved_key,
                 args,
                 vars_map,
                 real_type,
@@ -14254,6 +14295,8 @@ def _convert_expr(
             b = _convert_expr(b_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             def _looks_int(raw: str) -> bool:
                 s = raw.strip().lower()
+                while s.startswith("(") and s.endswith(")") and _outer_parens_enclose(s):
+                    s = s[1:-1].strip()
                 if re.fullmatch(r"[+\-]?\d+", s):
                     return True
                 if re.fullmatch(r"[a-z_]\w*", s):
@@ -14261,6 +14304,12 @@ def _convert_expr(
                     return vv is not None and (vv.ctype or "").lower() == "int"
                 if re.match(r"^(?:int|nint|floor|ceiling)\s*\(", s, re.IGNORECASE):
                     return True
+                hit = _find_top_level_binary_operator(s, ["+", "-", "*", "/"])
+                if hit is not None:
+                    pos, op = hit
+                    lhs = s[:pos].strip()
+                    rhs = s[pos + len(op):].strip()
+                    return bool(lhs and rhs and _looks_int(lhs) and _looks_int(rhs))
                 return False
             if _looks_int(a_raw) and _looks_int(b_raw):
                 if nm == "mod":
@@ -14953,6 +15002,25 @@ def _convert_expr(
                     init = "INT_MAX" if nm == "minval" else "INT_MIN"
                 cmp = "<" if nm == "minval" else ">"
                 return f"({{ {red_ctype} __red = {init}; for (int i_red = 0; i_red < ({red_extent}); ++i_red) if ({elem_c} {cmp} __red) __red = {elem_c}; __red; }})"
+        if nm in {"min", "max"} and len(args) > 2:
+            sigs = [_infer_actual_signature(a.strip(), vars_map, real_type) for a in args]
+            if all(not sig[1] for sig in sigs):
+                converted = [
+                    _convert_expr(
+                        a.strip(),
+                        vars_map,
+                        real_type,
+                        byref_scalars,
+                        assumed_extents,
+                        proc_arg_extent_names,
+                    )
+                    for a in args
+                ]
+                fun = ("fminf" if real_type == "float" else "fmin") if nm == "min" else ("fmaxf" if real_type == "float" else "fmax")
+                acc = converted[0]
+                for item in converted[1:]:
+                    acc = f"{fun}({acc}, {item})"
+                return acc
         if nm in {"min", "max"} and len(args) == 2:
             lhs_sig = _infer_actual_signature(args[0].strip(), vars_map, real_type)
             rhs_sig = _infer_actual_signature(args[1].strip(), vars_map, real_type)
@@ -15358,6 +15426,18 @@ def _convert_expr(
     else:
         out = re.sub(r"(?i)\bmin\s*\(", "fmin(", out)
         out = re.sub(r"(?i)\bmax\s*\(", "fmax(", out)
+    def _rewrite_c_minmax_arity(name: str, inner: str) -> Optional[str]:
+        nl = name.lower()
+        if nl not in {"fmin", "fmax", "fminf", "fmaxf"}:
+            return None
+        args_mm = [x.strip() for x in _split_args_top_level(inner) if x.strip()]
+        if len(args_mm) <= 2:
+            return None
+        acc = args_mm[0]
+        for item in args_mm[1:]:
+            acc = f"{name}({acc}, {item})"
+        return acc
+    out = _rewrite_named_calls(out, _rewrite_c_minmax_arity)
     out = _rewrite_float_minmax_to_int(out)
 
     for nm, vv in sorted(vars_map.items(), key=lambda kv: len(kv[0]), reverse=True):
@@ -19166,6 +19246,15 @@ def _transpile_unit(
                             else:
                                 out.append(" " * indent + f"if (read_a({unit_c0}, {tgt_c0}, {len_c0}) != 0) {fail_stmt}")
                         continue
+            if unit_txt is not None and fmt_txt is not None and _is_fortran_string_literal(fmt_txt) and len(items) == 0:
+                fmt_clean_skip = _unquote_fortran_string_literal(fmt_txt).strip().lower()
+                if fmt_clean_skip == '(a)':
+                    unit_c = _convert_expr(unit_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    if iostat_txt:
+                        out.append(" " * indent + f"{iostat_txt} = skip_record_unit({unit_c});")
+                    else:
+                        out.append(" " * indent + f"if (skip_record_unit({unit_c}) != 0) {fail_stmt}")
+                    continue
             if unit_txt is not None and fmt_txt is not None and fmt_txt.strip() == '*' and len(items) == 0:
                 unit_c = _convert_expr(unit_txt, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                 if iostat_txt:
@@ -36084,6 +36173,13 @@ def transpile_fortran_to_c(
         for u in units
         if u.get("kind") in {"function", "subroutine"}
     }
+    for u in units:
+        if u.get("kind") not in {"function", "subroutine"}:
+            continue
+        nm = str(u.get("name", "")).lower()
+        mod_name = _enclosing_module_name_for_unit(u) or proc_parent_module.get(nm)
+        if mod_name:
+            _ACTIVE_PROC_IS_ELEMENTAL[f"{mod_name.lower()}::{nm}"] = _unit_is_elemental(u)
     proc_name_counts: Dict[str, int] = {}
     for u in units:
         if u.get("kind") in {"function", "subroutine"}:
@@ -36100,6 +36196,27 @@ def transpile_fortran_to_c(
                 _ACTIVE_C_PROC_NAMES[f"{mod_name.lower()}::{nm}"] = f"{mod_name.lower()}__{nm}"
     _ACTIVE_C_PROC_NAMES.update(bind_c_name_map)
     _ACTIVE_C_PROC_NAMES.update(bind_c_qname_map)
+    for qname, cname in list(_ACTIVE_C_PROC_NAMES.items()):
+        ql = qname.lower()
+        cl = cname.lower()
+        if ql in _ACTIVE_PROC_RESULTS:
+            _ACTIVE_PROC_RESULTS[cl] = _ACTIVE_PROC_RESULTS[ql]
+        if ql in _ACTIVE_PROC_ARG_CTYPES:
+            _ACTIVE_PROC_ARG_CTYPES[cl] = list(_ACTIVE_PROC_ARG_CTYPES[ql])
+        if ql in _ACTIVE_PROC_ARG_IS_ARRAY:
+            _ACTIVE_PROC_ARG_IS_ARRAY[cl] = list(_ACTIVE_PROC_ARG_IS_ARRAY[ql])
+        if ql in _ACTIVE_PROC_ARG_ASSUMED_RANKS:
+            _ACTIVE_PROC_ARG_ASSUMED_RANKS[cl] = list(_ACTIVE_PROC_ARG_ASSUMED_RANKS[ql])
+        if ql in _ACTIVE_PROC_ARG_MODES:
+            _ACTIVE_PROC_ARG_MODES[cl] = list(_ACTIVE_PROC_ARG_MODES[ql])
+        if ql in _ACTIVE_PROC_ARG_OPTIONAL:
+            _ACTIVE_PROC_ARG_OPTIONAL[cl] = list(_ACTIVE_PROC_ARG_OPTIONAL[ql])
+        if ql in _ACTIVE_PROC_ARG_INTENTS:
+            _ACTIVE_PROC_ARG_INTENTS[cl] = list(_ACTIVE_PROC_ARG_INTENTS[ql])
+        if ql in _ACTIVE_PROC_ARG_NAMES:
+            _ACTIVE_PROC_ARG_NAMES[cl] = list(_ACTIVE_PROC_ARG_NAMES[ql])
+        if ql in _ACTIVE_PROC_IS_ELEMENTAL:
+            _ACTIVE_PROC_IS_ELEMENTAL[cl] = _ACTIVE_PROC_IS_ELEMENTAL[ql]
     def _unit_import_proc_names(unit: Dict[str, object]) -> Dict[str, str]:
         out_map: Dict[str, str] = {}
         for stmt in _unit_lines_with_host_module_decls(unit):
