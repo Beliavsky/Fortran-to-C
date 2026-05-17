@@ -64,7 +64,7 @@ _C_RESERVED_IDENTIFIERS = {
     "fscanf", "sscanf", "puts", "gets", "putchar", "getchar", "perror",
     "open", "close", "read", "write", "rewind", "time", "clock", "system",
     "abort", "exit", "free", "malloc", "calloc", "realloc", "qsort", "bsearch",
-    "index", "pow",
+    "index", "pow", "log2",
 }
 
 
@@ -123,6 +123,7 @@ _ACTIVE_PROC_ARG_INTENTS: Dict[str, List[Optional[str]]] = {}
 _ACTIVE_PROC_ARG_NAMES: Dict[str, List[str]] = {}
 _ACTIVE_PROC_IS_ELEMENTAL: Dict[str, bool] = {}
 _ACTIVE_C_PROC_NAMES: Dict[str, str] = {}
+_ACTIVE_IMPORT_PROC_NAMES: Dict[str, str] = {}
 _ACTIVE_CURRENT_MODULE: Optional[str] = None
 _ACTIVE_CURRENT_UNIT: Optional[str] = None
 _ACTIVE_HOST_CHILD_VARS: Dict[int, tuple[str, Dict[str, "Var"]]] = {}
@@ -176,6 +177,9 @@ def _c_proc_name(name: str, module_name: Optional[str] = None) -> str:
         qualified = _ACTIVE_C_PROC_NAMES.get(f"{mod}::{nm}")
         if qualified:
             return _c_safe_ident(qualified)
+    imported = _ACTIVE_IMPORT_PROC_NAMES.get(nm)
+    if imported:
+        return _c_safe_ident(imported)
     return _c_safe_ident(_ACTIVE_C_PROC_NAMES.get(nm, nm))
 
 
@@ -6912,7 +6916,7 @@ def _replace_pow(expr: str) -> str:
     num = r"[0-9]+(?:\.[0-9]*)?(?:[eEdD][+\-]?\d+)?"
     par = r"\((?:[^()]|\([^()]*\))*\)"
     pat_int = re.compile(
-        rf"({call}|{var}|{par}|{num})\s*\*\*\s*([0-9]+)",
+        rf"({call}|{var}|{par}|{num})\s*\*\*\s*([0-9]+)(?![.eEdD])",
         re.IGNORECASE,
     )
     pat = re.compile(
@@ -15269,6 +15273,18 @@ def _convert_expr(
 
     out = re.sub(r"(?i)\bminval\s*\(\s*([a-z_]\w*)\s*\)", lambda m: _minmax_repl(m, "minval"), out)
     out = re.sub(r"(?i)\bmaxval\s*\(\s*([a-z_]\w*)\s*\)", lambda m: _minmax_repl(m, "maxval"), out)
+
+    # NORM2 lowering for simple whole-array forms: norm2(x)
+    def _norm2_repl(m: re.Match[str]) -> str:
+        arr = m.group(1).lower()
+        v = vars_map.get(arr)
+        if v is None or not v.is_array:
+            return m.group(0)
+        dparts = _resolved_dim_parts(v, arr, assumed_extents)
+        n1 = _dim_product_from_parts(dparts, vars_map, real_type, byref_scalars, assumed_extents)
+        return f"sqrt(({{ double __red = 0.0; for (int i_red = 0; i_red < ({n1}); ++i_red) __red += ((double){arr}[i_red]) * ((double){arr}[i_red]); __red; }}))"
+
+    out = re.sub(r"(?i)\bnorm2\s*\(\s*([a-z_]\w*)\s*\)", _norm2_repl, out)
     out = _replace_pow(out)
     # SIZE lowering for assumed-shape (and known-shape) arrays.
     def _size_repl(m: re.Match[str]) -> str:
@@ -20810,6 +20826,21 @@ def _transpile_unit(
                 vv_callee = vars_map.get(callee.lower())
                 if vv_callee is not None and vv_callee.is_external and vv_callee.proc_sig:
                     sig_parts = [p.strip() for p in _split_args_top_level(vv_callee.proc_sig) if p.strip()]
+                    if len(sig_parts) == len(fargs):
+                        modes = []
+                        ctypes = []
+                        is_arrs = []
+                        for part_sig in sig_parts:
+                            clean_sig = re.sub(r"\bconst\b", "", part_sig, flags=re.IGNORECASE).strip()
+                            has_ptr = "*" in clean_sig
+                            base_sig = clean_sig.replace("*", " ")
+                            toks_sig = [t for t in re.split(r"\s+", base_sig.strip()) if t]
+                            ctype_sig = " ".join(toks_sig[:-1]) if len(toks_sig) >= 2 else (toks_sig[0] if toks_sig else real_type)
+                            if not ctype_sig:
+                                ctype_sig = real_type
+                            modes.append("ref" if has_ptr else "value")
+                            ctypes.append(ctype_sig)
+                            is_arrs.append(False)
                     array_arg_idxs = []
                     for idx_f, a_f in enumerate(fargs):
                         m_id_f = re.match(r"^\s*([a-z_]\w*)\s*$", a_f, re.IGNORECASE)
@@ -21298,6 +21329,19 @@ def _transpile_unit(
                     if exts:
                         cargs.append(cexpr)
                         continue
+                    m_section_actual = re.match(
+                        r"^\s*([a-z_]\w*)\s*\(\s*([^:,()]*)\s*:\s*([^:,()]*)\s*\)\s*$",
+                        a,
+                        re.IGNORECASE,
+                    )
+                    if m_section_actual:
+                        arr_nm = m_section_actual.group(1).lower()
+                        arr_v = vars_map.get(arr_nm)
+                        if arr_v is not None and arr_v.is_array:
+                            lo_raw = (m_section_actual.group(2) or "").strip() or "1"
+                            lo_c = _convert_expr(lo_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                            cargs.append(f"&{arr_nm}[({lo_c}) - 1]")
+                            continue
                     if cexpr.lstrip().startswith("&"):
                         cargs.append(cexpr)
                         continue
@@ -35115,10 +35159,37 @@ def _host_subprogram_assoc_maps(
     return host_units, child_units
 
 
+def _unit_lines_with_host_module_decls(unit: Dict[str, object]) -> List[str]:
+    lines: List[str] = [str(x) for x in unit.get("body_lines", [])]
+    parent_mod = _enclosing_module_name_for_unit(unit)
+    if not parent_mod:
+        return lines
+    src = [str(x) for x in unit.get("source_lines", [])]
+    hline = int(unit.get("header_line_no", 0) or 0)
+    if not src or hline <= 0:
+        return lines
+    mod_start = None
+    contains_i = None
+    for i in range(max(0, hline - 2), -1, -1):
+        code_i = _strip_comment(src[i]).strip().lower()
+        if re.match(r"^module\s+[a-z_]\w*\b", code_i) and not code_i.startswith("module procedure"):
+            mod_start = i
+            break
+    if mod_start is None:
+        return lines
+    for i in range(mod_start + 1, max(0, hline - 1)):
+        if _strip_comment(src[i]).strip().lower() == "contains":
+            contains_i = i
+            break
+    if contains_i is None:
+        return lines
+    return src[mod_start + 1:contains_i] + lines
+
+
 def _local_interface_proc_kinds(unit: Dict[str, object]) -> Dict[str, str]:
     kinds: Dict[str, str] = {}
     depth = 0
-    for raw in unit.get("body_lines", []):
+    for raw in _unit_lines_with_host_module_decls(unit):
         code = _strip_comment(str(raw)).strip()
         if not code:
             continue
@@ -35154,7 +35225,7 @@ def _local_interface_proc_signatures(
     sigs: Dict[str, tuple[str, str]] = {}
     depth = 0
     current: Optional[Dict[str, object]] = None
-    for raw in unit.get("body_lines", []):
+    for raw in _unit_lines_with_host_module_decls(unit):
         code = _strip_comment(str(raw)).strip()
         if not code:
             continue
@@ -35253,6 +35324,27 @@ def _local_interface_proc_signatures(
             continue
         current["body_lines"].append(code)
     return sigs
+
+
+def _local_procedure_dummy_interfaces(unit: Dict[str, object]) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    for raw in unit.get("body_lines", []):
+        code = _strip_comment(str(raw)).strip()
+        if not code:
+            continue
+        m = re.match(
+            r"^procedure\s*\(\s*([a-z_]\w*)\s*\)(?:\s*,\s*[^:]*)*\s*::\s*(.+)$",
+            code,
+            re.IGNORECASE,
+        )
+        if not m:
+            continue
+        iface = m.group(1).lower()
+        for ent in _split_args_top_level(m.group(2)):
+            nm = ent.strip().split("=>", 1)[0].strip()
+            if re.fullmatch(r"[a-z_]\w*", nm, re.IGNORECASE):
+                out[nm.lower()] = iface
+    return out
 
 
 def _split_code_comment_for_data(line: str) -> tuple[str, str]:
@@ -35636,12 +35728,14 @@ def transpile_fortran_to_c(
                     vmap[nm] = Var(**merged)
         iface_proc_kinds = _local_interface_proc_kinds(u)
         iface_proc_sigs = _local_interface_proc_signatures(u, real_type, kind_ctype_map)
+        proc_dummy_ifaces = _local_procedure_dummy_interfaces(u)
         for a in u.get("args", []):
             a_l = str(a).lower()
-            proc_kind = iface_proc_kinds.get(a_l)
+            iface_name = proc_dummy_ifaces.get(a_l, a_l)
+            proc_kind = iface_proc_kinds.get(iface_name)
             if not proc_kind:
                 continue
-            sig = iface_proc_sigs.get(a_l)
+            sig = iface_proc_sigs.get(iface_name)
             vv = vmap.get(a_l)
             if vv is None:
                 ctype = "void" if proc_kind == "subroutine" else real_type
@@ -35954,7 +36048,7 @@ def transpile_fortran_to_c(
     type_bound_write_bindings = _extract_type_bound_write_bindings(text)
     operator_bindings_raw = _extract_operator_bindings(text)
 
-    global _ACTIVE_DERIVED_TYPES, _ACTIVE_PROC_RESULTS, _ACTIVE_GENERIC_BINDINGS, _ACTIVE_OPERATOR_BINDINGS, _ACTIVE_TYPE_BOUND_BINDINGS, _ACTIVE_TYPE_BOUND_GENERIC_BINDINGS, _ACTIVE_TYPE_BOUND_WRITE_BINDINGS, _ACTIVE_PROC_ARG_CTYPES, _ACTIVE_PROC_ARG_IS_ARRAY, _ACTIVE_PROC_ARG_ASSUMED_RANKS, _ACTIVE_PROC_ARG_MODES, _ACTIVE_PROC_ARG_OPTIONAL, _ACTIVE_PROC_ARG_INTENTS, _ACTIVE_PROC_ARG_NAMES, _ACTIVE_PROC_IS_ELEMENTAL, _ACTIVE_C_PROC_NAMES, _ACTIVE_CURRENT_MODULE, _ACTIVE_CURRENT_UNIT
+    global _ACTIVE_DERIVED_TYPES, _ACTIVE_PROC_RESULTS, _ACTIVE_GENERIC_BINDINGS, _ACTIVE_OPERATOR_BINDINGS, _ACTIVE_TYPE_BOUND_BINDINGS, _ACTIVE_TYPE_BOUND_GENERIC_BINDINGS, _ACTIVE_TYPE_BOUND_WRITE_BINDINGS, _ACTIVE_PROC_ARG_CTYPES, _ACTIVE_PROC_ARG_IS_ARRAY, _ACTIVE_PROC_ARG_ASSUMED_RANKS, _ACTIVE_PROC_ARG_MODES, _ACTIVE_PROC_ARG_OPTIONAL, _ACTIVE_PROC_ARG_INTENTS, _ACTIVE_PROC_ARG_NAMES, _ACTIVE_PROC_IS_ELEMENTAL, _ACTIVE_C_PROC_NAMES, _ACTIVE_IMPORT_PROC_NAMES, _ACTIVE_CURRENT_MODULE, _ACTIVE_CURRENT_UNIT
     _ACTIVE_DERIVED_TYPES = dict(global_derived_types)
     _ACTIVE_PROC_RESULTS = dict(proc_results)
     _ACTIVE_GENERIC_BINDINGS = {k.lower(): [x.lower() for x in v] for k, v in generic_interfaces.items()}
@@ -36006,8 +36100,49 @@ def transpile_fortran_to_c(
                 _ACTIVE_C_PROC_NAMES[f"{mod_name.lower()}::{nm}"] = f"{mod_name.lower()}__{nm}"
     _ACTIVE_C_PROC_NAMES.update(bind_c_name_map)
     _ACTIVE_C_PROC_NAMES.update(bind_c_qname_map)
+    def _unit_import_proc_names(unit: Dict[str, object]) -> Dict[str, str]:
+        out_map: Dict[str, str] = {}
+        for stmt in _unit_lines_with_host_module_decls(unit):
+            code = _strip_comment(str(stmt)).strip()
+            if not code:
+                continue
+            m_use = re.match(
+                r"^use\s*(?:,\s*[a-z_]\w*\s*)*(?:::)?\s*([a-z_]\w*)\b(?:\s*,\s*only\s*:\s*(.*))?$",
+                code,
+                re.IGNORECASE,
+            )
+            if not m_use:
+                continue
+            mod = m_use.group(1).lower()
+            procs = module_proc_names.get(mod, set())
+            if not procs:
+                continue
+            only_part = m_use.group(2)
+            names: set[str]
+            if only_part is None:
+                names = set(procs)
+            else:
+                names = set()
+                for part in _split_args_top_level(only_part):
+                    p = part.strip()
+                    if not p:
+                        continue
+                    if "=>" in p:
+                        local, remote = [x.strip().lower() for x in p.split("=>", 1)]
+                    else:
+                        local = remote = p.lower()
+                    qualified = _ACTIVE_C_PROC_NAMES.get(f"{mod}::{remote}")
+                    if remote in procs and qualified:
+                        out_map[local] = qualified
+                continue
+            for nm in names:
+                qualified = _ACTIVE_C_PROC_NAMES.get(f"{mod}::{nm}")
+                if qualified:
+                    out_map[nm] = qualified
+        return out_map
     _ACTIVE_CURRENT_MODULE = None
     _ACTIVE_CURRENT_UNIT = None
+    _ACTIVE_IMPORT_PROC_NAMES = {}
     _ACTIVE_HOST_CHILD_VARS = host_subprogram_child_maps
     _ACTIVE_HOST_UNIT_VARS = host_subprogram_unit_maps
 
@@ -36025,6 +36160,7 @@ def transpile_fortran_to_c(
             try:
                 _ACTIVE_CURRENT_MODULE = _enclosing_module_name_for_unit(u)
                 _ACTIVE_CURRENT_UNIT = str(u.get("name", "")).lower()
+                _ACTIVE_IMPORT_PROC_NAMES = _unit_import_proc_names(u)
                 _transpile_unit(
                     u,
                     real_type,
@@ -36049,6 +36185,7 @@ def transpile_fortran_to_c(
             finally:
                 _ACTIVE_CURRENT_MODULE = None
                 _ACTIVE_CURRENT_UNIT = None
+                _ACTIVE_IMPORT_PROC_NAMES = {}
         kept_proc_names = {
             str(u.get("name", "")).lower()
             for idx, u in enumerate(units)
@@ -36182,6 +36319,7 @@ def transpile_fortran_to_c(
             continue
         _ACTIVE_CURRENT_MODULE = _enclosing_module_name_for_unit(u)
         _ACTIVE_CURRENT_UNIT = str(u.get("name", "")).lower()
+        _ACTIVE_IMPORT_PROC_NAMES = _unit_import_proc_names(u)
         out.extend(
             _transpile_unit(
                 u,
@@ -36204,6 +36342,7 @@ def transpile_fortran_to_c(
         )
         _ACTIVE_CURRENT_MODULE = None
         _ACTIVE_CURRENT_UNIT = None
+        _ACTIVE_IMPORT_PROC_NAMES = {}
     out = _inject_runtime_helpers(out)
     if partial and any(u.get("kind") == "program" for u in units) and not any(u.get("kind") == "program" for u in kept_units):
         out.extend(["int main(void) {", "   return 0;", "}"])
