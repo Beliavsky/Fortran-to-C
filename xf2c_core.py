@@ -18535,6 +18535,39 @@ def _transpile_unit(
     ) -> bool:
         source_raw = alloc_val_raw if alloc_kw == 'source' else ''
         mold_raw = alloc_val_raw if alloc_kw == 'mold' else ''
+
+        def _emit_source_fill(target_expr: str, n_total: str, elem_ctype: str, raw_source: str) -> bool:
+            ctor_items = _array_constructor_items(raw_source.strip())
+            if ctor_items is not None:
+                vals = [
+                    _convert_expr(it, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    for it in ctor_items
+                ]
+                if not vals:
+                    return True
+                tmp = _new_tmp_name("source")
+                out.append(" " * indent + "{")
+                out.append(" " * (indent + 3) + f"{elem_ctype} {tmp}[{len(vals)}] = " + "{" + ", ".join(vals) + "};")
+                out.append(" " * (indent + 3) + f"for (int i_fill = 0; i_fill < ({n_total}); ++i_fill) {target_expr}[i_fill] = {tmp}[i_fill % {len(vals)}];")
+                out.append(" " * indent + "}")
+                return True
+            src_view = _rewrite_rank1_view_expr(
+                raw_source,
+                "i_fill",
+                vars_map,
+                real_type,
+                byref_scalars,
+                assumed_extents,
+                proc_arg_extent_names,
+            )
+            if src_view is not None:
+                src_elem, _src_extent, _src_ctype = src_view
+                out.append(" " * indent + f"for (int i_fill = 0; i_fill < ({n_total}); ++i_fill) {target_expr}[i_fill] = {src_elem};")
+                return True
+            src = _convert_expr(raw_source, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            out.append(" " * indent + f"for (int i_fill = 0; i_fill < ({n_total}); ++i_fill) {target_expr}[i_fill] = {src};")
+            return True
+
         if '%' in target_raw:
             parts = [x.strip().lower() for x in target_raw.split('%') if x.strip()]
             if len(parts) >= 2:
@@ -18563,8 +18596,7 @@ def _transpile_unit(
                             en = extent_names[k]
                             out.append(' ' * indent + f'{en} = {shp_c[k]};')
                         if source_raw:
-                            src = _convert_expr(source_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-                            out.append(' ' * indent + f'for (int i_fill = 0; i_fill < ({n_total}); ++i_fill) {comp_expr}[i_fill] = {src};')
+                            _emit_source_fill(comp_expr, n_total, base, source_raw)
                         return True
         else:
             an = target_raw.lower()
@@ -18607,6 +18639,32 @@ def _transpile_unit(
                             if (av.ctype or "").lower() == "char *":
                                 out.append(" " * indent + f'for (int i_fill = 0; i_fill < ({n_total}); ++i_fill) assign_str_alloc(&{an}[i_fill], "");')
                             return True
+                if source_raw and not shp_items and rank == 1 and (av.ctype or "").lower() != "char *":
+                    src_extent = None
+                    ctor_items = _array_constructor_items(source_raw.strip())
+                    if ctor_items is not None:
+                        src_extent = str(len(ctor_items))
+                    else:
+                        src_view = _rewrite_rank1_view_expr(
+                            source_raw,
+                            "i_fill",
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        )
+                        if src_view is not None:
+                            _src_elem, src_extent, _src_ctype = src_view
+                    if src_extent is not None:
+                        n_total = src_extent
+                        out.append(" " * indent + f"if ({an}) free({an});")
+                        out.append(" " * indent + f"{an} = ({av.ctype}*) malloc(sizeof({av.ctype}) * ({n_total}));")
+                        out.append(" " * indent + f"if (!{an} && ({n_total}) > 0) {fail_stmt}")
+                        for en in _alloc_extent_names(an, rank):
+                            out.append(" " * indent + f"{en} = {n_total};")
+                        _emit_source_fill(an, n_total, av.ctype or real_type, source_raw)
+                        return True
                 if len(shp_items) == rank:
                     shp_c = [
                         _dim_extent_expr(s, vars_map, real_type, byref_scalars, assumed_extents)
@@ -18631,11 +18689,11 @@ def _transpile_unit(
                     for k, en in enumerate(_alloc_extent_names(an, rank)):
                         out.append(" " * indent + f"{en} = {shp_c[k]};")
                     if source_raw:
-                        src = _convert_expr(source_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                         if (av.ctype or "").lower() == "char *":
+                            src = _convert_expr(source_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                             out.append(' ' * indent + f'for (int i_fill = 0; i_fill < ({n_total}); ++i_fill) assign_str_alloc(&{an}[i_fill], {src});')
                         else:
-                            out.append(' ' * indent + f'for (int i_fill = 0; i_fill < ({n_total}); ++i_fill) {an}[i_fill] = {src};')
+                            _emit_source_fill(an, n_total, av.ctype or real_type, source_raw)
                     elif (av.ctype or "").lower() == "char *":
                         out.append(' ' * indent + f'for (int i_fill = 0; i_fill < ({n_total}); ++i_fill) assign_str_alloc(&{an}[i_fill], "");')
                     return True
@@ -19006,6 +19064,25 @@ def _transpile_unit(
                 if simple_alias:
                     frame[alias] = selector_raw
                     continue
+                assoc_view = _rewrite_rank1_view_expr(
+                    selector_raw,
+                    "i_assoc",
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                )
+                if assoc_view is not None:
+                    assoc_elem, assoc_extent, assoc_ctype = assoc_view
+                    assoc_nm = f"assoc_{alias}"
+                    out.append(" " * indent + f"{assoc_ctype} *{assoc_nm} = ({assoc_ctype}*) malloc(sizeof({assoc_ctype}) * ({assoc_extent}));")
+                    out.append(" " * indent + f"if (!{assoc_nm} && ({assoc_extent}) > 0) {fail_stmt}")
+                    out.append(" " * indent + f"for (int i_assoc = 0; i_assoc < ({assoc_extent}); ++i_assoc) {assoc_nm}[i_assoc] = {assoc_elem};")
+                    frame[alias] = assoc_nm
+                    frame[f"__xf2c_cleanup_{alias}"] = f"free({assoc_nm});"
+                    vars_map[assoc_nm] = Var(assoc_ctype, is_array=True, dim=assoc_extent, is_pointer=True)
+                    continue
                 cty = _format_item_ctype(selector_raw, vars_map, real_type)
                 assoc_nm = f"assoc_{alias}"
                 sel_c = _convert_expr(selector_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
@@ -19015,14 +19092,17 @@ def _transpile_unit(
             continue
         if re.match(r"^end\s+associate\b", code, re.IGNORECASE):
             if associate_stack:
-                associate_stack.pop()
+                frame = associate_stack.pop()
+                for key, cleanup in frame.items():
+                    if key.startswith("__xf2c_cleanup_"):
+                        out.append(" " * indent + cleanup)
             indent = max(0, indent - 3)
             out.append(" " * indent + "}")
             continue
         if associate_stack:
             merged_assoc: Dict[str, str] = {}
             for frame in associate_stack:
-                merged_assoc.update(frame)
+                merged_assoc.update({k: v for k, v in frame.items() if not k.startswith("__xf2c_")})
             code = _substitute_assoc_aliases(code, merged_assoc)
         if unit_name_l in set(_ACTIVE_TYPE_BOUND_WRITE_BINDINGS.values()):
             if re.match(r'^\s*iomsg\s*=\s*(?:""|\'\')\s*$', code, re.IGNORECASE):
