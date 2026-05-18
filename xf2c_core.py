@@ -3790,16 +3790,30 @@ def _derived_field_spec(base_name: str, field_path: List[str], vars_map: Dict[st
 
 def _derived_field_base_ctype(spec: str) -> str:
     if ' allocatable[' in spec:
-        return spec.split(' allocatable[', 1)[0].strip()
+        base = spec.split(' allocatable[', 1)[0].strip()
+        m_charlen = re.match(r"^char \* charlen\[.+\]$", base)
+        return "char *" if m_charlen else base
+    m_charlen = re.match(r"^char \* charlen\[.+\]$", spec.strip())
+    if m_charlen:
+        return "char *"
     if '[' in spec and spec.endswith(']'):
-        return spec.rsplit('[', 1)[0].strip()
+        base = spec.rsplit('[', 1)[0].strip()
+        m_charlen = re.match(r"^char \* charlen\[.+\]$", base)
+        return "char *" if m_charlen else base
     return spec.strip()
+
+
+def _derived_field_char_len(spec: str) -> Optional[str]:
+    m = re.match(r"^char \* charlen\[(.+)\](?:\s+allocatable\[[^\]]+\]|\[[^\]]+\])?$", spec.strip())
+    return m.group(1).strip() if m else None
 
 
 def _derived_field_rank(spec: str) -> int:
     m = re.search(r' allocatable\[([^\[\]]+)\]$', spec)
     if m:
         return len([x for x in _split_args_top_level(m.group(1)) if x.strip()])
+    if re.match(r"^char \* charlen\[[^\]]+\]$", spec.strip()):
+        return 0
     m = re.search(r'\[([^\[\]]+)\]$', spec)
     if m:
         return len([x for x in _split_args_top_level(m.group(1)) if x.strip()])
@@ -3810,6 +3824,8 @@ def _derived_field_dim_parts(spec: str) -> List[str]:
     m = re.search(r' allocatable\[([^\[\]]+)\]$', spec)
     if m:
         return [x.strip() for x in _split_args_top_level(m.group(1)) if x.strip()]
+    if re.match(r"^char \* charlen\[[^\]]+\]$", spec.strip()):
+        return []
     m = re.search(r'\[([^\[\]]+)\]$', spec)
     if m:
         return [x.strip() for x in _split_args_top_level(m.group(1)) if x.strip()]
@@ -14117,6 +14133,13 @@ def _convert_expr(
             if m_id:
                 nm_id = m_id.group(1).lower()
                 vv = vars_map.get(nm_id)
+                if (
+                    vv is not None
+                    and (vv.is_allocatable or vv.is_pointer)
+                    and not vv.is_array
+                    and (vv.ctype or "").lower() not in {"char *", "int", "long long", "long long int", "float", "double", "logical", "complex"}
+                ):
+                    return f"({nm_id}_allocated != 0)"
                 if vv is not None and (vv.is_allocatable or vv.is_pointer):
                     return f"({nm_id} != NULL)"
             carg = _convert_expr(targ, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
@@ -14489,6 +14512,17 @@ def _convert_expr(
         if nm == "len" and len(args) >= 1:
             arg0_raw = args[0].strip()
             arg0 = arg0_raw.lower()
+            if "%" in arg0 or "." in arg0:
+                parts_len = [x.strip().lower() for x in re.split(r"\s*(?:%|\.)\s*", arg0) if x.strip()]
+                if len(parts_len) >= 2:
+                    fld_spec_len = _derived_field_spec(parts_len[0], parts_len[1:], vars_map)
+                    if fld_spec_len is not None:
+                        fld_char_len = _derived_field_char_len(fld_spec_len)
+                        if fld_char_len and ":" not in fld_char_len and fld_char_len.strip() != "*":
+                            return _convert_char_len_expr(fld_char_len, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                ccomp_len = _convert_expr(arg0_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                if "." in ccomp_len or "->" in ccomp_len:
+                    return f"((int) sizeof({ccomp_len}) - 1)"
             vv = vars_map.get(arg0)
             if vv is not None and (vv.ctype or '').lower() == 'char *':
                 if vv.char_len and ":" not in vv.char_len and vv.char_len.strip() != "*":
@@ -15745,7 +15779,7 @@ def _parse_decls(
                 elif dim_attr is not None:
                     vars_map[lhs.lower()] = Var(dt_name, is_array=True, dim=dim_attr, is_allocatable=is_alloc, is_pointer=is_ptr, is_target=is_target, init=init, is_save=is_save, is_param=is_param, intent=intent, optional=is_optional, comment=inline_comment)
                 else:
-                    vars_map[lhs.lower()] = Var(dt_name, init=init, is_save=is_save, is_param=is_param, is_pointer=is_ptr, is_target=is_target, intent=intent, optional=is_optional, comment=inline_comment)
+                    vars_map[lhs.lower()] = Var(dt_name, init=init, is_save=is_save, is_param=is_param, is_allocatable=is_alloc, is_pointer=is_ptr, is_target=is_target, intent=intent, optional=is_optional, comment=inline_comment)
             continue
         code_int_norm = re.sub(
             r"(?i)^integer\s*\(\s*kind\s*=\s*[^)]+\s*\)",
@@ -16570,6 +16604,12 @@ def _emit_decl(
     if v.init is not None:
         init = _convert_expr(v.init, vars_map, real_type)
         return f"{prefix}{v.ctype} {nm} = {init};"
+    if (
+        (v.is_allocatable or v.is_pointer)
+        and not v.is_array
+        and (v.ctype or "").lower() not in {"char *", "int", "long long", "long long int", "float", "double", "logical", "complex"}
+    ):
+        return f"{prefix}{v.ctype} {nm} = {{0}};\n{prefix}int {nm}_allocated = 0;"
     if (v.ctype or '').lower() in _ACTIVE_DERIVED_TYPES:
         return f"{prefix}{v.ctype} {nm} = {{0}};"
     return f"{prefix}{v.ctype} {nm};"
@@ -18207,6 +18247,27 @@ def _transpile_unit(
                     _dummy_array_extent_names(proc_name, a.lower(), max(1, len(_dim_parts(av.dim)))),
                 ):
                     out.append(" " * indent + f"int {loc_en} = {glob_en};")
+            if (
+                av.intent == "out"
+                and not av.is_array
+                and (av.ctype or "").lower() in _ACTIVE_DERIVED_TYPES
+            ):
+                an = a.lower()
+                for fld_name, fld_spec in _ACTIVE_DERIVED_TYPES.get((av.ctype or "").lower(), []):
+                    if not _is_allocatable_derived_field(fld_spec):
+                        continue
+                    fld_rank = _derived_field_rank(fld_spec)
+                    fld_base = (_derived_field_base_ctype(fld_spec) or real_type).lower()
+                    comp = f"{an}->{fld_name}"
+                    ext_names = _derived_alloc_field_extent_exprs(comp, fld_name, fld_rank)
+                    if fld_base == "char *":
+                        n0 = " * ".join(ext_names)
+                        out.append(" " * indent + f"if ({comp}) free_str_array({comp}, {n0});")
+                    else:
+                        out.append(" " * indent + f"if ({comp}) free({comp});")
+                    out.append(" " * indent + f"{comp} = NULL;")
+                    for en in ext_names:
+                        out.append(" " * indent + f"{en} = 0;")
         if local_derived_types:
             emit_local_derived_type_typedefs(out, indent, local_derived_types)
         for arr_name, exts in assumed_extents.items():
@@ -18335,6 +18396,29 @@ def _transpile_unit(
                     _dummy_array_extent_names(proc_name, a.lower(), max(1, len(_dim_parts(av.dim)))),
                 ):
                     out.append(" " * indent + f"int {loc_en} = {glob_en};")
+        for a in unit.get("args", []):
+            av = vars_map.get(a.lower(), Var("int"))
+            if (
+                av.intent == "out"
+                and not av.is_array
+                and (av.ctype or "").lower() in _ACTIVE_DERIVED_TYPES
+            ):
+                an = a.lower()
+                for fld_name, fld_spec in _ACTIVE_DERIVED_TYPES.get((av.ctype or "").lower(), []):
+                    if not _is_allocatable_derived_field(fld_spec):
+                        continue
+                    fld_rank = _derived_field_rank(fld_spec)
+                    fld_base = (_derived_field_base_ctype(fld_spec) or real_type).lower()
+                    comp = f"{an}->{fld_name}"
+                    ext_names = _derived_alloc_field_extent_exprs(comp, fld_name, fld_rank)
+                    if fld_base == "char *":
+                        n0 = " * ".join(ext_names)
+                        out.append(" " * indent + f"if ({comp}) free_str_array({comp}, {n0});")
+                    else:
+                        out.append(" " * indent + f"if ({comp}) free({comp});")
+                    out.append(" " * indent + f"{comp} = NULL;")
+                    for en in ext_names:
+                        out.append(" " * indent + f"{en} = 0;")
         if local_derived_types:
             emit_local_derived_type_typedefs(out, indent, local_derived_types)
         for arr_name, exts in assumed_extents.items():
@@ -18470,7 +18554,7 @@ def _transpile_unit(
                         base = _derived_field_base_ctype(fld_spec)
                         out.append(' ' * indent + f'if ({comp_expr}) free({comp_expr});')
                         if base == 'char *':
-                            out.append(' ' * indent + f'{comp_expr} = (char**) malloc(sizeof(char*) * ({n_total}));')
+                            out.append(' ' * indent + f'{comp_expr} = (char**) calloc((size_t)({n_total}), sizeof(char*));')
                         else:
                             out.append(' ' * indent + f'{comp_expr} = ({base}*) malloc(sizeof({base}) * ({n_total}));')
                         out.append(' ' * indent + f'if (!{comp_expr} && ({n_total}) > 0) {fail_stmt}')
@@ -18485,6 +18569,16 @@ def _transpile_unit(
         else:
             an = target_raw.lower()
             av = vars_map.get(an)
+            if (
+                av is not None
+                and (av.is_allocatable or av.is_pointer)
+                and not av.is_array
+                and (av.ctype or "").lower() not in {"char *", "int", "long long", "long long int", "float", "double", "logical", "complex"}
+                and not shp_items
+            ):
+                out.append(" " * indent + f"memset(&{an}, 0, sizeof({an}));")
+                out.append(" " * indent + f"{an}_allocated = 1;")
+                return True
             if av is not None and av.is_array and (av.is_allocatable or av.is_pointer):
                 rank = max(1, len(_dim_parts(av.dim)))
                 if mold_raw:
@@ -18497,7 +18591,7 @@ def _transpile_unit(
                             ext_names_free = _alloc_extent_names(an, rank)
                             n0 = " * ".join(ext_names_free)
                             out.append(" " * indent + f"if ({an}) free_str_array({an}, {n0});")
-                            out.append(" " * indent + f"{an} = (char**) malloc(sizeof(char*) * ({n_total}));")
+                            out.append(" " * indent + f"{an} = (char**) calloc((size_t)({n_total}), sizeof(char*));")
                             out.append(" " * indent + f"if (!{an} && ({n_total}) > 0) {fail_stmt}")
                             out.append(" " * indent + f"for (int i_fill = 0; i_fill < ({n_total}); ++i_fill) {an}[i_fill] = NULL;")
                         else:
@@ -18523,7 +18617,7 @@ def _transpile_unit(
                         ext_names_free = _alloc_extent_names(an, rank)
                         n0 = " * ".join(ext_names_free)
                         out.append(" " * indent + f"if ({an}) free_str_array({an}, {n0});")
-                        out.append(" " * indent + f"{an} = (char**) malloc(sizeof(char*) * ({n_total}));")
+                        out.append(" " * indent + f"{an} = (char**) calloc((size_t)({n_total}), sizeof(char*));")
                         out.append(" " * indent + f"if (!{an} && ({n_total}) > 0) {fail_stmt}")
                         out.append(" " * indent + f"for (int i_fill = 0; i_fill < ({n_total}); ++i_fill) {an}[i_fill] = NULL;")
                     else:
@@ -19806,6 +19900,31 @@ def _transpile_unit(
             if av is not None and (av.ctype or "").lower() == "char *" and (av.is_allocatable or av.is_pointer) and (not av.is_array):
                 out.append(" " * indent + f"if ({an}) free({an});")
                 out.append(" " * indent + f"{an} = NULL;")
+                if stat_nm:
+                    out.append(" " * indent + f"{stat_nm} = 0;")
+                continue
+            if (
+                av is not None
+                and (av.is_allocatable or av.is_pointer)
+                and not av.is_array
+                and (av.ctype or "").lower() not in {"char *", "int", "long long", "long long int", "float", "double", "logical", "complex"}
+            ):
+                for fld_name, fld_spec in _ACTIVE_DERIVED_TYPES.get((av.ctype or "").lower(), []):
+                    if not _is_allocatable_derived_field(fld_spec):
+                        continue
+                    fld_rank = _derived_field_rank(fld_spec)
+                    fld_base = (_derived_field_base_ctype(fld_spec) or real_type).lower()
+                    comp = f"{an}.{fld_name}"
+                    ext_names = _derived_alloc_field_extent_exprs(comp, fld_name, fld_rank)
+                    if fld_base == "char *":
+                        n0 = " * ".join(ext_names)
+                        out.append(" " * indent + f"if ({comp}) free_str_array({comp}, {n0});")
+                    else:
+                        out.append(" " * indent + f"if ({comp}) free({comp});")
+                    out.append(" " * indent + f"{comp} = NULL;")
+                    for en in ext_names:
+                        out.append(" " * indent + f"{en} = 0;")
+                out.append(" " * indent + f"{an}_allocated = 0;")
                 if stat_nm:
                     out.append(" " * indent + f"{stat_nm} = 0;")
                 continue
@@ -27447,6 +27566,43 @@ def _transpile_unit(
                             else:
                                 out.append(" " * indent + f"{lhs_elem_c} = {rhs_c};")
                             continue
+            m_lhs_fixed_char_comp = re.match(r"^\s*([a-z_]\w*(?:%[a-z_]\w*)+)\s*$", lhs_raw, re.IGNORECASE)
+            if m_lhs_fixed_char_comp:
+                lhs_comp_raw_char = m_lhs_fixed_char_comp.group(1).strip()
+                lhs_parts_char = [x.strip().lower() for x in lhs_comp_raw_char.split('%') if x.strip()]
+                if len(lhs_parts_char) >= 2:
+                    fld_spec_char = _derived_field_spec(lhs_parts_char[0], lhs_parts_char[1:], vars_map)
+                    if (
+                        fld_spec_char is not None
+                        and _derived_field_rank(fld_spec_char) == 0
+                        and _derived_field_char_len(fld_spec_char) is not None
+                    ):
+                        lhs_comp_c_char = _convert_expr(
+                            lhs_comp_raw_char,
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        )
+                        rhs_c_char = _convert_expr(
+                            rhs_raw,
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        )
+                        len_expr_char = _convert_char_len_expr(
+                            _derived_field_char_len(fld_spec_char) or "0",
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        )
+                        out.append(" " * indent + f"assign_str({lhs_comp_c_char}, {len_expr_char}, {rhs_c_char});")
+                        continue
             m_lhs_plain_sec2 = re.match(r"^\s*([a-z_]\w*)\s*\(\s*([^,]+)\s*,\s*([^)]+)\s*\)\s*$", lhs_raw, re.IGNORECASE)
             has_rhs_rank2_section = bool(re.search(r"[a-z_]\w*\s*\([^)]*,[^)]*\)", rhs_raw, re.IGNORECASE))
             has_rhs_rank1_only_section = bool(re.search(r"[a-z_]\w*\s*\(\s*[^,()]*:[^,()]*\s*\)", rhs_raw, re.IGNORECASE))
