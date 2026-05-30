@@ -6272,6 +6272,25 @@ def _emit_whole_array_constructor_assignments(
     if lhs_var.char_len:
         char_len_expr = _convert_expr(lhs_var.char_len, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
 
+    def ensure_capacity(cur_indent: int) -> None:
+        if not (lhs_var.is_allocatable and len(_dim_parts(lhs_var.dim)) == 1):
+            return
+        len_name = _alloc_len_name(lhs_name)
+        if (lhs_var.ctype or "").lower() == "char *":
+            out.append(" " * cur_indent + f"if ({fill_name} >= {len_name}) {{")
+            out.append(" " * (cur_indent + 3) + f"{len_name} = {fill_name} + 1;")
+            out.append(" " * (cur_indent + 3) + f"{lhs_name} = (char**) realloc({lhs_name}, sizeof(char*) * {len_name});")
+            out.append(" " * (cur_indent + 3) + f"if (!{lhs_name} && {len_name} > 0) exit(1);")
+            out.append(" " * (cur_indent + 3) + f"{lhs_name}[{fill_name}] = NULL;")
+            out.append(" " * cur_indent + "}")
+        else:
+            ctype = lhs_var.ctype or real_type
+            out.append(" " * cur_indent + f"if ({fill_name} >= {len_name}) {{")
+            out.append(" " * (cur_indent + 3) + f"{len_name} = {fill_name} + 1;")
+            out.append(" " * (cur_indent + 3) + f"{lhs_name} = ({ctype}*) realloc({lhs_name}, sizeof({ctype}) * {len_name});")
+            out.append(" " * (cur_indent + 3) + f"if (!{lhs_name} && {len_name} > 0) exit(1);")
+            out.append(" " * cur_indent + "}")
+
     def emit_scalar(item_text: str, cur_vars: Dict[str, Var], cur_indent: int) -> None:
         nonlocal loop_seq
         call_info = _array_result_call_info(item_text, cur_vars, real_type, preferred_rank=1)
@@ -6341,6 +6360,7 @@ def _emit_whole_array_constructor_assignments(
             out.append(" " * (cur_indent + 3) + f"{av_arr.ctype} *{tmp_arr} = {callee_arr}({', '.join(cargs_arr)});")
             out.append(" " * (cur_indent + 3) + f"int {tmp_n} = {out_len};")
             out.append(" " * (cur_indent + 3) + f"for (int {tmp_i} = 0; {tmp_i} < {tmp_n}; ++{tmp_i}) {{")
+            ensure_capacity(cur_indent + 6)
             if ((lhs_var.ctype or "").lower() == "char *") and (lhs_var.is_allocatable or use_heap_string_slots):
                 out.append(" " * (cur_indent + 6) + f"assign_str_alloc(&{lhs_name}[{fill_name}], {tmp_arr}[{tmp_i}]);")
             elif lhs_var.char_len:
@@ -6372,6 +6392,7 @@ def _emit_whole_array_constructor_assignments(
             loop_seq += 1
             out.append(" " * cur_indent + f"for (int {idx_name} = 0; {idx_name} < ({extent_expr}); ++{idx_name}) {{")
             out.append(" " * (cur_indent + 3) + f"if ({mask_elem}) {{")
+            ensure_capacity(cur_indent + 6)
             if ((lhs_var.ctype or "").lower() == "char *") and (lhs_var.is_allocatable or use_heap_string_slots):
                 out.append(" " * (cur_indent + 6) + f"assign_str_alloc(&{lhs_name}[{fill_name}], {src_elem});")
             elif lhs_var.char_len:
@@ -6396,6 +6417,7 @@ def _emit_whole_array_constructor_assignments(
             idx_name = f"__ctor_i_{loop_seq}"
             loop_seq += 1
             out.append(" " * cur_indent + f"for (int {idx_name} = 0; {idx_name} < ({item_extent}); ++{idx_name}) {{")
+            ensure_capacity(cur_indent + 3)
             if ((lhs_var.ctype or "").lower() == "char *") and (lhs_var.is_allocatable or use_heap_string_slots):
                 out.append(" " * (cur_indent + 3) + f"assign_str_alloc(&{lhs_name}[{fill_name}], {item_expr_i});")
             elif lhs_var.char_len:
@@ -6406,6 +6428,7 @@ def _emit_whole_array_constructor_assignments(
             out.append(" " * cur_indent + "}")
             return
         cv = _convert_expr(item_text, cur_vars, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+        ensure_capacity(cur_indent)
         if ((lhs_var.ctype or "").lower() == "char *") and (lhs_var.is_allocatable or use_heap_string_slots):
             out.append(" " * cur_indent + f"assign_str_alloc(&{lhs_name}[{fill_name}], {cv});")
         elif lhs_var.char_len:
@@ -9056,6 +9079,19 @@ def _rewrite_rank1_view_expr(
                     ]
                     ctor_extent = _sum_count_terms(count_terms)
                 else:
+                    count_terms = [
+                        _array_constructor_item_count_expr(
+                            it,
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        )
+                        for it in ctor_items
+                    ]
+                    if any(_simplify_int_expr_text(ct).replace(" ", "") != "1" for ct in count_terms):
+                        return None
                     ctor_extent = str(len(ctor_items))
                 if base_extent is None:
                     base_extent = ctor_extent
@@ -9163,6 +9199,19 @@ def _rewrite_rank1_view_expr(
                         ]
                         ctor_extent = _sum_count_terms(count_terms)
                     else:
+                        count_terms = [
+                            _array_constructor_item_count_expr(
+                                it,
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
+                            for it in ctor_items
+                        ]
+                        if any(_simplify_int_expr_text(ct).replace(" ", "") != "1" for ct in count_terms):
+                            return None
                         ctor_extent = str(len(ctor_items))
                     if base_extent is None:
                         base_extent = ctor_extent
@@ -14495,7 +14544,6 @@ def _convert_expr(
             )
             if ctor_loc is not None:
                 return ctor_loc
-            return None
         if nm in {"minloc", "maxloc", "findloc"} and len(args) >= 1:
             loc_vals = _shape_like_intrinsic_values(
                 nm,
@@ -17284,6 +17332,8 @@ def _inject_runtime_helpers(lines: List[str]) -> List[str]:
     need_product_2d_float = "product_2d_float(" in text
     need_product_1d_double = "product_1d_double(" in text
     need_product_2d_double = "product_2d_double(" in text
+    need_product_1d_int = "product_1d_int(" in text
+    need_product_2d_int = "product_2d_int(" in text
     need_fill_rand_1d_float = "fill_rand_1d_float(" in text
     need_fill_rand_2d_float = "fill_rand_2d_float(" in text
     need_fill_rand_3d_float = "fill_rand_3d_float(" in text
@@ -17347,6 +17397,7 @@ def _inject_runtime_helpers(lines: List[str]) -> List[str]:
         or ("sum_1d_int(" in text)
         or ("product_1d_float(" in text)
         or ("product_1d_double(" in text)
+        or ("product_1d_int(" in text)
         or ("minval_1d_float(" in text)
         or ("minval_1d_double(" in text)
         or ("minval_1d_int(" in text)
@@ -17398,6 +17449,7 @@ def _inject_runtime_helpers(lines: List[str]) -> List[str]:
         or need_sum_1d_int
         or need_product_1d_float
         or need_product_1d_double
+        or need_product_1d_int
         or need_minval_1d_float
         or need_minval_1d_double
         or need_minval_1d_int
@@ -17422,6 +17474,8 @@ def _inject_runtime_helpers(lines: List[str]) -> List[str]:
         or need_product_2d_float
         or need_product_1d_double
         or need_product_2d_double
+        or need_product_1d_int
+        or need_product_2d_int
         or need_fill_rand_1d_float
         or need_fill_rand_2d_float
         or need_fill_rand_3d_float
@@ -17574,6 +17628,28 @@ def _inject_runtime_helpers(lines: List[str]) -> List[str]:
             [
                 "static double product_2d_double(const int n1, const int n2, const double *x) {",
                 "   double p = 1.0;",
+                "   for (int i = 0; i < n1 * n2; ++i) p *= x[i];",
+                "   return p;",
+                "}",
+                "",
+            ]
+        )
+    if need_product_1d_int and not need_runtime_1d_helpers:
+        helpers.extend(
+            [
+                "static int product_1d_int(const int n, const int *x) {",
+                "   int p = 1;",
+                "   for (int i = 0; i < n; ++i) p *= x[i];",
+                "   return p;",
+                "}",
+                "",
+            ]
+        )
+    if need_product_2d_int:
+        helpers.extend(
+            [
+                "static int product_2d_int(const int n1, const int n2, const int *x) {",
+                "   int p = 1;",
                 "   for (int i = 0; i < n1 * n2; ++i) p *= x[i];",
                 "   return p;",
                 "}",
@@ -18065,6 +18141,143 @@ def _inject_runtime_helpers(lines: List[str]) -> List[str]:
     if insert_at < len(lines) and lines[insert_at].strip() == "":
         insert_at += 1
     return lines[:insert_at] + helpers + lines[insert_at:]
+
+
+def _body_uses_runtime_header(text: str) -> bool:
+    runtime_tokens = {
+        "len_trim_s",
+        "trim_s",
+        "adjustl_s",
+        "adjustr_s",
+        "concat_s2",
+        "repeat_s",
+        "substr_s",
+        "copy_str_s",
+        "index_s",
+        "scan_s",
+        "verify_s",
+        "achar_s",
+        "iachar_s",
+        "getcwd_s",
+        "pause_s",
+        "set_command_args_s",
+        "get_command_length_s",
+        "get_command_s",
+        "command_argument_count_s",
+        "get_command_argument_s",
+        "get_command_argument_full_s",
+        "get_environment_variable_s",
+        "get_environment_variable_full_s",
+        "compiler_version_s",
+        "compiler_options_s",
+        "date_and_time_s",
+        "cpu_time_s",
+        "system_clock_count_s",
+        "system_clock_count_rate_s",
+        "system_clock_count_max_s",
+        "assign_str",
+        "assign_str_alloc",
+        "assign_substr",
+        "free_str_array",
+        "open_unit",
+        "close_unit",
+        "xf2c_close_unit",
+        "inquire_file_info",
+        "inquire_unit_info",
+        "rewind_unit",
+        "backspace_unit",
+        "alloc_unit",
+        "write_a",
+        "write_i0_then_words",
+        "write_words_unit",
+        "write_int_float_record",
+        "write_bytes_unit",
+        "read_bytes_unit",
+        "skip_record_unit",
+        "read_a",
+        "read_a_stdin",
+        "read_first_int_s",
+        "read_first_float_s",
+        "read_first_double_s",
+        "read_first_word_s",
+        "read_first_word_alloc_s",
+        "read_first_int_unit",
+        "read_first_float_unit",
+        "read_first_double_unit",
+        "read_first_word_unit",
+        "read_first_word_alloc_unit",
+        "fill_rand_1d_float",
+        "fill_rand_1d_double",
+        "sum_1d_float",
+        "sum_1d_double",
+        "sum_1d_int",
+        "product_1d_float",
+        "product_1d_double",
+        "product_1d_int",
+        "minval_1d_float",
+        "minval_1d_double",
+        "minval_1d_int",
+        "maxval_1d_float",
+        "maxval_1d_double",
+        "maxval_1d_int",
+        "count_1d_int",
+        "any_1d_int",
+        "all_1d_int",
+        "any_eq_1d_int",
+        "any_eq_1d_float",
+        "any_eq_1d_double",
+        "any_eq_1d_string",
+        "any_eq_1d_charbuf",
+        "dot_product_1d_float",
+        "dot_product_1d_double",
+        "dot_product_1d_int",
+    }
+    runtime_tokens.update(_SHARED_RUNTIME_PROCS)
+    return any(re.search(rf"\b{re.escape(tok)}\s*\(", text) for tok in runtime_tokens)
+
+
+def _prune_c_includes(lines: List[str]) -> List[str]:
+    include_order = [
+        "#include <stdio.h>",
+        "#include <stdlib.h>",
+        "#include <math.h>",
+        "#include <complex.h>",
+        "#include <float.h>",
+        "#include <limits.h>",
+        "#include <string.h>",
+        '#include "fortran_runtime.h"',
+    ]
+    include_set = set(include_order)
+    body_lines = [ln for ln in lines if ln.strip() not in include_set]
+    body = "\n".join(body_lines)
+    needed = {
+        "#include <stdio.h>": bool(re.search(r"\b(?:FILE|printf|fprintf|sprintf|snprintf|fopen|fclose|fflush|fgets|fputs|fread|fwrite|fseek|ftell|rewind|tmpfile|stdin|stdout|stderr)\b", body)),
+        "#include <stdlib.h>": bool(re.search(r"\b(?:malloc|calloc|realloc|free|exit|abort|atoi|atof|strtol|strtod|rand|srand)\s*\(", body)),
+        "#include <math.h>": bool(re.search(r"\b(?:fabsf?|sqrtf?|powf?|expf?|logf?|log10f?|sinf?|cosf?|tanf?|asinf?|acosf?|atanf?|atan2f?|floorf?|ceilf?|roundf?|truncf?|fmodf?|fminf?|fmaxf?|isnan|isinf|isfinite|nextafterf?|scalbnf?|ilogbf?)\s*\(", body) or re.search(r"\bHUGE_VALF?\b", body)),
+        "#include <complex.h>": bool(re.search(r"\b(?:CMPLXF?|crealf?|cimagf?|cabsf?|conjf?|csqrtf?)\s*\(", body) or re.search(r"\b(?:float|double)\s+complex\b|\bI\b", body)),
+        "#include <float.h>": bool(re.search(r"\b(?:FLT_|DBL_|LDBL_)", body)),
+        "#include <limits.h>": bool(re.search(r"\b(?:INT_|LONG_|LLONG_|CHAR_|SCHAR_|UCHAR_|SHRT_|USHRT_|UINT_|ULONG_|ULLONG_)", body)),
+        "#include <string.h>": bool(re.search(r"\b(?:strlen|strcmp|strncmp|strcpy|strncpy|strcat|strchr|strstr|memcpy|memmove|memset|memcmp)\s*\(", body)),
+        '#include "fortran_runtime.h"': _body_uses_runtime_header(body),
+    }
+
+    out: List[str] = []
+    inserted = False
+    i = 0
+    while i < len(lines):
+        if lines[i].strip() in include_set or (not inserted and lines[i].strip() == ""):
+            while i < len(lines) and (lines[i].strip() in include_set or lines[i].strip() == ""):
+                i += 1
+            for inc in include_order:
+                if needed[inc]:
+                    out.append(inc)
+            if out:
+                out.append("")
+            inserted = True
+            continue
+        out.append(lines[i])
+        i += 1
+    return out
 
 
 def _transpile_unit(
@@ -19044,6 +19257,9 @@ def _transpile_unit(
         if m_stmt_label:
             stmt_label = m_stmt_label.group(1)
             code = m_stmt_label.group(2).strip()
+        m_assoc_construct_name = re.match(r"^[a-z_]\w*\s*:\s*(associate\b.*)$", code, re.IGNORECASE)
+        if m_assoc_construct_name:
+            code = m_assoc_construct_name.group(1).strip()
         parsed_assoc = _split_leading_paren_group(code, "associate")
         if parsed_assoc:
             if stmt_label:
@@ -19057,7 +19273,11 @@ def _transpile_unit(
                 if not m_bind:
                     continue
                 alias = m_bind.group(1).lower()
-                selector_raw = _substitute_assoc_aliases(m_bind.group(2).strip(), frame)
+                outer_assoc: Dict[str, str] = {}
+                for outer_frame in associate_stack:
+                    outer_assoc.update({k: v for k, v in outer_frame.items() if not k.startswith("__xf2c_")})
+                outer_assoc.update(frame)
+                selector_raw = _substitute_assoc_aliases(m_bind.group(2).strip(), outer_assoc)
                 simple_alias = bool(
                     re.match(r"^[a-z_]\w*(?:\s*%\s*[a-z_]\w*)*(?:\s*\([^)]*\))?\s*$", selector_raw, re.IGNORECASE)
                 )
@@ -19090,7 +19310,7 @@ def _transpile_unit(
                 frame[alias] = assoc_nm
             associate_stack.append(frame)
             continue
-        if re.match(r"^end\s+associate\b", code, re.IGNORECASE):
+        if re.match(r"^end\s+associate(?:\s+[a-z_]\w*)?\s*$", code, re.IGNORECASE):
             if associate_stack:
                 frame = associate_stack.pop()
                 for key, cleanup in frame.items():
@@ -36697,6 +36917,7 @@ def transpile_fortran_to_c(
         _ACTIVE_CURRENT_UNIT = None
         _ACTIVE_IMPORT_PROC_NAMES = {}
     out = _inject_runtime_helpers(out)
+    out = _prune_c_includes(out)
     if partial and any(u.get("kind") == "program" for u in units) and not any(u.get("kind") == "program" for u in kept_units):
         out.extend(["int main(void) {", "   return 0;", "}"])
     elif not kept_units:
