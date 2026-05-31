@@ -15173,10 +15173,12 @@ def _convert_expr(
                 return None
             dparts_x = _resolved_dim_parts(vx, x, assumed_extents)
             dparts_y = _resolved_dim_parts(vy, y, assumed_extents)
-            if tuple(dparts_x) != tuple(dparts_y):
+            if len(dparts_x) != len(dparts_y):
                 return None
             rank = max(1, len(dparts_x))
             if rank > 2:
+                return None
+            if rank >= 2 and tuple(dparts_x) != tuple(dparts_y):
                 return None
             helper = _whole_array_helper_name("dot_product", vx, rank)
             if rank >= 2 and len(dparts_x) >= 2:
