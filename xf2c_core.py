@@ -8428,6 +8428,8 @@ def _dim_extent_expr(
     assumed_extents: Optional[Dict[str, List[str]]] = None,
 ) -> str:
     p = part.strip()
+    if re.fullmatch(r"\(\*\s*[a-z_]\w*\s*\)", p, re.IGNORECASE):
+        return p
     if p == ":":
         return "1"
     sp = _split_colon_top_level(p)
@@ -9643,8 +9645,7 @@ def _rewrite_rank1_view_expr(
         if _is_string_like_expr_local(lhs_cmp) and _is_string_like_expr_local(rhs_cmp):
             lhs_c = _convert_expr(lhs_cmp, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
             rhs_c = _convert_expr(rhs_cmp, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-            cmp_op = "==" if op_cmp == "==" else "!="
-            elem_c = f"(strcmp(trim_s({lhs_c}), trim_s({rhs_c})) {cmp_op} 0)"
+            elem_c = f"({'!' if op_cmp != '==' else ''}str_eq_trim_s({lhs_c}, {rhs_c}))"
     return elem_c, base_extent or "1", base_ctype or real_type
 
 
@@ -10383,7 +10384,7 @@ def _emit_loc_assignment(
         out.append(" " * (indent + 3) + "int __loc = 0;")
         if nm == "findloc":
             if cty_l == "char *":
-                find_cmp = f"(strcmp(trim_s({elem_c}), trim_s({val_c})) == 0)"
+                find_cmp = f"(str_eq_trim_s({elem_c}, {val_c}))"
             else:
                 find_cmp = f"({elem_c} == {val_c})"
             out.append(" " * (indent + 3) + "int __found = 0;")
@@ -11998,7 +11999,7 @@ def _expand_assumed_shape_actual_arg(
                 )
                 parts = ["({ "]
                 if base_cty.replace("const ", "").strip() == "char *":
-                    parts.append(f"char **{tmp_name} = (char**) malloc(sizeof(char*) * ({npr_expr})); ")
+                    parts.append(f"char* *{tmp_name} = (char* *) malloc(sizeof(char*) * ({npr_expr})); ")
                     parts.append(f"if (!{tmp_name} && ({npr_expr}) > 0) exit(1); ")
                     parts.append(f"for (int __i_ctor = 0; __i_ctor < ({npr_expr}); ++__i_ctor) {tmp_name}[__i_ctor] = NULL; ")
                 else:
@@ -12038,7 +12039,7 @@ def _expand_assumed_shape_actual_arg(
                         return extent_args, (
                             "({ "
                             + f"int __n_char_actual = {n_direct}; "
-                            + "char **__tmp_char_actual = (char**) malloc(sizeof(char*) * (__n_char_actual)); "
+                            + "char* *__tmp_char_actual = (char* *) malloc(sizeof(char*) * (__n_char_actual)); "
                             + "if (!__tmp_char_actual && __n_char_actual > 0) exit(1); "
                             + f"for (int __i_char_actual = 0; __i_char_actual < __n_char_actual; ++__i_char_actual) __tmp_char_actual[__i_char_actual] = {nm_direct}[__i_char_actual]; "
                             + "__tmp_char_actual; })"
@@ -12750,8 +12751,7 @@ def _convert_condition_expr(
             if lhs_is_char or rhs_is_char:
                 lhs_c = _convert_expr(lhs_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                 rhs_c = _convert_expr(rhs_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-                cmp_op = "==" if op == "==" else "!="
-                return f"(strcmp(trim_s({lhs_c}), trim_s({rhs_c})) {cmp_op} 0)"
+                return f"({'!' if op != '==' else ''}str_eq_trim_s({lhs_c}, {rhs_c}))"
     rewritten = _rewrite_overloaded_operator_expr(
         raw,
         vars_map,
@@ -12874,6 +12874,8 @@ def _rewrite_overloaded_operator_expr(
             rhs = s[len(op):].strip()
             if rhs:
                 rhs_r = _rewrite_overloaded_operator_expr(rhs, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                if any(tok in rhs_r.lower() for tok in ["&&", "||", ".and.", ".or."]):
+                    return f"{op}({rhs_r})" if op == "!" else f"{op} ({rhs_r})"
                 return f"{op}{rhs_r}" if op == "!" else f"{op} {rhs_r}"
     custom_ops = [
         op for op in _ACTIVE_OPERATOR_BINDINGS
@@ -13521,12 +13523,30 @@ def _convert_expr(
     out = _rewrite_named_calls(out, _rewrite_bit_intrinsics)
     concat_parts = _split_concat_top_level(out)
     if len(concat_parts) > 1:
+        def _looks_c_string_literal(part: str) -> bool:
+            p = part.strip()
+            if len(p) < 2 or p[0] != '"' or p[-1] != '"':
+                return False
+            i = 1
+            while i < len(p) - 1:
+                if p[i] == "\\":
+                    i += 2
+                    continue
+                if p[i] == '"':
+                    return False
+                i += 1
+            return True
+
         cparts: List[str] = []
         for part in concat_parts:
-            if _format_item_ctype(part.strip(), vars_map, real_type) not in {"string", "trim_string", "char *"}:
+            part_s = part.strip()
+            if _looks_c_string_literal(part_s):
+                cparts.append(part_s)
+                continue
+            if _format_item_ctype(part_s, vars_map, real_type) not in {"string", "trim_string", "char *"}:
                 cparts = []
                 break
-            cparts.append(_convert_expr(part.strip(), vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names))
+            cparts.append(_convert_expr(part_s, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names))
         if cparts:
             acc = cparts[0]
             for cp in cparts[1:]:
@@ -13657,6 +13677,26 @@ def _convert_expr(
         return None
 
     out = _rewrite_named_calls(out, _rewrite_generic_call)
+
+    def _rewrite_known_proc_concat_args(name: str, inner: str) -> Optional[str]:
+        nm = name.lower()
+        if _local_data_name_shadows_callable(nm, vars_map):
+            return None
+        if nm not in _ACTIVE_PROC_RESULTS and nm not in _ACTIVE_PROC_ARG_MODES:
+            return None
+        args = [x.strip() for x in _split_args_top_level(inner) if x.strip()]
+        if not args or not any("//" in arg for arg in args):
+            return None
+        converted = [
+            _convert_expr(arg, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+            for arg in args
+        ]
+        if converted == args:
+            return None
+        return f"{_c_proc_name(nm)}({', '.join(converted)})"
+
+    out = _rewrite_named_calls(out, _rewrite_known_proc_concat_args)
+
     def _rewrite_proc_call_name(name: str, inner: str) -> Optional[str]:
         nm = name.lower()
         if _local_data_name_shadows_callable(nm, vars_map):
@@ -13697,6 +13737,13 @@ def _convert_expr(
         out,
     )
     out = _inline_scalar_params_local(out)
+    m_not_group = re.match(r"(?is)^\s*\.not\.\s*\(", out)
+    if m_not_group:
+        open_pos = out.find("(", m_not_group.start())
+        close_pos = _scan_balanced_parens(out, open_pos)
+        if close_pos == len(out.rstrip()) - 1:
+            inner_not = out[open_pos + 1:close_pos].strip()
+            return f"!({_convert_expr(inner_not, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)})"
     out = re.sub(r"(?i)\.and\.", "&&", out)
     out = re.sub(r"(?i)\.or\.", "||", out)
     out = re.sub(r"(?i)\.not\.", "!", out)
@@ -13709,6 +13756,13 @@ def _convert_expr(
     out = re.sub(r"(?i)\.gt\.", ">", out)
     out = re.sub(r"(?i)\.ge\.", ">=", out)
     out = re.sub(r"(?<![<>=!])/=", "!=", out)
+    m_c_not_group = re.match(r"(?is)^\s*!\s*\(", out)
+    if m_c_not_group:
+        open_pos = out.find("(", m_c_not_group.start())
+        close_pos = _scan_balanced_parens(out, open_pos)
+        if close_pos == len(out.rstrip()) - 1:
+            inner_not = out[open_pos + 1:close_pos].strip()
+            return f"!({_convert_expr(inner_not, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)})"
     _logical_hit = _find_top_level_binary_operator(out, ["||", "&&"])
     if _logical_hit is not None:
         _pos_log, _op_log = _logical_hit
@@ -13879,7 +13933,19 @@ def _convert_expr(
                     return True
             return False
 
-        for _cmp_op, _c_op in [("==", "=="), ("/=", "!=")]:
+        for _cmp_op, _c_op in [
+            ("==", "=="),
+            ("/=", "!="),
+            ("!=", "!="),
+            (".lt.", "<"),
+            (".le.", "<="),
+            (".gt.", ">"),
+            (".ge.", ">="),
+            ("<=", "<="),
+            (">=", ">="),
+            ("<", "<"),
+            (">", ">"),
+        ]:
             _hit = _find_top_level_binary_operator(out, [_cmp_op])
             if _hit is None:
                 continue
@@ -13891,7 +13957,9 @@ def _convert_expr(
             if _expr_is_string(_lhs_raw) or _expr_is_string(_rhs_raw):
                 _lhs_c = _convert_expr(_lhs_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                 _rhs_c = _convert_expr(_rhs_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
-                return f"(strcmp(trim_s({_lhs_c}), trim_s({_rhs_c})) {_c_op} 0)"
+                if _c_op in {"==", "!="}:
+                    return f"({'!' if _c_op == '!=' else ''}str_eq_trim_s({_lhs_c}, {_rhs_c}))"
+                return f"(str_cmp_trim_s({_lhs_c}, {_rhs_c}) {_c_op} 0)"
             break
 
     m_sub_arr = re.match(r'^([a-z_]\w*)\s*\((.+)\)\s*\((.+):(.*)\)$', out, re.IGNORECASE)
@@ -14046,7 +14114,7 @@ def _convert_expr(
     def _strcmp_repl(op: str):
         def _repl(m: re.Match) -> str:
             cstr = _c_string_literal(_unquote_fortran_string_literal(m.group(2)))
-            return f"strcmp(trim_s({m.group(1)}), trim_s({cstr})) {op} 0"
+            return f"{'!' if op == '!=' else ''}str_eq_trim_s({m.group(1)}, {cstr})"
         return _repl
     out = re.sub(r'(?i)\b([a-z_]\w*)\s*==\s*("[^"]*")', _strcmp_repl("=="), out)
     out = re.sub(r'(?i)\b([a-z_]\w*)\s*!=\s*("[^"]*")', _strcmp_repl("!="), out)
@@ -14059,7 +14127,7 @@ def _convert_expr(
             lhs_is_char = lv is not None and (((lv.ctype or "").lower() == "char *") or bool(lv.char_len))
             rhs_is_char = rv is not None and (((rv.ctype or "").lower() == "char *") or bool(rv.char_len))
             if (lv is not None and rv is not None) and (lhs_is_char or rhs_is_char):
-                return f"strcmp(trim_s({lhs}), trim_s({rhs})) {op} 0"
+                return f"{'!' if op == '!=' else ''}str_eq_trim_s({lhs}, {rhs})"
             return m.group(0)
         return _repl
     out = re.sub(r'(?i)\b([a-z_]\w*)\s*==\s*([a-z_]\w*)\b', _strcmp_ident_repl("=="), out)
@@ -14067,7 +14135,7 @@ def _convert_expr(
     def _strcmp_repl2(op: str):
         def _repl(m: re.Match) -> str:
             cstr = _c_string_literal(_unquote_fortran_string_literal(m.group(2)))
-            return f"strcmp(trim_s({m.group(1)}), trim_s({cstr})) {op} 0"
+            return f"{'!' if op == '!=' else ''}str_eq_trim_s({m.group(1)}, {cstr})"
         return _repl
     out = re.sub(r'(?i)(substr_s\([^)]*\)|trim_s\([^)]*\)|adjustl_s\([^)]*\)|adjustr_s\([^)]*\))\s*==\s*("[^"]*")', _strcmp_repl2("=="), out)
     out = re.sub(r'(?i)(substr_s\([^)]*\)|trim_s\([^)]*\)|adjustl_s\([^)]*\)|adjustr_s\([^)]*\))\s*!=\s*("[^"]*")', _strcmp_repl2("!="), out)
@@ -18279,6 +18347,8 @@ def _body_uses_runtime_header(text: str) -> bool:
     runtime_tokens = {
         "len_trim_s",
         "trim_s",
+        "str_eq_trim_s",
+        "str_cmp_trim_s",
         "adjustl_s",
         "adjustr_s",
         "concat_s2",
@@ -21155,6 +21225,24 @@ def _transpile_unit(
             raw_callee = m_call.group(1)
             raw_arg_text = (m_call.group(2) or "").strip()
             fargs = _split_args_top_level(raw_arg_text) if raw_arg_text else []
+            if raw_callee.lower() == "execute_command_line" and fargs:
+                named_args: Dict[str, str] = {}
+                positional_args: List[str] = []
+                for arg in fargs:
+                    m_named = re.match(r"^\s*([a-z_]\w*)\s*=\s*(.+)\s*$", arg, re.IGNORECASE)
+                    if m_named:
+                        named_args[m_named.group(1).lower()] = m_named.group(2).strip()
+                    else:
+                        positional_args.append(arg.strip())
+                command_raw = named_args.get("command") or (positional_args[0] if positional_args else "")
+                exitstat_raw = named_args.get("exitstat")
+                command_c = _convert_expr(command_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names) if command_raw else '""'
+                if exitstat_raw:
+                    exitstat_c = _convert_expr(exitstat_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                    out.append(" " * indent + f"{exitstat_c} = system({command_c});")
+                else:
+                    out.append(" " * indent + f"system({command_c});")
+                continue
             if raw_callee.lower() == "mvbits" and len(fargs) >= 5:
                 from_c = _convert_expr(fargs[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                 frompos_c = _convert_expr(fargs[1], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
@@ -26166,7 +26254,7 @@ def _transpile_unit(
                                     elem_size_c = "1"
                                     count_c = _simplify_int_expr_text(av.char_len) if av.char_len else "1"
                                 else:
-                                    ptr_c = f"&({arg_nm})"
+                                    ptr_c = f"&(({av.ctype or real_type}){{{arg_nm}}})" if av.is_param else f"&({arg_nm})"
                                     if cty == "int" or av.is_logical:
                                         elem_size_c = "sizeof(int)"
                                     elif cty in {"long long", "long long int"}:
@@ -35230,7 +35318,7 @@ def _transpile_unit(
                     wrap_fc = (
                         "({ "
                         + f"int __n_char_actual = {n_fc}; "
-                        + "char **__tmp_char_actual = (char**) malloc(sizeof(char*) * __n_char_actual); "
+                        + "char* *__tmp_char_actual = (char* *) malloc(sizeof(char*) * __n_char_actual); "
                         + "if (!__tmp_char_actual && __n_char_actual > 0) exit(1); "
                         + f"for (int __i_char_actual = 0; __i_char_actual < __n_char_actual; ++__i_char_actual) __tmp_char_actual[__i_char_actual] = {nm_fc}[__i_char_actual]; "
                         + "__tmp_char_actual; })"
