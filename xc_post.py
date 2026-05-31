@@ -1055,6 +1055,115 @@ def _remove_unused_loop_label_lines(lines: list[str]) -> list[str]:
     return out
 
 
+def _combine_simple_list_directed_printf_blocks(lines: list[str]) -> list[str]:
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        line0 = lines[i].rstrip("\r\n")
+        eol = "\n" if lines[i].endswith("\n") else ""
+        m_open = re.match(r"^(\s*)\{\s*$", line0)
+        if not m_open:
+            out.append(lines[i])
+            i += 1
+            continue
+        indent = m_open.group(1)
+        inner = indent + "   "
+        if i + 4 >= len(lines) or lines[i + 1].strip() not in {"int first = 1;", "int __first = 1;"}:
+            out.append(lines[i])
+            i += 1
+            continue
+        first_name = "first" if lines[i + 1].strip().startswith("int first") else "__first"
+
+        parts: list[tuple[str, str]] = []
+        j = i + 2
+        ok = True
+        while j + 1 < len(lines):
+            code = lines[j].rstrip("\r\n")
+            m_printf = re.match(
+                rf"^{re.escape(inner)}printf\(\"%s([^\"]*)\",\s*{re.escape(first_name)}\s*\?\s*\"\"\s*:\s*\"\s*\",\s*(.+)\);\s*$",
+                code,
+            )
+            if m_printf:
+                parts.append((m_printf.group(1), m_printf.group(2).strip()))
+            else:
+                m_real = re.match(
+                    rf"^{re.escape(inner)}print_list_directed_real64\(\s*{re.escape(first_name)}\s*\?\s*\"\"\s*:\s*\"\s*\",\s*\(double\)\s*\((.+)\),\s*0\s*,\s*0\s*\);\s*$",
+                    code,
+                )
+                if not m_real:
+                    break
+                parts.append(("%g", m_real.group(1).strip()))
+            if lines[j + 1].strip() != f"{first_name} = 0;":
+                ok = False
+                break
+            j += 2
+
+        if (
+            ok
+            and len(parts) >= 2
+            and j + 1 < len(lines)
+            and re.match(rf"^{re.escape(inner)}printf\(\"\\n\"\);\s*$", lines[j].rstrip("\r\n"))
+            and re.match(rf"^{re.escape(indent)}}}\s*$", lines[j + 1].rstrip("\r\n"))
+        ):
+            fmt = "".join(fmt_part if idx == 0 else " " + fmt_part for idx, (fmt_part, _arg) in enumerate(parts))
+            args = ", ".join(arg for _fmt_part, arg in parts)
+            out.append(f'{indent}printf("{fmt}\\n", {args});{eol}')
+            i = j + 2
+            continue
+
+        out.append(lines[i])
+        i += 1
+    return out
+
+
+def _rewrite_simple_while_loops_to_for(lines: list[str]) -> list[str]:
+    out = list(lines)
+    i = 1
+    while i < len(out):
+        prev = out[i - 1].rstrip("\r\n")
+        cur = out[i].rstrip("\r\n")
+        eol = "\n" if out[i].endswith("\n") else ""
+        m_decl = re.match(r"^(\s*)int\s+([A-Za-z_]\w*)\s*=\s*([^;]+);\s*$", prev)
+        m_while = re.match(r"^(\s*)while\s*\(\s*([A-Za-z_]\w*)\s*(<=|>=|<|>)\s*(.+?)\s*\)\s*\{\s*$", cur)
+        if not m_decl or not m_while or m_decl.group(1) != m_while.group(1) or m_decl.group(2) != m_while.group(2):
+            i += 1
+            continue
+
+        indent = m_while.group(1)
+        var = m_while.group(2)
+        depth = 0
+        end = i
+        while end < len(out):
+            code = out[end].rstrip("\r\n")
+            depth += code.count("{")
+            depth -= code.count("}")
+            if depth == 0:
+                break
+            end += 1
+        if end >= len(out):
+            i += 1
+            continue
+
+        inc_idx = end - 1
+        while inc_idx > i and not out[inc_idx].strip():
+            inc_idx -= 1
+        m_step = re.match(rf"^{re.escape(indent)}   {re.escape(var)}\s*\+=\s*([^;]+);\s*$", out[inc_idx].rstrip("\r\n"))
+        if not m_step:
+            i = end + 1
+            continue
+
+        start = m_decl.group(3).strip()
+        op = m_while.group(3)
+        stop = m_while.group(4).strip()
+        step = m_step.group(1).strip()
+        step_expr = f"{var}++" if step == "1" else (f"{var}--" if step == "-1" else f"{var} += {step}")
+        out[i - 1] = f"{indent}int {var};{eol}"
+        out[i] = f"{indent}for ({var} = {start}; {var} {op} {stop}; {step_expr}) {{{eol}"
+        del out[inc_idx]
+        i = end
+    return out
+
+
 def _rewrite_local_buffer_length_enums(lines: list[str]) -> list[str]:
     func_header_re = re.compile(r"^\s*[A-Za-z_][\w\s\*]*\([^;]*\)\s*\{\s*$")
     char_decl_re = re.compile(r"^\s*char\s+(.+?)\s*;\s*$")
@@ -1211,6 +1320,51 @@ def _merge_immediate_simple_initializers(lines: list[str]) -> list[str]:
         out.append(line)
         i += 1
     return out
+
+
+def _merge_delayed_constant_initializers(lines: list[str]) -> list[str]:
+    decl_re = re.compile(
+        r"^(?P<indent>\s*)(?P<type>(?:const\s+)?(?:unsigned\s+|signed\s+)?(?:short\s+|long\s+)?"
+        r"(?:int|float|double|char)\s*(?:\*+\s*)?)(?P<name>[A-Za-z_]\w*)\s*;\s*$"
+    )
+    any_decl_re = re.compile(
+        r"^\s*(?:const\s+)?(?:unsigned\s+|signed\s+)?(?:short\s+|long\s+)?"
+        r"(?:int|float|double|char)\s*(?:\*+\s*)?[A-Za-z_]\w*(?:\s*=\s*[^;]+)?\s*;\s*$"
+    )
+    out = list(lines)
+    remove: set[int] = set()
+    for i, line in enumerate(out):
+        if i in remove:
+            continue
+        code, comment = _split_cpp_comment(line.rstrip("\r\n"))
+        if comment:
+            continue
+        m_decl = decl_re.match(code)
+        if not m_decl:
+            continue
+        indent = m_decl.group("indent")
+        name = m_decl.group("name")
+        j = i + 1
+        while j < len(out):
+            next_code, next_comment = _split_cpp_comment(out[j].rstrip("\r\n"))
+            if next_comment:
+                break
+            m_assign = re.match(
+                rf"^{re.escape(indent)}{re.escape(name)}\s*=\s*(?P<rhs>.+?)\s*;\s*$",
+                next_code,
+            )
+            if m_assign:
+                rhs = m_assign.group("rhs").strip()
+                if re.fullmatch(r"[+\-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+\-]?\d+)?[fFlLuU]*", rhs):
+                    eol = "\n" if line.endswith("\n") or out[j].endswith("\n") else ""
+                    out[i] = f"{indent}{m_decl.group('type')}{name} = {rhs};{eol}"
+                    remove.add(j)
+                break
+            if next_code.strip() == "" or (next_code.startswith(indent) and any_decl_re.match(next_code)):
+                j += 1
+                continue
+            break
+    return [line for idx, line in enumerate(out) if idx not in remove]
 
 
 def _is_supported_ast(node: ast.AST) -> bool:
@@ -1724,6 +1878,16 @@ def _rewrite_trim_string_comparisons(text: str) -> str:
     return text
 
 
+def _rewrite_double_math_calls(code: str) -> str:
+    code = re.sub(
+        r"\bsqrtf\s*\(\s*\(\s*\(\s*double\s*\)\s*([A-Za-z_]\w*)\s*\)\s*\)",
+        r"sqrt((double) \1)",
+        code,
+    )
+    code = re.sub(r"\(\s*(sqrt\(\(double\)\s*[A-Za-z_]\w*\))\s*\)", r"\1", code)
+    return code
+
+
 def postprocess_c_line(line: str, rename_map: Optional[dict[str, str]] = None) -> str:
     eol = "\n" if line.endswith("\n") else ""
     body = line[:-1] if eol else line
@@ -1738,6 +1902,7 @@ def postprocess_c_line(line: str, rename_map: Optional[dict[str, str]] = None) -
     code = _rewrite_bracket_exprs(code)
     code = _rewrite_paren_exprs(code)
     code = _rewrite_assignment_rhs(code)
+    code = _rewrite_double_math_calls(code)
     code = re.sub(r"\bjoin_\(\s*1\s*,\s*", "join_(", code)
     code = _fix_stringified_nul_char_literal(code)
     return f"{code}{comment}{eol}"
@@ -1771,6 +1936,10 @@ def postprocess_c_text(text: str) -> str:
                     _merge_simple_decl_blocks(_remove_unused_const_int_decl_lines(cond_lines))
                 )
             )
+        )
+        final_lines = _merge_delayed_constant_initializers(final_lines)
+        final_lines = _rewrite_simple_while_loops_to_for(
+            _combine_simple_list_directed_printf_blocks(final_lines)
         )
         new_out = "".join(postprocess_c_line(line, {}) for line in final_lines)
         if new_out == out:
