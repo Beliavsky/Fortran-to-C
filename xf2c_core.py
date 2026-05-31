@@ -879,6 +879,29 @@ def _rank1_array_expr_extent(
                 byref_scalars,
                 assumed_extents,
             )
+    arr_call = _array_result_call_info(
+        _drop_redundant_outer_parens(expr_raw.strip()),
+        vars_map,
+        real_type,
+        preferred_rank=1,
+    )
+    if arr_call is not None:
+        callee_arr, rv_arr, raw_args_arr_txt = arr_call
+        raw_args_arr = [x.strip() for x in _split_args_top_level(raw_args_arr_txt) if x.strip()]
+        exts_arr = _array_result_extent_exprs(
+            callee_arr,
+            rv_arr,
+            raw_args_arr,
+            _ACTIVE_PROC_ARG_NAMES,
+            vars_map,
+            real_type,
+            byref_scalars,
+            assumed_extents,
+            proc_arg_extent_names,
+            _c_proc_name(callee_arr).lower(),
+        )
+        if len(exts_arr) == 1:
+            return exts_arr[0]
     ctor_spans = _find_array_constructor_spans(expr_raw)
     toks0 = {t.lower() for t in re.findall(r'\b[a-z_]\w*\b', _strip_comment(expr_raw), flags=re.IGNORECASE)}
     arrs0 = [t for t in sorted(toks0) if t in vars_map and vars_map[t].is_array]
@@ -4676,7 +4699,7 @@ def _emit_basic_formatted_items_output(
                     break
             fixed_toks = list(fixed_toks[:split_idx])
     scalar_group = _extract_scalar_repeat_group_tokens(fmt_text)
-    if scalar_group is not None and len(items) >= 2:
+    if (repeat_group is None or data_fixed == 0) and scalar_group is not None and len(items) >= 2:
         tail_node = _parse_implied_do_item(items[-1])
         if tail_node is not None and all(_parse_implied_do_item(it) is None for it in items[:-1]):
             def emit_scalar_group(expr: str) -> None:
@@ -14010,7 +14033,7 @@ def _convert_expr(
         }
         if len(single_extents) == 1:
             out = fscan._replace_identifiers_outside_strings(out, {"n": next(iter(single_extents))})
-    out = out.replace("%", ".")
+    out = re.sub(r"(?<=[A-Za-z0-9_\]\)])\s*%\s*(?=[A-Za-z_])", ".", out)
     for _reserved_nm in _C_RESERVED_IDENTIFIERS:
         _safe_nm = _c_safe_ident(_reserved_nm)
         if _safe_nm == _reserved_nm:
@@ -15423,6 +15446,113 @@ def _convert_expr(
 
     out = re.sub(r"(?i)\bminval\s*\(\s*([a-z_]\w*)\s*\)", lambda m: _minmax_repl(m, "minval"), out)
     out = re.sub(r"(?i)\bmaxval\s*\(\s*([a-z_]\w*)\s*\)", lambda m: _minmax_repl(m, "maxval"), out)
+
+    def _rank1_reduction_call_repl(name: str, inner: str) -> Optional[str]:
+        red_name = name.lower()
+        if red_name not in {"sum", "product", "minval", "maxval"}:
+            return None
+        red_args = [x.strip() for x in _split_args_top_level(inner) if x.strip()]
+        if not red_args:
+            return None
+        dim_txt = ""
+        if len(red_args) >= 2:
+            dim_txt = red_args[1]
+            m_dim_kw = re.match(r"(?i)^dim\s*=\s*(.+)$", dim_txt)
+            if m_dim_kw:
+                dim_txt = m_dim_kw.group(1).strip()
+        if len(red_args) > 2 or (dim_txt and dim_txt != "1"):
+            return None
+        arr_raw = _drop_redundant_outer_parens(red_args[0].strip())
+        arr_sig = _infer_actual_signature(arr_raw, vars_map, real_type)
+        if not arr_sig[1] or arr_sig[2] != 1:
+            return None
+        arr_extent = _rank1_array_expr_extent(
+            arr_raw,
+            vars_map,
+            real_type,
+            byref_scalars,
+            assumed_extents,
+            proc_arg_extent_names,
+        )
+        if arr_extent is None:
+            return None
+        arr_ctype = arr_sig[0].lower()
+        if arr_ctype == "double":
+            suf = "double"
+            red_ctype = "double"
+        elif arr_ctype == "int":
+            suf = "int"
+            red_ctype = "int"
+        else:
+            suf = "float"
+            red_ctype = "float"
+        arr_call = _match_whole_name_call(arr_raw)
+        already_lowered_call = False
+        if arr_call is not None:
+            arr_call_name = arr_call[0].lower()
+            arr_call_args = [x.strip() for x in _split_args_top_level(arr_call[1]) if x.strip()]
+            formal_args = _ACTIVE_PROC_ARG_NAMES.get(arr_call_name, [])
+            if formal_args and len(arr_call_args) != len(formal_args):
+                already_lowered_call = True
+        arr_prefix = ""
+        arr_cleanup = ""
+        if already_lowered_call:
+            arr_c = arr_raw
+            if arr_call is not None and len(arr_call_args) % 2 == 0:
+                rebuilt_args: List[str] = []
+                prefix_parts: List[str] = []
+                cleanup_parts: List[str] = []
+                changed_args = False
+                for pair_i in range(0, len(arr_call_args), 2):
+                    extent_arg = arr_call_args[pair_i]
+                    value_arg = arr_call_args[pair_i + 1]
+                    value_info = _array_result_call_info(value_arg, vars_map, real_type, preferred_rank=1)
+                    if value_info is None:
+                        rebuilt_args.extend([extent_arg, value_arg])
+                        continue
+                    _value_callee, value_rv, _value_args = value_info
+                    value_cty = _c_ctype_for_dummy(value_rv.ctype or real_type, real_type)
+                    tmp_idx = pair_i // 2
+                    tmp_ptr = f"__xf2c_arg_{tmp_idx}"
+                    tmp_n = f"__xf2c_arg_n_{tmp_idx}"
+                    prefix_parts.append(f"{value_cty} *{tmp_ptr} = {value_arg}; ")
+                    prefix_parts.append(f"int {tmp_n} = {extent_arg}; ")
+                    cleanup_parts.append(f"free({tmp_ptr}); ")
+                    rebuilt_args.extend([tmp_n, tmp_ptr])
+                    changed_args = True
+                if changed_args:
+                    arr_prefix = "".join(prefix_parts)
+                    arr_cleanup = "".join(cleanup_parts)
+                    arr_c = f"{arr_call[0]}({', '.join(rebuilt_args)})"
+        else:
+            arr_c = _convert_expr(
+                arr_raw,
+                vars_map,
+                real_type,
+                byref_scalars,
+                assumed_extents,
+                proc_arg_extent_names,
+            )
+        extent_c = _convert_expr(
+            arr_extent,
+            vars_map,
+            real_type,
+            byref_scalars,
+            assumed_extents,
+            proc_arg_extent_names,
+        )
+        fun = f"{red_name}_1d_{suf}"
+        if _array_result_call_info(arr_raw, vars_map, real_type, preferred_rank=1) is not None:
+            return (
+                f"({{ {arr_prefix}{red_ctype} *__xf2c_arr = {arr_c}; "
+                f"{red_ctype} __xf2c_red = {fun}({extent_c}, __xf2c_arr); "
+                f"{arr_cleanup}"
+                f"free(__xf2c_arr); "
+                f"__xf2c_red; }})"
+            )
+        return f"{fun}({extent_c}, {arr_c})"
+
+    out = _rewrite_named_calls(out, _rank1_reduction_call_repl)
 
     # NORM2 lowering for simple whole-array forms: norm2(x)
     def _norm2_repl(m: re.Match[str]) -> str:
@@ -18170,6 +18300,7 @@ def _body_uses_runtime_header(text: str) -> bool:
         "get_environment_variable_full_s",
         "compiler_version_s",
         "compiler_options_s",
+        "print_list_directed_real64",
         "date_and_time_s",
         "cpu_time_s",
         "system_clock_count_s",
@@ -18231,6 +18362,12 @@ def _body_uses_runtime_header(text: str) -> bool:
         "dot_product_1d_float",
         "dot_product_1d_double",
         "dot_product_1d_int",
+        "gfortran_random_seed_default_i4",
+        "gfortran_random_seed_size_i4",
+        "gfortran_random_seed_put_i4",
+        "gfortran_random_seed_get_i4",
+        "_gfortran_random_r4",
+        "_gfortran_random_r8",
     }
     runtime_tokens.update(_SHARED_RUNTIME_PROCS)
     return any(re.search(rf"\b{re.escape(tok)}\s*\(", text) for tok in runtime_tokens)
@@ -18253,7 +18390,7 @@ def _prune_c_includes(lines: List[str]) -> List[str]:
     needed = {
         "#include <stdio.h>": bool(re.search(r"\b(?:FILE|printf|fprintf|sprintf|snprintf|fopen|fclose|fflush|fgets|fputs|fread|fwrite|fseek|ftell|rewind|tmpfile|stdin|stdout|stderr)\b", body)),
         "#include <stdlib.h>": bool(re.search(r"\b(?:malloc|calloc|realloc|free|exit|abort|atoi|atof|strtol|strtod|rand|srand)\s*\(", body)),
-        "#include <math.h>": bool(re.search(r"\b(?:fabsf?|sqrtf?|powf?|expf?|logf?|log10f?|sinf?|cosf?|tanf?|asinf?|acosf?|atanf?|atan2f?|floorf?|ceilf?|roundf?|truncf?|fmodf?|fminf?|fmaxf?|isnan|isinf|isfinite|nextafterf?|scalbnf?|ilogbf?)\s*\(", body) or re.search(r"\bHUGE_VALF?\b", body)),
+        "#include <math.h>": bool(re.search(r"\b(?:fabsf?|sqrtf?|powf?|expf?|logf?|log10f?|sinf?|cosf?|tanf?|asinf?|acosf?|atanf?|atan2f?|floorf?|ceilf?|roundf?|lroundf?|truncf?|fmodf?|fminf?|fmaxf?|isnan|isinf|isfinite|nextafterf?|scalbnf?|ilogbf?)\s*\(", body) or re.search(r"\bHUGE_VALF?\b", body)),
         "#include <complex.h>": bool(re.search(r"\b(?:CMPLXF?|crealf?|cimagf?|cabsf?|conjf?|csqrtf?)\s*\(", body) or re.search(r"\b(?:float|double)\s+complex\b|\bI\b", body)),
         "#include <float.h>": bool(re.search(r"\b(?:FLT_|DBL_|LDBL_)", body)),
         "#include <limits.h>": bool(re.search(r"\b(?:INT_|LONG_|LLONG_|CHAR_|SCHAR_|UCHAR_|SHRT_|USHRT_|UINT_|ULONG_|ULLONG_)", body)),
@@ -20475,7 +20612,7 @@ def _transpile_unit(
                 if av and av.is_array:
                     dparts = _resolved_dim_parts(av, arr, assumed_extents)
                     cty = (av.ctype or real_type).lower()
-                    n1 = _dim_product_expr(av.dim or "1", vars_map, real_type, byref_scalars, assumed_extents)
+                    n1 = _dim_product_from_parts(dparts, vars_map, real_type, byref_scalars, assumed_extents)
                     fn = "_gfortran_random_r8" if cty == "double" else "_gfortran_random_r4"
                     out.append(" " * indent + f"for (int i_fill = 0; i_fill < ({n1}); ++i_fill) {fn}(&{arr}[i_fill]);")
                 elif av is not None:
@@ -25564,6 +25701,7 @@ def _transpile_unit(
             ctl_items = [x.strip() for x in _split_args_top_level(ctl) if x.strip()]
             unit_txt = None
             fmt_txt = None
+            advance_txt = None
             if ctl_items:
                 first_ctl = ctl_items[0]
                 m_first_kw = re.match(r"(?i)^([a-z_]\w*)\s*=\s*(.+)$", first_ctl)
@@ -25586,8 +25724,16 @@ def _transpile_unit(
                         unit_txt = val
                     elif key == "fmt":
                         fmt_txt = val
+                    elif key == "advance":
+                        advance_txt = val
             unit_norm = unit_txt.strip().lower() if unit_txt is not None else ""
             write_to_stdout = unit_norm == "*" or unit_norm in stdout_unit_names or ctl.startswith("*")
+            advance_no = False
+            if advance_txt is not None:
+                adv_norm = advance_txt.strip().lower()
+                if _is_fortran_string_literal(adv_norm):
+                    adv_norm = _unquote_fortran_string_literal(adv_norm).strip().lower()
+                advance_no = adv_norm == "no"
             if fmt_txt is not None and re.match(r"^\s*[a-z_]\w*\s*$", fmt_txt, re.IGNORECASE):
                 fmt_var_nm_for_write = re.match(r"^\s*([a-z_]\w*)\s*$", fmt_txt, re.IGNORECASE).group(1).lower()
                 tail_fmt_var = tail[1:].strip() if tail.startswith(",") else tail
@@ -26055,6 +26201,33 @@ def _transpile_unit(
                     tail_fmt = tail[1:].strip() if tail.startswith(",") else tail
                     items_fmt = [x.strip() for x in _split_args_top_level(tail_fmt) if x.strip()]
                     fmt_clean = _unquote_fortran_string_literal(fmt_txt_eff).strip().lower()
+                    if advance_no:
+                        toks_noadv = _parse_basic_format_tokens(fmt_txt_eff)
+                        if toks_noadv and sum(1 for tok in toks_noadv if tok.get("kind") == "data") == len(items_fmt) and all(_parse_implied_do_item(it) is None for it in items_fmt):
+                            vi_noadv = 0
+                            for tok_noadv in toks_noadv:
+                                kind_noadv = tok_noadv.get("kind")
+                                if kind_noadv == "space":
+                                    lit_noadv = (" " * int(tok_noadv.get("count", 1))).replace("\\", "\\\\").replace('"', '\\"')
+                                    out.append(" " * indent + f'printf("%s", "{lit_noadv}");')
+                                elif kind_noadv == "newline":
+                                    for _ in range(int(tok_noadv.get("count", 1))):
+                                        out.append(" " * indent + 'printf("\\n");')
+                                elif kind_noadv == "literal":
+                                    lit_noadv = str(tok_noadv.get("text", "")).replace("\\", "\\\\").replace('"', '\\"')
+                                    out.append(" " * indent + f'printf("%s", "{lit_noadv}");')
+                                elif kind_noadv == "data":
+                                    expr_noadv = items_fmt[vi_noadv]
+                                    cexpr_noadv = _convert_expr(expr_noadv, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
+                                    ctype_noadv = _format_item_ctype(expr_noadv, vars_map, real_type)
+                                    if str(tok_noadv.get("desc", "")).lower() == "l" or ctype_noadv == "logical":
+                                        width_noadv = int(tok_noadv.get("width", 1) or 1)
+                                        out.append(" " * indent + f'printf("%*s", {width_noadv}, ({cexpr_noadv}) ? "T" : "F");')
+                                    else:
+                                        pf_noadv = _printf_fmt_for_basic_format_token(tok_noadv, ctype_noadv or real_type).replace("\\", "\\\\").replace('"', '\\"')
+                                        out.append(" " * indent + f'printf("{pf_noadv}", {cexpr_noadv});')
+                                    vi_noadv += 1
+                            continue
                     m_lit_words = re.fullmatch(r"\('([^']*)',\*\(1x,a\)\)", fmt_clean)
                     if m_lit_words and len(items_fmt) == 1:
                         node_fmt = _parse_implied_do_item(items_fmt[0])
@@ -35266,9 +35439,6 @@ def _extract_module_decl_maps(
             before_contains = False
             type_depth = 0
             continue
-        if re.match(r"^contains\b", code, re.IGNORECASE):
-            before_contains = False
-            continue
         if before_contains:
             if re.match(r"^type(?:\s*,\s*[^:]*)?\s*(?:::)?\s*[a-z_]\w*\s*$", code, re.IGNORECASE) and not re.match(r"^type\s*\(", code, re.IGNORECASE):
                 type_depth += 1
@@ -35276,6 +35446,9 @@ def _extract_module_decl_maps(
             if type_depth > 0:
                 if re.match(r"^end\s+type\b", code, re.IGNORECASE):
                     type_depth -= 1
+                continue
+            if re.match(r"^contains\b", code, re.IGNORECASE):
+                before_contains = False
                 continue
             module_decl_lines[current_module].append(code)
             continue
@@ -35305,9 +35478,6 @@ def _module_public_decl_names(module_unit: Dict[str, object], decls: Dict[str, V
         code = _strip_comment(str(raw)).strip()
         if not code:
             continue
-        if re.match(r"^contains\b", code, re.IGNORECASE):
-            before_contains = False
-            break
         if not before_contains:
             continue
         if re.match(r"^type(?:\s*,\s*[^:]*)?\s*(?:::)?\s*[a-z_]\w*\s*$", code, re.IGNORECASE) and not re.match(r"^type\s*\(", code, re.IGNORECASE):
@@ -35317,6 +35487,9 @@ def _module_public_decl_names(module_unit: Dict[str, object], decls: Dict[str, V
             if re.match(r"^end\s+type\b", code, re.IGNORECASE):
                 type_depth -= 1
             continue
+        if re.match(r"^contains\b", code, re.IGNORECASE):
+            before_contains = False
+            break
         if re.fullmatch(r"private", code, re.IGNORECASE):
             default_private = True
             continue
