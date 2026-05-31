@@ -4,8 +4,11 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import hashlib
 import glob
 import importlib.util
+import io
 import json
 import os
 import re
@@ -284,12 +287,12 @@ def _embed_runtime_c(c_src: str) -> str:
         runtime_lines.append(ln)
     runtime_src = "\n".join(runtime_lines).strip()
     lines = c_src.splitlines(keepends=True)
-    insert_at = 0
-    while insert_at < len(lines) and lines[insert_at].startswith("#include"):
-        insert_at += 1
-    while insert_at < len(lines) and lines[insert_at].strip() == "":
-        insert_at += 1
     filtered = [ln for ln in lines if ln.strip() != include_line]
+    insert_at = 0
+    while insert_at < len(filtered) and filtered[insert_at].startswith("#include"):
+        insert_at += 1
+    while insert_at < len(filtered) and filtered[insert_at].strip() == "":
+        insert_at += 1
     runtime_block = runtime_src.rstrip() + "\n\n"
     filtered.insert(insert_at, runtime_block)
     return "".join(filtered)
@@ -584,8 +587,21 @@ def _fortran_obj_path(path: Path, index: int) -> Path:
     return path.with_name(f"{path.stem}.orig_{index}.o")
 
 
+def _fortran_exe_path(path: Path) -> Path:
+    """Return an executable name that avoids Windows installer/UAC heuristics."""
+    stem = path.stem.lower()
+    if re.search(r"(?:install|setup|update|patch)", stem):
+        digest = hashlib.sha1(str(path.resolve()).encode("utf-8", errors="ignore")).hexdigest()[:10]
+        return path.with_name(f"f_orig_{digest}.exe")
+    return path.with_suffix(".orig.exe")
+
+
 def _unique_exe_path(base: Path) -> Path:
-    return base.with_name(f"{base.stem}_{time.time_ns()}{base.suffix}")
+    stem = base.stem
+    if re.search(r"(?:install|setup|update|patch)", stem, re.IGNORECASE):
+        digest = hashlib.sha1(str(base.resolve()).encode("utf-8", errors="ignore")).hexdigest()[:10]
+        stem = f"f_c_{digest}"
+    return base.with_name(f"{stem}_{time.time_ns()}{base.suffix}")
 
 
 def main() -> int:
@@ -615,6 +631,7 @@ def main() -> int:
     ap.add_argument("--mode-each", action="store_true", help="Process each input file independently (required for multiple inputs).")
     ap.add_argument("--summary", action="store_true", help="Print tabular per-file build summary.")
     ap.add_argument("--pretty", action="store_true", help="Normalize printed program output for display only.")
+    ap.add_argument("--terse", action="store_true", help="With --run-both, print only original Fortran and transformed C program output.")
     ap.add_argument("--no-validate", action="store_true", help="Skip Fortran pre-validation checks before transpilation.")
     ap.add_argument("--max-errors", type=int, default=20, help="Maximum number of diagnostics to show for transpilation/validation errors; 0 means unlimited.")
     ap.add_argument("--std", default="", help="Language mode for xf2c validation, for example --std=f2023.")
@@ -682,6 +699,7 @@ def main() -> int:
     do_build_c = bool(args.run or args.compile_both or args.compile_both_c or args.compile or args.compile_c)
     do_run_fortran = bool(args.run_both)
     do_run_c = bool(args.run)
+    terse_run_both = bool(args.terse and args.run_both)
     force_f_compile_only = bool(args.compile_both_c)
     force_c_compile_only = bool(args.compile_c or args.compile_both_c)
     c_compiler = _selected_c_compiler(args)
@@ -915,16 +933,30 @@ def main() -> int:
 
         if do_build_fortran:
             f_sources = [str(p) for p in dep_srcs] + [str(src_path)]
-            f_exe = src_path.with_suffix(".orig.exe") if has_program_unit and not force_f_compile_only else None
+            f_exe = _fortran_exe_path(src_path) if has_program_unit and not force_f_compile_only else None
             t_compile_f90 = time.perf_counter()
-            rc, f_run_out, f_run_err = _build_fortran_pipeline(
-                "original-fortran",
-                dep_srcs + [original_src_path],
-                original_src_path,
-                forced_form,
-                f_exe,
-                do_run_fortran and has_program_unit,
-            )
+            if terse_run_both:
+                f_log = io.StringIO()
+                with contextlib.redirect_stdout(f_log):
+                    rc, f_run_out, f_run_err = _build_fortran_pipeline(
+                        "original-fortran",
+                        dep_srcs + [original_src_path],
+                        original_src_path,
+                        forced_form,
+                        f_exe,
+                        do_run_fortran and has_program_unit,
+                    )
+                if rc != 0 and f_log.getvalue().strip():
+                    print(f_log.getvalue().rstrip())
+            else:
+                rc, f_run_out, f_run_err = _build_fortran_pipeline(
+                    "original-fortran",
+                    dep_srcs + [original_src_path],
+                    original_src_path,
+                    forced_form,
+                    f_exe,
+                    do_run_fortran and has_program_unit,
+                )
             phase_timings["compile_f90"] += time.perf_counter() - t_compile_f90
             emulate_original_fortran_from_c = (f_run_err == _EMULATE_ORIGINAL_FORTRAN_MARKER)
             if not emulate_original_fortran_from_c:
@@ -980,8 +1012,9 @@ def main() -> int:
                 c_src = out_path.read_text(encoding="utf-8", errors="ignore")
         f90_loc = _count_fortran_code_lines(src_text)
         c_loc = _count_c_code_lines(c_src)
-        print("")
-        print(f"Wrote {out_path} ({c_loc} C lines from {f90_loc} Fortran lines)")
+        if not terse_run_both:
+            print("")
+            print(f"Wrote {out_path} ({c_loc} C lines from {f90_loc} Fortran lines)")
         if args.partial and partial_report:
             print("Partial report:")
             for line in partial_report:
@@ -1057,7 +1090,21 @@ def main() -> int:
                         actual_exe.unlink()
                 except OSError:
                     pass
-            if do_run_c and has_program_unit and emulate_original_fortran_from_c:
+            if terse_run_both and do_run_c and has_program_unit:
+                assert actual_exe is not None
+                rc, c_build_out, c_build_err, c_run_out, c_run_err = _capture_build_and_run(actual_build_cmd, actual_exe)
+                if rc != 0:
+                    print(f"Build (transformed-c):", " ".join(actual_build_cmd))
+                    print("Build (transformed-c): FAIL")
+                    if c_build_out.strip():
+                        print(_render_limited(c_build_out))
+                    if c_build_err.strip():
+                        print(_render_limited(c_build_err))
+                    if c_run_out.strip():
+                        print(_render_limited(_render_stdout(c_run_out)))
+                    if c_run_err.strip():
+                        print(_render_limited(c_run_err))
+            elif do_run_c and has_program_unit and emulate_original_fortran_from_c:
                 assert actual_exe is not None
                 rc, c_build_out, c_build_err, c_run_out, c_run_err = _capture_build_and_run(actual_build_cmd, actual_exe)
                 if rc == 0:
@@ -1103,6 +1150,20 @@ def main() -> int:
                 continue
             if do_run_fortran and has_program_unit and emulate_original_fortran_from_c:
                 fortran_run_out, fortran_run_err = c_run_out, c_run_err
+            if terse_run_both and do_run_fortran and do_run_c and has_program_unit:
+                print("Fortran:")
+                rendered_f = _render_stdout(fortran_run_out)
+                if rendered_f:
+                    print(rendered_f)
+                if fortran_run_err.strip():
+                    print(fortran_run_err.rstrip())
+                print("")
+                print("C:")
+                rendered_c = _render_stdout(c_run_out)
+                if rendered_c:
+                    print(rendered_c)
+                if c_run_err.strip():
+                    print(c_run_err.rstrip())
             if args.run_diff and do_run_fortran and do_run_c:
                 f_cmp_out = _normalize_exe_name_diff(_render_stdout(fortran_run_out), src_path)
                 c_cmp_out = _normalize_exe_name_diff(_render_stdout(c_run_out), src_path)
