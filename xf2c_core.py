@@ -6525,8 +6525,33 @@ def _emit_implied_do_formatted_output(
 ) -> bool:
     node = _parse_implied_do_item(item_text)
     group = _extract_scalar_repeat_group_tokens(fmt_text)
+    prefix_tokens: List[Dict[str, object]] = []
+    if node is not None and group is None:
+        toks = _parse_basic_format_tokens(fmt_text)
+        first_data = next((idx for idx, tok in enumerate(toks) if tok.get("kind") == "data"), None)
+        if first_data is not None:
+            prefix_tokens = toks[:first_data]
+            data_tokens = toks[first_data:]
+            if data_tokens and all(tok.get("kind") == "data" for tok in data_tokens):
+                first_tok = data_tokens[0]
+                if all(tok == first_tok for tok in data_tokens[1:]):
+                    group = [first_tok]
     if node is None or group is None:
         return False
+
+    def emit_fixed_token(tok: Dict[str, object], ind: int) -> None:
+        kind = tok.get('kind')
+        if kind == 'space':
+            nsp = int(tok.get('count', 1))
+            lit = (' ' * nsp).replace('\\', '\\\\').replace('"', '\\"')
+            out.append(' ' * ind + f'printf("%s", "{lit}");')
+        elif kind == 'newline':
+            nlb = int(tok.get('count', 1))
+            for _ in range(nlb):
+                out.append(' ' * ind + 'printf("\\n");')
+        elif kind == 'literal':
+            lit = str(tok.get('text', '')).replace('\\', '\\\\').replace('"', '\\"')
+            out.append(' ' * ind + f'printf("%s", "{lit}");')
 
     def emit_scalar(expr: str, ind: int) -> None:
         cexpr = _convert_expr(expr, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
@@ -6573,6 +6598,8 @@ def _emit_implied_do_formatted_output(
             out.append(' ' * ind + '}')
 
     out.append(' ' * indent + '{')
+    for tok in prefix_tokens:
+        emit_fixed_token(tok, indent + 3)
     emit_node(node, indent + 3)
     out.append(' ' * (indent + 3) + 'printf("\\n");')
     out.append(' ' * indent + '}')
@@ -26106,7 +26133,7 @@ def _transpile_unit(
                                 out.append(" " * (indent + 3) + f"assign_str({unit_store_internal}, {len_c_internal}, __write_buf);")
                             out.append(" " * indent + "}")
                             continue
-                if unit_txt is not None and len(items_fmt_var) == 2:
+                if (not write_to_stdout) and unit_txt is not None and len(items_fmt_var) == 2:
                     node_fmt_var = _parse_implied_do_item(items_fmt_var[1])
                     if node_fmt_var is not None and len(node_fmt_var.get("body", [])) == 1:
                         prefix_c = _convert_expr(items_fmt_var[0], vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
