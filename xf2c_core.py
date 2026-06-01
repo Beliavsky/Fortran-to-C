@@ -29791,6 +29791,76 @@ def _transpile_unit(
                             i += 1
                         return "".join(out_chars), sections
 
+                    scalar_sum_info = _extract_single_scalar_sum_call_expr(rhs_raw)
+                    if scalar_sum_info is not None:
+                        rewritten_sum_expr, sum_arg = scalar_sum_info
+                        red_term_sum = _rewrite_rank1_reduction_term(
+                            sum_arg,
+                            "k_fill",
+                            vars_map,
+                            real_type,
+                            byref_scalars,
+                            assumed_extents,
+                            proc_arg_extent_names,
+                        )
+                        if red_term_sum is not None:
+                            sum_elem, sum_extent_raw, sum_cty = red_term_sum
+                            sum_extent = _convert_expr(
+                                sum_extent_raw,
+                                vars_map,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
+                            tmp_sum = "__rhs_sum_tmp"
+                            vars_map_sum = dict(vars_map)
+                            vars_map_sum[tmp_sum] = Var(sum_cty)
+                            rhs_no_sum = rewritten_sum_expr.replace("__XF2C_SUMCALL__", tmp_sum)
+                            rhs_view_sum = _rewrite_rank1_view_expr(
+                                rhs_no_sum,
+                                "p_fill",
+                                vars_map_sum,
+                                real_type,
+                                byref_scalars,
+                                assumed_extents,
+                                proc_arg_extent_names,
+                            )
+                            if rhs_view_sum is not None:
+                                rhs_elem, rhs_extent_raw, _rhs_cty = rhs_view_sum
+                                rhs_extent = _convert_expr(
+                                    rhs_extent_raw,
+                                    vars_map_sum,
+                                    real_type,
+                                    byref_scalars,
+                                    assumed_extents,
+                                    proc_arg_extent_names,
+                                )
+                                nname = _alloc_len_name(lhs_nm)
+                                out.append(" " * indent + "{")
+                                out.append(" " * (indent + 3) + f"{sum_cty} {tmp_sum} = 0;")
+                                out.append(" " * (indent + 3) + f"for (int k_fill = 0; k_fill < ({sum_extent}); ++k_fill) {tmp_sum} += {sum_elem};")
+                                if (lv0.ctype or "").lower() == "char *":
+                                    out.append(" " * (indent + 3) + f"char **__rhs_tmp = (char**) malloc(sizeof(char*) * ({rhs_extent}));")
+                                    out.append(" " * (indent + 3) + f"if (!__rhs_tmp && ({rhs_extent}) > 0) {fail_stmt}")
+                                    out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < ({rhs_extent}); ++p_fill) __rhs_tmp[p_fill] = NULL;")
+                                    out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < ({rhs_extent}); ++p_fill) {{")
+                                    out.append(" " * (indent + 6) + f"assign_str_alloc(&__rhs_tmp[p_fill], {rhs_elem});")
+                                    out.append(" " * (indent + 3) + "}")
+                                    out.append(" " * (indent + 3) + f"if ({lhs_nm}) free_str_array({lhs_nm}, {nname});")
+                                    out.append(" " * (indent + 3) + f"{lhs_nm} = __rhs_tmp;")
+                                else:
+                                    out.append(" " * (indent + 3) + f"{lv0.ctype} *__rhs_tmp = ({lv0.ctype}*) malloc(sizeof({lv0.ctype}) * ({rhs_extent}));")
+                                    out.append(" " * (indent + 3) + f"if (!__rhs_tmp && ({rhs_extent}) > 0) {fail_stmt}")
+                                    out.append(" " * (indent + 3) + f"for (int p_fill = 0; p_fill < ({rhs_extent}); ++p_fill) {{")
+                                    out.append(" " * (indent + 6) + f"__rhs_tmp[p_fill] = {rhs_elem};")
+                                    out.append(" " * (indent + 3) + "}")
+                                    out.append(" " * (indent + 3) + f"if ({lhs_nm}) free({lhs_nm});")
+                                    out.append(" " * (indent + 3) + f"{lhs_nm} = __rhs_tmp;")
+                                out.append(" " * (indent + 3) + f"{nname} = {rhs_extent};")
+                                out.append(" " * indent + "}")
+                                continue
+
                     rhs_expr_raw, sec_infos = _rewrite_section_expr(rhs_raw)
                     rhs_array_call_info = _array_result_call_info(rhs_raw, vars_map, real_type)
                     rhs_is_array_call = rhs_array_call_info is not None
