@@ -614,6 +614,7 @@ def main() -> int:
     ap.add_argument("--compile-c", action="store_true", help="Compile generated C source with -c only (no link).")
     ap.add_argument("--run", action="store_true", help="Compile/run generated C source.")
     ap.add_argument("--run-both", action="store_true", help="Build/run original Fortran source and generated C source.")
+    ap.add_argument("--time-both", action="store_true", help="Build/run original Fortran source and generated C source, timing each executable run.")
     ap.add_argument("--run-diff", action="store_true", help="With --run-both, compare original Fortran and generated C outputs.")
     ap.add_argument("--compile-both", action="store_true", help="Build (without running) original Fortran source and generated C source.")
     ap.add_argument("--compile-both-c", action="store_true", help="Compile original Fortran and generated C with -c only (no link).")
@@ -649,6 +650,8 @@ def main() -> int:
             Path(timing_report_path).write_text(json.dumps(phase_timings), encoding="utf-8")
         except OSError:
             pass
+    if args.time_both:
+        args.run_both = True
     if args.run_diff:
         args.run_both = True
     if args.run_both:
@@ -705,6 +708,7 @@ def main() -> int:
     c_compiler = _selected_c_compiler(args)
     max_errors = max(0, int(args.max_errors))
     forced_form: Optional[str] = "free" if args.free_form else ("fixed" if args.fixed_form else None)
+    run_elapsed: Dict[str, float] = {}
 
     def _normalize_pretty_exe_names(text: str) -> str:
         if not text:
@@ -761,6 +765,14 @@ def main() -> int:
             return stripped
         return "\n".join(lines[:max_errors] + [f"... and {len(lines) - max_errors} more lines"])
 
+    def _print_time_both_summary() -> None:
+        f_time = run_elapsed.get("original-fortran")
+        c_time = run_elapsed.get("transformed-c")
+        if f_time is None or c_time is None:
+            return
+        ratio_text = "inf" if f_time == 0 else f"{(c_time / f_time):.3f}"
+        print(f"Time: Fortran {f_time:.3f} s, C {c_time:.3f} s, C/Fortran {ratio_text}x")
+
     def _build_and_run(label: str, build_cmd: List[str], exe_path: Path) -> Tuple[int, str, str]:
         try:
             if exe_path.exists():
@@ -777,7 +789,10 @@ def main() -> int:
                 print(_render_limited(cp.stderr))
             return 1, cp.stdout or "", cp.stderr or ""
         print(f"Build ({label}): PASS")
+        t_run = time.perf_counter()
         rp = subprocess.run([str(exe_path.resolve())], capture_output=True, text=True)
+        elapsed = time.perf_counter() - t_run
+        run_elapsed[label] = elapsed
         if rp.returncode != 0:
             print(f"Run ({label}): FAIL (exit {rp.returncode})")
             if rp.stdout.strip():
@@ -805,7 +820,7 @@ def main() -> int:
         print(f"Build ({label}): PASS")
         return 0
 
-    def _capture_build_and_run(build_cmd: List[str], exe_path: Path) -> Tuple[int, str, str, str, str]:
+    def _capture_build_and_run(build_cmd: List[str], exe_path: Path, label: str = "") -> Tuple[int, str, str, str, str]:
         try:
             if exe_path.exists():
                 exe_path.unlink()
@@ -814,7 +829,11 @@ def main() -> int:
         cp = subprocess.run(build_cmd, capture_output=True, text=True)
         if cp.returncode != 0:
             return 1, cp.stdout or "", cp.stderr or "", "", ""
+        t_run = time.perf_counter()
         rp = subprocess.run([str(exe_path.resolve())], capture_output=True, text=True)
+        elapsed = time.perf_counter() - t_run
+        if label:
+            run_elapsed[label] = elapsed
         if rp.returncode != 0:
             return 1, cp.stdout or "", cp.stderr or "", rp.stdout or "", rp.stderr or ""
         return 0, cp.stdout or "", cp.stderr or "", rp.stdout or "", rp.stderr or ""
@@ -873,7 +892,10 @@ def main() -> int:
         print(f"Build ({label}): PASS")
         if not run_after:
             return 0, "", ""
+        t_run = time.perf_counter()
         rp = subprocess.run([str(link_exe.resolve())], capture_output=True, text=True)
+        elapsed = time.perf_counter() - t_run
+        run_elapsed[label] = elapsed
         if rp.returncode != 0:
             print(f"Run ({label}): FAIL (exit {rp.returncode})")
             if rp.stdout.strip():
@@ -1092,7 +1114,7 @@ def main() -> int:
                     pass
             if terse_run_both and do_run_c and has_program_unit:
                 assert actual_exe is not None
-                rc, c_build_out, c_build_err, c_run_out, c_run_err = _capture_build_and_run(actual_build_cmd, actual_exe)
+                rc, c_build_out, c_build_err, c_run_out, c_run_err = _capture_build_and_run(actual_build_cmd, actual_exe, "transformed-c")
                 if rc != 0:
                     print(f"Build (transformed-c):", " ".join(actual_build_cmd))
                     print("Build (transformed-c): FAIL")
@@ -1106,7 +1128,7 @@ def main() -> int:
                         print(_render_limited(c_run_err))
             elif do_run_c and has_program_unit and emulate_original_fortran_from_c:
                 assert actual_exe is not None
-                rc, c_build_out, c_build_err, c_run_out, c_run_err = _capture_build_and_run(actual_build_cmd, actual_exe)
+                rc, c_build_out, c_build_err, c_run_out, c_run_err = _capture_build_and_run(actual_build_cmd, actual_exe, "transformed-c")
                 if rc == 0:
                     print("Run (original-fortran): PASS")
                     if c_run_out.strip():
@@ -1164,6 +1186,11 @@ def main() -> int:
                     print(rendered_c)
                 if c_run_err.strip():
                     print(c_run_err.rstrip())
+                if args.time_both:
+                    print("")
+                    _print_time_both_summary()
+            elif args.time_both and do_run_fortran and do_run_c and has_program_unit:
+                _print_time_both_summary()
             if args.run_diff and do_run_fortran and do_run_c:
                 f_cmp_out = _normalize_exe_name_diff(_render_stdout(fortran_run_out), src_path)
                 c_cmp_out = _normalize_exe_name_diff(_render_stdout(c_run_out), src_path)

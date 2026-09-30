@@ -93,6 +93,8 @@ def _helper_base_name(name: str) -> tuple[str, bool]:
         return HELPER_BASE_NAMES[name]
     if name.startswith("__n_"):
         return name[2:], True
+    if name.startswith("__lb_"):
+        return "lb_" + name[len("__lb_") :], True
     if name.startswith("__step_"):
         return "step_" + name[len("__step_") :], True
     if name.startswith("__tmp_"):
@@ -1074,25 +1076,25 @@ def _combine_simple_list_directed_printf_blocks(lines: list[str]) -> list[str]:
             continue
         first_name = "first" if lines[i + 1].strip().startswith("int first") else "__first"
 
-        parts: list[tuple[str, str]] = []
+        parts: list[tuple[str, str, str]] = []
         j = i + 2
         ok = True
         while j + 1 < len(lines):
             code = lines[j].rstrip("\r\n")
             m_printf = re.match(
-                rf"^{re.escape(inner)}printf\(\"%s([^\"]*)\",\s*{re.escape(first_name)}\s*\?\s*\"\"\s*:\s*\"\s*\",\s*(.+)\);\s*$",
+                rf"^{re.escape(inner)}printf\(\"%s([^\"]*)\",\s*{re.escape(first_name)}\s*\?\s*\"\"\s*:\s*\"([^\"]*)\",\s*(.+)\);\s*$",
                 code,
             )
             if m_printf:
-                parts.append((m_printf.group(1), m_printf.group(2).strip()))
+                parts.append((m_printf.group(1), m_printf.group(3).strip(), m_printf.group(2)))
             else:
                 m_real = re.match(
-                    rf"^{re.escape(inner)}print_list_directed_real64\(\s*{re.escape(first_name)}\s*\?\s*\"\"\s*:\s*\"\s*\",\s*\(double\)\s*\((.+)\),\s*0\s*,\s*0\s*\);\s*$",
+                    rf"^{re.escape(inner)}print_list_directed_real64\(\s*{re.escape(first_name)}\s*\?\s*\"\"\s*:\s*\"([^\"]*)\",\s*\(double\)\s*\((.+)\),\s*0\s*,\s*0\s*\);\s*$",
                     code,
                 )
                 if not m_real:
                     break
-                parts.append(("%g", m_real.group(1).strip()))
+                parts.append(("%.12g", m_real.group(2).strip(), m_real.group(1)))
             if lines[j + 1].strip() != f"{first_name} = 0;":
                 ok = False
                 break
@@ -1105,8 +1107,8 @@ def _combine_simple_list_directed_printf_blocks(lines: list[str]) -> list[str]:
             and re.match(rf"^{re.escape(inner)}printf\(\"\\n\"\);\s*$", lines[j].rstrip("\r\n"))
             and re.match(rf"^{re.escape(indent)}}}\s*$", lines[j + 1].rstrip("\r\n"))
         ):
-            fmt = "".join(fmt_part if idx == 0 else " " + fmt_part for idx, (fmt_part, _arg) in enumerate(parts))
-            args = ", ".join(arg for _fmt_part, arg in parts)
+            fmt = "".join(fmt_part if idx == 0 else sep + fmt_part for idx, (fmt_part, _arg, sep) in enumerate(parts))
+            args = ", ".join(arg for _fmt_part, arg, _sep in parts)
             out.append(f'{indent}printf("{fmt}\\n", {args});{eol}')
             i = j + 2
             continue
@@ -1888,6 +1890,225 @@ def _rewrite_double_math_calls(code: str) -> str:
     return code
 
 
+def _remove_unused_fortran_runtime_include(text: str) -> str:
+    include_line = '#include "fortran_runtime.h"'
+    if include_line not in text:
+        return text
+    body = "\n".join(line for line in text.splitlines() if line.strip() != include_line)
+    runtime_names = {
+        "len_trim_s",
+        "trim_s",
+        "str_eq_trim_s",
+        "str_cmp_trim_s",
+        "adjustl_s",
+        "adjustr_s",
+        "concat_s2",
+        "repeat_s",
+        "substr_s",
+        "copy_str_s",
+        "index_s",
+        "scan_s",
+        "verify_s",
+        "achar_s",
+        "iachar_s",
+        "getcwd_s",
+        "pause_s",
+        "set_command_args_s",
+        "get_command_length_s",
+        "get_command_s",
+        "command_argument_count_s",
+        "get_command_argument_s",
+        "get_command_argument_full_s",
+        "get_environment_variable_s",
+        "get_environment_variable_full_s",
+        "compiler_version_s",
+        "compiler_options_s",
+        "print_list_directed_real64",
+        "date_and_time_s",
+        "cpu_time_s",
+        "system_clock_count_s",
+        "system_clock_count_rate_s",
+        "system_clock_count_max_s",
+        "assign_str",
+        "assign_str_alloc",
+        "assign_substr",
+        "free_str_array",
+        "open_unit",
+        "close_unit",
+        "xf2c_close_unit",
+        "inquire_file_info",
+        "inquire_unit_info",
+        "rewind_unit",
+        "backspace_unit",
+        "alloc_unit",
+        "write_a",
+        "write_i0_then_words",
+        "write_words_unit",
+        "write_int_float_record",
+        "write_bytes_unit",
+        "read_bytes_unit",
+        "skip_record_unit",
+        "read_a",
+        "read_a_stdin",
+        "read_first_int_s",
+        "read_first_float_s",
+        "read_first_double_s",
+        "read_first_word_s",
+        "read_first_word_alloc_s",
+        "read_first_int_unit",
+        "read_first_float_unit",
+        "read_first_double_unit",
+        "read_first_word_unit",
+        "read_first_word_alloc_unit",
+        "fill_rand_1d_float",
+        "fill_rand_1d_double",
+        "sum_1d_float",
+        "sum_1d_double",
+        "sum_1d_int",
+        "product_1d_float",
+        "product_1d_double",
+        "product_1d_int",
+        "minval_1d_float",
+        "minval_1d_double",
+        "minval_1d_int",
+        "maxval_1d_float",
+        "maxval_1d_double",
+        "maxval_1d_int",
+        "count_1d_int",
+        "any_1d_int",
+        "all_1d_int",
+        "any_eq_1d_int",
+        "any_eq_1d_float",
+        "any_eq_1d_double",
+        "any_eq_1d_string",
+        "any_eq_1d_charbuf",
+        "dot_product_1d_float",
+        "dot_product_1d_double",
+        "dot_product_1d_int",
+        "count_fields",
+        "split_csv_line",
+        "rng_seed",
+        "rng_seed_vector",
+        "runif",
+        "runif_1d",
+        "fill_runif_1d",
+        "fill_runif_2d",
+        "ensure_rng_initialized",
+        "bit_size_int_s",
+        "bit_size_ll_s",
+        "btest_int_s",
+        "btest_ll_s",
+        "ibits_int_s",
+        "ibits_ll_s",
+        "ibset_int_s",
+        "ibset_ll_s",
+        "ibclr_int_s",
+        "ibclr_ll_s",
+        "ishft_int_s",
+        "ishft_ll_s",
+        "ishftc_int_s",
+        "ishftc_ll_s",
+        "mvbits_int_s",
+        "mvbits_ll_s",
+        "popcnt_int_s",
+        "popcnt_ll_s",
+        "poppar_int_s",
+        "poppar_ll_s",
+        "leadz_int_s",
+        "leadz_ll_s",
+        "trailz_int_s",
+        "trailz_ll_s",
+        "gfortran_random_seed_default_i4",
+        "gfortran_random_seed_size_i4",
+        "gfortran_random_seed_put_i4",
+        "gfortran_random_seed_get_i4",
+        "_gfortran_random_r4",
+        "_gfortran_random_r8",
+    }
+    if any(re.search(rf"\b{re.escape(name)}\s*\(", body) for name in runtime_names):
+        return text
+    lines = text.splitlines(keepends=True)
+    out: list[str] = []
+    for line in lines:
+        if line.strip() == include_line:
+            continue
+        out.append(line)
+    return "".join(out)
+
+
+def _split_simple_decl_items(body: str) -> list[str]:
+    parts: list[str] = []
+    start = 0
+    depth = 0
+    in_single = False
+    in_double = False
+    esc = False
+    for i, ch in enumerate(body):
+        if esc:
+            esc = False
+            continue
+        if ch == "\\" and (in_single or in_double):
+            esc = True
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            continue
+        if in_single or in_double:
+            continue
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}" and depth > 0:
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(body[start:i].strip())
+            start = i + 1
+    parts.append(body[start:].strip())
+    return [p for p in parts if p]
+
+
+def _decl_item_name(item: str) -> Optional[str]:
+    m = re.match(r"^(?:\*+\s*)?([A-Za-z_]\w*)\b", item.strip())
+    return m.group(1) if m else None
+
+
+def _fold_default_lbound_vars(lines: list[str]) -> list[str]:
+    text = "".join(lines)
+    candidates = sorted(set(re.findall(r"\blb_[A-Za-z_]\w*\b", text)))
+    if not candidates:
+        return lines
+    foldable: set[str] = set()
+    for name in candidates:
+        assigns = re.findall(rf"\b{re.escape(name)}\s*=\s*([^,;\n]+)", text)
+        if assigns and all(a.strip() == "1" for a in assigns):
+            foldable.add(name)
+    if not foldable:
+        return lines
+
+    out: list[str] = []
+    for line in lines:
+        eol = "\n" if line.endswith("\n") else ""
+        body = line[:-1] if eol else line
+        code, comment = _split_cpp_comment(body)
+        stripped = code.strip()
+        m_assign = re.fullmatch(r"([A-Za-z_]\w*)\s*=\s*1\s*;", stripped)
+        if m_assign and m_assign.group(1) in foldable:
+            continue
+        m_decl = re.match(r"^(\s*(?:static\s+)?int\s+)(.*?)(;\s*)$", code)
+        if m_decl:
+            items = _split_simple_decl_items(m_decl.group(2))
+            kept = [item for item in items if _decl_item_name(item) not in foldable]
+            if not kept:
+                continue
+            code = f"{m_decl.group(1)}{', '.join(kept)}{m_decl.group(3)}"
+        for name in foldable:
+            code = re.sub(rf"\b{re.escape(name)}\b", "1", code)
+        out.append(f"{code}{comment}{eol}")
+    return out
+
+
 def postprocess_c_line(line: str, rename_map: Optional[dict[str, str]] = None) -> str:
     eol = "\n" if line.endswith("\n") else ""
     body = line[:-1] if eol else line
@@ -1926,7 +2147,8 @@ def postprocess_c_text(text: str) -> str:
             )
             for line in renamed_lines
         ]
-        shared_runtime_lines = _remove_shared_runtime_csv_helper_lines(renamed_lines)
+        lbound_lines = _fold_default_lbound_vars(renamed_lines)
+        shared_runtime_lines = _remove_shared_runtime_csv_helper_lines(lbound_lines)
         loop_lines = _rewrite_zero_based_loop_lines(shared_runtime_lines)
         while_lines = _rewrite_zero_based_while_lines(loop_lines)
         cond_lines = _rewrite_constant_condition_lines(while_lines)
@@ -1947,6 +2169,7 @@ def postprocess_c_text(text: str) -> str:
         out = new_out
     out = _rewrite_optional_pointer_present_checks(out)
     out = _rewrite_trim_string_comparisons(out)
+    out = _remove_unused_fortran_runtime_include(out)
     out = re.sub(
         r'printf\(" %s%s%s\\n",\s*([^,]+),\s*([^,]+),\s*([^)]+)\);',
         r'printf("%*s  %14s  %14s\\n", name_width, \1, \2, \3);',

@@ -117,6 +117,11 @@ def _split_concat_top_level(text: str) -> List[str]:
             cur.append(ch)
             i += 1
             continue
+        if in_double and ch == "\\" and i + 1 < len(text):
+            cur.append(ch)
+            cur.append(text[i + 1])
+            i += 2
+            continue
         if ch == '"' and not in_single:
             if in_double and i + 1 < len(text) and text[i + 1] == '"':
                 cur.append(ch)
@@ -225,6 +230,71 @@ def _replace_single_quoted_literals_outside_double(text: str) -> str:
                 j += 1
             if j < len(text) and text[j] == "'":
                 out.append(_c_string_literal("".join(buf)))
+                i = j + 1
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _replace_double_quoted_literals_outside_single(text: str) -> str:
+    def _c_string_literal_idempotent_backslash(s: str) -> str:
+        out_lit: List[str] = ['"']
+        k = 0
+        while k < len(s):
+            ch = s[k]
+            if ch == "\\":
+                if k + 1 < len(s) and s[k + 1] in {'\\', '"'}:
+                    out_lit.append("\\")
+                    out_lit.append(s[k + 1])
+                    k += 2
+                    continue
+                out_lit.append("\\\\")
+                k += 1
+                continue
+            out_lit.append(_c_string_literal(ch)[1:-1])
+            k += 1
+        out_lit.append('"')
+        return "".join(out_lit)
+
+    out = []
+    i = 0
+    in_single = False
+    while i < len(text):
+        ch = text[i]
+        if ch == "'":
+            out.append(ch)
+            if in_single and i + 1 < len(text) and text[i + 1] == "'":
+                out.append(text[i + 1])
+                i += 2
+                continue
+            in_single = not in_single
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            j = i + 1
+            buf = []
+            while j < len(text):
+                if (
+                    text[j] == "\\"
+                    and j + 2 < len(text)
+                    and text[j + 1] == '"'
+                    and text[j + 2] == '"'
+                ):
+                    buf.append("\\")
+                    buf.append('"')
+                    j += 2
+                    continue
+                if text[j] == '"':
+                    if j + 1 < len(text) and text[j + 1] == '"':
+                        buf.append('"')
+                        j += 2
+                        continue
+                    break
+                buf.append(text[j])
+                j += 1
+            if j < len(text) and text[j] == '"':
+                out.append(_c_string_literal_idempotent_backslash("".join(buf)))
                 i = j + 1
                 continue
         out.append(ch)

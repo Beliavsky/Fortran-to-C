@@ -27,7 +27,11 @@ def _addressable_actual_expr(cexpr: str, cty: str, opt: bool = False, arrk: bool
     if opt and cexpr.strip().upper() == "NULL":
         return "NULL"
     compact = "".join(cexpr.strip().split())
-    simple_lvalue = re.match(r"^\s*[a-z_]\w*(?:\[[^\]]+\])?(?:\s*(?:->|\.)\s*[a-z_]\w*)*\s*$", cexpr, re.IGNORECASE)
+    simple_lvalue = re.match(
+        r"^\s*[a-z_]\w*(?:\[[^\]]+\])?(?:\s*(?:->|\.)\s*[a-z_]\w*(?:\[[^\]]+\])?)*\s*$",
+        cexpr,
+        re.IGNORECASE,
+    )
     if arrk:
         t = cexpr.strip()
         if t.startswith("&") or t.startswith("({"):
@@ -50,7 +54,12 @@ def _addressable_actual_expr(cexpr: str, cty: str, opt: bool = False, arrk: bool
             return f"((const char *[]){{{cexpr}}})"
         if cexpr.strip().startswith("&"):
             return cexpr.strip()
+        if simple_lvalue:
+            return f"&({cexpr})"
         return f"&(({cty}){{{cexpr}}})"
+    cty_l = re.sub(r"\s+", " ", (cty or "").lower()).strip()
+    if cty_l.replace("const ", "") == "char *" and simple_lvalue:
+        return cexpr.strip()
     if simple_lvalue:
         return f"&({cexpr})"
     return f"&(({cty}){{{cexpr}}})"
