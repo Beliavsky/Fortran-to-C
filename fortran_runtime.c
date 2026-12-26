@@ -6,6 +6,8 @@
 #include <string.h>
 #include <ctype.h>
 #include <time.h>
+#include <limits.h>
+#include <math.h>
 #ifdef _WIN32
 #include <direct.h>
 #include <windows.h>
@@ -19,15 +21,19 @@ static char **saved_argv = NULL;
 int read_first_int_s(const char *s, int *out);
 int read_first_float_s(const char *s, float *out);
 int read_first_double_s(const char *s, double *out);
+int read_first_word_s(const char *s, char *out, int len);
+int read_first_word_alloc_s(const char *s, char **out);
+void get_environment_variable_full_s(const char *name, char *dst, int len, int *len_out, int *status_out);
 
 static char *tmp_str_buf(size_t need) {
    /* Reuse a small ring of heap buffers for transient string results. */
-   static char *buf[8] = {0};
-   static size_t cap[8] = {0};
+   enum { TMP_STR_RING = 64 };
+   static char *buf[TMP_STR_RING] = {0};
+   static size_t cap[TMP_STR_RING] = {0};
    static int slot = 0;
    int use = slot;
    char *out;
-   slot = (slot + 1) % 8;
+   slot = (slot + 1) % TMP_STR_RING;
    if (need + 1u > cap[use]) {
       char *tmp = (char *) realloc(buf[use], need + 1u);
       if (!tmp) {
@@ -40,6 +46,316 @@ static char *tmp_str_buf(size_t need) {
    out = buf[use];
    out[0] = '\0';
    return out;
+}
+
+
+int bit_size_int_s(int x) {
+   (void) x;
+   return (int) (sizeof(unsigned int) * CHAR_BIT);
+}
+
+
+long long bit_size_ll_s(long long x) {
+   (void) x;
+   return (long long) (sizeof(unsigned long long) * CHAR_BIT);
+}
+
+
+int btest_int_s(int x, int pos) {
+   unsigned int bits = (unsigned int) (sizeof(unsigned int) * CHAR_BIT);
+   if (pos < 0 || (unsigned int) pos >= bits) return 0;
+   return ((((unsigned int) x) >> pos) & 1u) ? 1 : 0;
+}
+
+
+int btest_ll_s(long long x, int pos) {
+   unsigned int bits = (unsigned int) (sizeof(unsigned long long) * CHAR_BIT);
+   if (pos < 0 || (unsigned int) pos >= bits) return 0;
+   return ((((unsigned long long) x) >> pos) & 1ull) ? 1 : 0;
+}
+
+
+int ibits_int_s(int x, int pos, int len) {
+   unsigned int bits = (unsigned int) (sizeof(unsigned int) * CHAR_BIT);
+   unsigned int u = (unsigned int) x;
+   unsigned int width;
+   unsigned int mask;
+   if (len <= 0 || pos < 0 || (unsigned int) pos >= bits) return 0;
+   width = (unsigned int) len;
+   if ((unsigned int) pos + width > bits) width = bits - (unsigned int) pos;
+   if (width == 0) return 0;
+   if (width >= bits) return (int) u;
+   mask = (1u << width) - 1u;
+   return (int) ((u >> pos) & mask);
+}
+
+
+long long ibits_ll_s(long long x, int pos, int len) {
+   unsigned int bits = (unsigned int) (sizeof(unsigned long long) * CHAR_BIT);
+   unsigned long long u = (unsigned long long) x;
+   unsigned int width;
+   unsigned long long mask;
+   if (len <= 0 || pos < 0 || (unsigned int) pos >= bits) return 0;
+   width = (unsigned int) len;
+   if ((unsigned int) pos + width > bits) width = bits - (unsigned int) pos;
+   if (width == 0) return 0;
+   if (width >= bits) return (long long) u;
+   mask = (1ull << width) - 1ull;
+   return (long long) ((u >> pos) & mask);
+}
+
+
+int ibset_int_s(int x, int pos) {
+   unsigned int bits = (unsigned int) (sizeof(unsigned int) * CHAR_BIT);
+   if (pos < 0 || (unsigned int) pos >= bits) return x;
+   return (int) (((unsigned int) x) | (1u << pos));
+}
+
+
+long long ibset_ll_s(long long x, int pos) {
+   unsigned int bits = (unsigned int) (sizeof(unsigned long long) * CHAR_BIT);
+   if (pos < 0 || (unsigned int) pos >= bits) return x;
+   return (long long) (((unsigned long long) x) | (1ull << pos));
+}
+
+
+int ibclr_int_s(int x, int pos) {
+   unsigned int bits = (unsigned int) (sizeof(unsigned int) * CHAR_BIT);
+   if (pos < 0 || (unsigned int) pos >= bits) return x;
+   return (int) (((unsigned int) x) & ~(1u << pos));
+}
+
+
+long long ibclr_ll_s(long long x, int pos) {
+   unsigned int bits = (unsigned int) (sizeof(unsigned long long) * CHAR_BIT);
+   if (pos < 0 || (unsigned int) pos >= bits) return x;
+   return (long long) (((unsigned long long) x) & ~(1ull << pos));
+}
+
+
+int ishft_int_s(int x, int shift) {
+   unsigned int bits = (unsigned int) (sizeof(unsigned int) * CHAR_BIT);
+   unsigned int u = (unsigned int) x;
+   if (shift >= (int) bits || shift <= -(int) bits) return 0;
+   if (shift >= 0) return (int) (u << shift);
+   return (int) (u >> (-shift));
+}
+
+
+long long ishft_ll_s(long long x, int shift) {
+   unsigned int bits = (unsigned int) (sizeof(unsigned long long) * CHAR_BIT);
+   unsigned long long u = (unsigned long long) x;
+   if (shift >= (int) bits || shift <= -(int) bits) return 0;
+   if (shift >= 0) return (long long) (u << shift);
+   return (long long) (u >> (-shift));
+}
+
+
+int ishftc_int_s(int x, int shift, int size) {
+   unsigned int bits = (unsigned int) (sizeof(unsigned int) * CHAR_BIT);
+   unsigned int u = (unsigned int) x;
+   unsigned int width = (size <= 0) ? bits : (unsigned int) size;
+   unsigned int mask;
+   unsigned int field;
+   unsigned int rot;
+   int sh;
+   if (width == 0) return x;
+   if (width > bits) width = bits;
+   if (width == bits) {
+      mask = ~0u;
+   } else {
+      mask = (1u << width) - 1u;
+   }
+   field = u & mask;
+   sh = shift % (int) width;
+   if (sh < 0) sh += (int) width;
+   if (sh == 0) return x;
+   if (width == bits) {
+      rot = (field << sh) | (field >> (bits - (unsigned int) sh));
+      return (int) rot;
+   }
+   rot = ((field << sh) | (field >> (width - (unsigned int) sh))) & mask;
+   return (int) ((u & ~mask) | rot);
+}
+
+
+long long ishftc_ll_s(long long x, int shift, int size) {
+   unsigned int bits = (unsigned int) (sizeof(unsigned long long) * CHAR_BIT);
+   unsigned long long u = (unsigned long long) x;
+   unsigned int width = (size <= 0) ? bits : (unsigned int) size;
+   unsigned long long mask;
+   unsigned long long field;
+   unsigned long long rot;
+   int sh;
+   if (width == 0) return x;
+   if (width > bits) width = bits;
+   if (width == bits) {
+      mask = ~0ull;
+   } else {
+      mask = (1ull << width) - 1ull;
+   }
+   field = u & mask;
+   sh = shift % (int) width;
+   if (sh < 0) sh += (int) width;
+   if (sh == 0) return x;
+   if (width == bits) {
+      rot = (field << sh) | (field >> (bits - (unsigned int) sh));
+      return (long long) rot;
+   }
+   rot = ((field << sh) | (field >> (width - (unsigned int) sh))) & mask;
+   return (long long) ((u & ~mask) | rot);
+}
+
+
+void mvbits_int_s(int from, int frompos, int len, int *to, int topos) {
+   unsigned int bits = (unsigned int) (sizeof(unsigned int) * CHAR_BIT);
+   unsigned int width;
+   unsigned int src;
+   unsigned int mask;
+   unsigned int field;
+   unsigned int dest;
+   if (!to || len <= 0 || frompos < 0 || topos < 0) return;
+   if ((unsigned int) frompos >= bits || (unsigned int) topos >= bits) return;
+   width = (unsigned int) len;
+   if ((unsigned int) frompos + width > bits) width = bits - (unsigned int) frompos;
+   if ((unsigned int) topos + width > bits) width = bits - (unsigned int) topos;
+   if (width == 0) return;
+   src = (unsigned int) from;
+   if (width == bits) {
+      mask = ~0u;
+      field = src;
+   } else {
+      mask = (1u << width) - 1u;
+      field = (src >> frompos) & mask;
+   }
+   dest = (unsigned int) (*to);
+   if (width == bits) {
+      *to = (int) field;
+      return;
+   }
+   dest &= ~(mask << topos);
+   dest |= (field << topos);
+   *to = (int) dest;
+}
+
+
+void mvbits_ll_s(long long from, int frompos, int len, long long *to, int topos) {
+   unsigned int bits = (unsigned int) (sizeof(unsigned long long) * CHAR_BIT);
+   unsigned int width;
+   unsigned long long src;
+   unsigned long long mask;
+   unsigned long long field;
+   unsigned long long dest;
+   if (!to || len <= 0 || frompos < 0 || topos < 0) return;
+   if ((unsigned int) frompos >= bits || (unsigned int) topos >= bits) return;
+   width = (unsigned int) len;
+   if ((unsigned int) frompos + width > bits) width = bits - (unsigned int) frompos;
+   if ((unsigned int) topos + width > bits) width = bits - (unsigned int) topos;
+   if (width == 0) return;
+   src = (unsigned long long) from;
+   if (width == bits) {
+      mask = ~0ull;
+      field = src;
+   } else {
+      mask = (1ull << width) - 1ull;
+      field = (src >> frompos) & mask;
+   }
+   dest = (unsigned long long) (*to);
+   if (width == bits) {
+      *to = (long long) field;
+      return;
+   }
+   dest &= ~(mask << topos);
+   dest |= (field << topos);
+   *to = (long long) dest;
+}
+
+
+int popcnt_int_s(int x) {
+   unsigned int u = (unsigned int) x;
+   int n = 0;
+   while (u) {
+      n += (int) (u & 1u);
+      u >>= 1;
+   }
+   return n;
+}
+
+
+int popcnt_ll_s(long long x) {
+   unsigned long long u = (unsigned long long) x;
+   int n = 0;
+   while (u) {
+      n += (int) (u & 1ull);
+      u >>= 1;
+   }
+   return n;
+}
+
+
+int poppar_int_s(int x) {
+   return popcnt_int_s(x) & 1;
+}
+
+
+int poppar_ll_s(long long x) {
+   return popcnt_ll_s(x) & 1;
+}
+
+
+int leadz_int_s(int x) {
+   unsigned int bits = (unsigned int) (sizeof(unsigned int) * CHAR_BIT);
+   unsigned int u = (unsigned int) x;
+   unsigned int mask;
+   int n = 0;
+   if (u == 0u) return (int) bits;
+   mask = 1u << (bits - 1u);
+   while ((u & mask) == 0u) {
+      ++n;
+      u <<= 1;
+   }
+   return n;
+}
+
+
+int leadz_ll_s(long long x) {
+   unsigned int bits = (unsigned int) (sizeof(unsigned long long) * CHAR_BIT);
+   unsigned long long u = (unsigned long long) x;
+   unsigned long long mask;
+   int n = 0;
+   if (u == 0ull) return (int) bits;
+   mask = 1ull << (bits - 1u);
+   while ((u & mask) == 0ull) {
+      ++n;
+      u <<= 1;
+   }
+   return n;
+}
+
+
+int trailz_int_s(int x) {
+   unsigned int bits = (unsigned int) (sizeof(unsigned int) * CHAR_BIT);
+   unsigned int u = (unsigned int) x;
+   int n = 0;
+   if (u == 0u) return (int) bits;
+   while ((u & 1u) == 0u) {
+      ++n;
+      u >>= 1;
+   }
+   return n;
+}
+
+
+int trailz_ll_s(long long x) {
+   unsigned int bits = (unsigned int) (sizeof(unsigned long long) * CHAR_BIT);
+   unsigned long long u = (unsigned long long) x;
+   int n = 0;
+   if (u == 0ull) return (int) bits;
+   while ((u & 1ull) == 0ull) {
+      ++n;
+      u >>= 1;
+   }
+   return n;
 }
 
 
@@ -59,6 +375,24 @@ const char *trim_s(const char *s) {
    memcpy(out, s, (size_t) n);
    out[n] = '\0';
    return out;
+}
+
+
+int str_eq_trim_s(const char *a, const char *b) {
+   int na = len_trim_s(a ? a : "");
+   int nb = len_trim_s(b ? b : "");
+   if (na != nb) return 0;
+   return strncmp(a ? a : "", b ? b : "", (size_t) na) == 0;
+}
+
+
+int str_cmp_trim_s(const char *a, const char *b) {
+   int na = len_trim_s(a ? a : "");
+   int nb = len_trim_s(b ? b : "");
+   int n = na < nb ? na : nb;
+   int cmp = strncmp(a ? a : "", b ? b : "", (size_t) n);
+   if (cmp != 0) return cmp;
+   return (na > nb) - (na < nb);
 }
 
 
@@ -229,6 +563,236 @@ int scan_s(const char *s, const char *set) {
 }
 
 
+int scan_s_back(const char *s, const char *set) {
+   /* Return the 1-based location of the last character found in set. */
+   if (!s || !set) return 0;
+   for (int i = (int) strlen(s) - 1; i >= 0; --i) {
+      if (strchr(set, s[i])) return i + 1;
+   }
+   return 0;
+}
+
+
+static const char *skip_fmt_spaces_s(const char *p) {
+   while (*p && (isspace((unsigned char) *p) || *p == '(' || *p == ',')) ++p;
+   return p;
+}
+
+
+static int parse_int_field_s(const char **pp) {
+   int v = 0;
+   const char *p = *pp;
+   while (isdigit((unsigned char) *p)) {
+      v = v * 10 + (*p - '0');
+      ++p;
+   }
+   *pp = p;
+   return v;
+}
+
+
+static void parse_single_fmt_s(const char *fmt, int *leading_spaces, char *kind, int *width, int *prec) {
+   const char *p = fmt ? fmt : "";
+   *leading_spaces = 0;
+   *kind = 'G';
+   *width = 0;
+   *prec = -1;
+   p = skip_fmt_spaces_s(p);
+   if (isdigit((unsigned char) *p)) {
+      const char *save = p;
+      int n = parse_int_field_s(&p);
+      if (*p == 'x' || *p == 'X') {
+         *leading_spaces = n;
+         ++p;
+         p = skip_fmt_spaces_s(p);
+      } else {
+         p = save;
+      }
+   }
+   if ((p[0] == 'e' || p[0] == 'E') && (p[1] == 's' || p[1] == 'S')) {
+      *kind = 'E';
+      p += 2;
+   } else if (*p) {
+      *kind = (char) toupper((unsigned char) *p);
+      ++p;
+   }
+   *width = parse_int_field_s(&p);
+   if (*p == '.') {
+      ++p;
+      *prec = parse_int_field_s(&p);
+   }
+}
+
+
+void print_fmt_str_s(const char *fmt, const char *value) {
+   int spaces, width, prec;
+   char kind;
+   parse_single_fmt_s(fmt, &spaces, &kind, &width, &prec);
+   for (int i = 0; i < spaces; ++i) putchar(' ');
+   if (!value) value = "";
+   if (width > 0) {
+      printf("%*.*s", width, width, value);
+   } else {
+      printf("%s", value);
+   }
+}
+
+
+void print_fmt_int_s(const char *fmt, int value) {
+   int spaces, width, prec;
+   char kind;
+   (void) prec;
+   parse_single_fmt_s(fmt, &spaces, &kind, &width, &prec);
+   for (int i = 0; i < spaces; ++i) putchar(' ');
+   if (width > 0) printf("%*d", width, value);
+   else printf("%d", value);
+}
+
+
+void print_fmt_double_s(const char *fmt, double value) {
+   int spaces, width, prec;
+   char kind;
+   parse_single_fmt_s(fmt, &spaces, &kind, &width, &prec);
+   for (int i = 0; i < spaces; ++i) putchar(' ');
+   if (prec < 0) prec = 6;
+   if (kind == 'F') {
+      if (width > 0) printf("%*.*f", width, prec, value);
+      else printf("%.*f", prec, value);
+   } else if (kind == 'E') {
+      if (width > 0) printf("%*.*e", width, prec, value);
+      else printf("%.*e", prec, value);
+   } else {
+      if (width > 0) printf("%*.*g", width, prec, value);
+      else printf("%.*g", prec, value);
+   }
+}
+
+
+static void parse_edit_descriptor_s(const char *fmt, char *kind, int *width, int *prec, int *exp_digits, int *min_digits) {
+   /* One data edit descriptor such as (f0.6), (es22.5e4), (i5.3) or (g0). */
+   const char *p = skip_fmt_spaces_s(fmt ? fmt : "");
+   *kind = 'G';
+   *width = 0;
+   *prec = -1;
+   *exp_digits = 0;
+   *min_digits = 0;
+   if ((p[0] == 'e' || p[0] == 'E') && (p[1] == 's' || p[1] == 'S')) {
+      *kind = 'S';  /* ES */
+      p += 2;
+   } else if ((p[0] == 'e' || p[0] == 'E') && (p[1] == 'n' || p[1] == 'N')) {
+      *kind = 'N';  /* EN */
+      p += 2;
+   } else if (*p) {
+      *kind = (char) toupper((unsigned char) *p);
+      ++p;
+   }
+   *width = parse_int_field_s(&p);
+   if (*p == '.') {
+      ++p;
+      *prec = parse_int_field_s(&p);
+      if (*kind == 'I') *min_digits = *prec;
+   }
+   if (*p == 'e' || *p == 'E') {
+      ++p;
+      *exp_digits = parse_int_field_s(&p);
+   }
+}
+
+
+static void store_edited_field_s(char *dst, int dst_len, const char *field, int width) {
+   /* Right-justify in WIDTH (asterisks when it does not fit; WIDTH 0 means
+      minimal), place at the start of the internal record and blank-fill. */
+   char stars[256];
+   const char *src = field;
+   int n = (int) strlen(field);
+   int lead = 0;
+   if (width > 0) {
+      if (n > width) {
+         int w = width < (int) sizeof(stars) - 1 ? width : (int) sizeof(stars) - 1;
+         memset(stars, '*', (size_t) w);
+         stars[w] = '\0';
+         src = stars;
+         n = w;
+      } else {
+         lead = width - n;
+      }
+   }
+   for (int i = 0; i < dst_len; ++i) {
+      int j = i - lead;
+      dst[i] = (i < lead || j >= n) ? ' ' : src[j];
+   }
+   dst[dst_len] = '\0';
+}
+
+
+void write_fmt_real_str_s(char *dst, int dst_len, const char *fmt, double value) {
+   /* Internal WRITE of one real under a run-time format (F, E, ES, EN, G). */
+   char kind, field[512], mant[512];
+   int width, prec, exp_digits, min_digits;
+   if (!dst || dst_len < 0) return;
+   parse_edit_descriptor_s(fmt, &kind, &width, &prec, &exp_digits, &min_digits);
+   if (isnan(value)) {
+      snprintf(field, sizeof(field), "NaN");
+   } else if (isinf(value)) {
+      snprintf(field, sizeof(field), "%sInfinity", value < 0.0 ? "-" : (width == 0 ? "" : "+"));
+      if (width > 0 && width < 8) snprintf(field, sizeof(field), "%sInf", value < 0.0 ? "-" : "");
+   } else if (kind == 'F') {
+      if (prec < 0) prec = 0;
+      snprintf(field, sizeof(field), "%.*f", prec, value);
+      if (prec == 0) strcat(field, ".");  /* Fortran always writes the point */
+   } else if (kind == 'E' || kind == 'S' || kind == 'D') {
+      int e, nexp;
+      char *epos;
+      if (prec < 0) prec = 6;
+      if (kind == 'S') {
+         snprintf(mant, sizeof(mant), "%.*E", prec, value);
+      } else {
+         /* E: 0.ddd form, one more exponent than %E's d.dd form. */
+         snprintf(mant, sizeof(mant), "%.*E", prec > 0 ? prec - 1 : 0, value);
+      }
+      epos = strchr(mant, 'E');
+      e = epos ? atoi(epos + 1) : 0;
+      if (epos) *epos = '\0';
+      if (kind != 'S') {
+         char digits[512];
+         int k = 0;
+         int neg = mant[0] == '-';
+         for (const char *q = mant; *q; ++q) if (isdigit((unsigned char) *q)) digits[k++] = *q;
+         digits[k] = '\0';
+         if (value == 0.0) e = -1;
+         snprintf(mant, sizeof(mant), "%s0.%s", neg ? "-" : "", digits);
+         e += 1;
+      }
+      nexp = exp_digits > 0 ? exp_digits : 2;
+      {
+         int ae = e < 0 ? -e : e, need = 1;
+         for (int t = ae; t >= 10; t /= 10) ++need;
+         if (exp_digits == 0 && need > nexp) nexp = need;
+         snprintf(field, sizeof(field), "%sE%c%0*d", mant, e < 0 ? '-' : '+', nexp, ae);
+      }
+   } else {
+      /* G / G0: significant digits like list-directed output. */
+      if (prec < 0) snprintf(field, sizeof(field), "%.17g", value);
+      else snprintf(field, sizeof(field), "%.*G", prec > 0 ? prec : 1, value);
+   }
+   store_edited_field_s(dst, dst_len, field, width);
+}
+
+
+void write_fmt_int_str_s(char *dst, int dst_len, const char *fmt, long long value) {
+   /* Internal WRITE of one integer under a run-time format (Iw, Iw.m, I0). */
+   char kind, field[128];
+   int width, prec, exp_digits, min_digits;
+   unsigned long long mag;
+   if (!dst || dst_len < 0) return;
+   parse_edit_descriptor_s(fmt, &kind, &width, &prec, &exp_digits, &min_digits);
+   mag = value < 0 ? (unsigned long long) (-(value + 1)) + 1ULL : (unsigned long long) value;
+   snprintf(field, sizeof(field), "%s%0*llu", value < 0 ? "-" : "", min_digits > 0 ? min_digits : 1, mag);
+   if (min_digits == 0 && prec == 0 && value == 0) field[0] = '\0';  /* Iw.0 of zero is blank */
+   store_edited_field_s(dst, dst_len, field, width);
+}
+
+
 int verify_s(const char *s, const char *set) {
    /* Return the 1-based location of the first character not in set. */
    if (!s || !set) return 0;
@@ -290,6 +854,38 @@ void set_command_args_s(int argc, char **argv) {
 }
 
 
+static int get_command_text_len_s(void) {
+   int total = 0;
+   if (saved_argc <= 0 || saved_argv == NULL) return 0;
+   for (int i = 0; i < saved_argc; ++i) {
+      const char *arg = saved_argv[i] ? saved_argv[i] : "";
+      total += (int) strlen(arg);
+      if (i + 1 < saved_argc) total += 1;
+   }
+   return total;
+}
+
+
+int get_command_length_s(void) {
+   /* Return the total command-line length seen by GET_COMMAND. */
+   return get_command_text_len_s();
+}
+
+
+void get_command_s(char *dst, int len) {
+   /* Copy the full command line into a fixed-length CHARACTER target. */
+   int pos = 0;
+   if (!dst || len < 0) return;
+   assign_str(dst, len, "");
+   if (saved_argc <= 0 || saved_argv == NULL) return;
+   for (int i = 0; i < saved_argc && pos < len; ++i) {
+      const char *arg = saved_argv[i] ? saved_argv[i] : "";
+      while (*arg && pos < len) dst[pos++] = *arg++;
+      if (i + 1 < saved_argc && pos < len) dst[pos++] = ' ';
+   }
+}
+
+
 int command_argument_count_s(void) {
    /* Fortran excludes argv[0] from command_argument_count(). */
    return saved_argc > 0 ? (saved_argc - 1) : 0;
@@ -318,6 +914,31 @@ void get_command_argument_full_s(int idx, char *dst, int len, int *len_out, int 
    }
    if (dst && len >= 0) assign_str(dst, len, src);
    if (len_out) *len_out = arg_len;
+   if (status_out) *status_out = status;
+}
+
+
+void get_environment_variable_s(const char *name, char *dst, int len) {
+   /* Copy an environment variable into a fixed-length CHARACTER target. */
+   get_environment_variable_full_s(name, dst, len, NULL, NULL);
+}
+
+
+void get_environment_variable_full_s(const char *name, char *dst, int len, int *len_out, int *status_out) {
+   /* Copy an environment variable and report effective length/status like GET_ENVIRONMENT_VARIABLE. */
+   const char *src = "";
+   int status = 0;
+   int value_len = 0;
+   const char *env = getenv(trim_s(name ? name : ""));
+   if (env != NULL) {
+      src = env;
+      value_len = (int) strlen(src);
+      if (dst && len >= 0 && value_len > len) status = -1;
+   } else {
+      status = 1;
+   }
+   if (dst && len >= 0) assign_str(dst, len, src);
+   if (len_out) *len_out = value_len;
    if (status_out) *status_out = status;
 }
 
@@ -532,6 +1153,10 @@ int close_unit(int unit) {
    return 0;
 }
 
+int xf2c_close_unit(int unit) {
+   return close_unit(unit);
+}
+
 
 int inquire_file_info(const char *file, int *exist_out, int *opened_out, char *name_out, int name_len) {
    /* Inquire by file name for existence, opened status, and simple canonical name. */
@@ -571,6 +1196,25 @@ int inquire_unit_info(int unit, int *opened_out, char *name_out, int name_len, c
    if (form_out && form_len >= 0) assign_str(form_out, form_len, opened ? unit_form[unit] : "");
    if (action_out && action_len >= 0) assign_str(action_out, action_len, opened ? unit_action[unit] : "");
    return 0;
+}
+
+void print_list_directed_real64(const char *prefix, double x, int newline, int general) {
+    const char *p = prefix ? prefix : "";
+    if (isnan(x)) {
+        printf("%sNaN", p);
+    } else if (isinf(x)) {
+        printf("%s%sInf", p, x < 0.0 ? "-" : "");
+    } else if (general) {
+        printf("%s%.17g", p, x);
+    } else {
+        /* Twelve significant digits, like the translator's own printf of
+           plain real variables. "%13.6f" printed 0.1000000001 as 0.100000
+           and any value below 5e-7 as zero. */
+        printf("%s%.12g", p, x);
+    }
+    if (newline) {
+        printf("\n");
+    }
 }
 
 
@@ -797,6 +1441,145 @@ int read_first_double_unit(int unit, double *out) {
 }
 
 
+int read_first_word_alloc_unit(int unit, char **out) {
+   /* Read the leading whitespace-delimited word from an external list-directed record into a heap string. */
+   char buf[256];
+   FILE *fp = unit_get(unit);
+   if (!fp || !out) return 1;
+   if (!fgets(buf, (int) sizeof(buf), fp)) return 1;
+   return read_first_word_alloc_s(buf, out);
+}
+
+int count_eq_char_scalar_1d(int n, char *const *arr, const char *scalar) {
+   int count = 0;
+   if (n < 0 || (n > 0 && !arr)) return 0;
+   for (int i = 0; i < n; ++i) {
+      if (strcmp(trim_s(arr[i]), trim_s(scalar)) == 0) ++count;
+   }
+   return count;
+}
+
+int count_ne_char_scalar_1d(int n, char *const *arr, const char *scalar) {
+   int count = 0;
+   if (n < 0 || (n > 0 && !arr)) return 0;
+   for (int i = 0; i < n; ++i) {
+      if (strcmp(trim_s(arr[i]), trim_s(scalar)) != 0) ++count;
+   }
+   return count;
+}
+
+int any_eq_char_scalar_1d(int n, char *const *arr, const char *scalar) {
+   if (n < 0 || (n > 0 && !arr)) return 0;
+   for (int i = 0; i < n; ++i) {
+      if (strcmp(trim_s(arr[i]), trim_s(scalar)) == 0) return 1;
+   }
+   return 0;
+}
+
+int any_ne_char_scalar_1d(int n, char *const *arr, const char *scalar) {
+   if (n < 0 || (n > 0 && !arr)) return 0;
+   for (int i = 0; i < n; ++i) {
+      if (strcmp(trim_s(arr[i]), trim_s(scalar)) != 0) return 1;
+   }
+   return 0;
+}
+
+int all_eq_char_scalar_1d(int n, char *const *arr, const char *scalar) {
+   if (n < 0 || (n > 0 && !arr)) return 0;
+   for (int i = 0; i < n; ++i) {
+      if (strcmp(trim_s(arr[i]), trim_s(scalar)) != 0) return 0;
+   }
+   return 1;
+}
+
+int all_ne_char_scalar_1d(int n, char *const *arr, const char *scalar) {
+   if (n < 0 || (n > 0 && !arr)) return 0;
+   for (int i = 0; i < n; ++i) {
+      if (strcmp(trim_s(arr[i]), trim_s(scalar)) == 0) return 0;
+   }
+   return 1;
+}
+
+
+static const char *skip_list_delims_s(const char *s) {
+   while (s && *s != '\0') {
+      unsigned char ch = (unsigned char) *s;
+      if (isspace(ch) || ch == ',') {
+         ++s;
+         continue;
+      }
+      break;
+   }
+   return s;
+}
+
+
+int read_ints_unit(int unit, int n, int *out) {
+   char buf[8192];
+   FILE *fp = unit_get(unit);
+   const char *src;
+   if (!fp || n < 0 || (n > 0 && !out)) return 1;
+   if (!fgets(buf, (int) sizeof(buf), fp)) return 1;
+   src = buf;
+   for (int i = 0; i < n; ++i) {
+      char *end = NULL;
+      long v;
+      src = skip_list_delims_s(src);
+      if (!src || *src == '\0') return 1;
+      v = strtol(src, &end, 10);
+      if (end == src) return 1;
+      out[i] = (int) v;
+      src = end;
+   }
+   src = skip_list_delims_s(src);
+   return (src && *src == '\0') ? 0 : 1;
+}
+
+
+int read_floats_unit(int unit, int n, float *out) {
+   char buf[8192];
+   FILE *fp = unit_get(unit);
+   const char *src;
+   if (!fp || n < 0 || (n > 0 && !out)) return 1;
+   if (!fgets(buf, (int) sizeof(buf), fp)) return 1;
+   src = buf;
+   for (int i = 0; i < n; ++i) {
+      char *end = NULL;
+      float v;
+      src = skip_list_delims_s(src);
+      if (!src || *src == '\0') return 1;
+      v = strtof(src, &end);
+      if (end == src) return 1;
+      out[i] = v;
+      src = end;
+   }
+   src = skip_list_delims_s(src);
+   return (src && *src == '\0') ? 0 : 1;
+}
+
+
+int read_doubles_unit(int unit, int n, double *out) {
+   char buf[8192];
+   FILE *fp = unit_get(unit);
+   const char *src;
+   if (!fp || n < 0 || (n > 0 && !out)) return 1;
+   if (!fgets(buf, (int) sizeof(buf), fp)) return 1;
+   src = buf;
+   for (int i = 0; i < n; ++i) {
+      char *end = NULL;
+      double v;
+      src = skip_list_delims_s(src);
+      if (!src || *src == '\0') return 1;
+      v = strtod(src, &end);
+      if (end == src) return 1;
+      out[i] = v;
+      src = end;
+   }
+   src = skip_list_delims_s(src);
+   return (src && *src == '\0') ? 0 : 1;
+}
+
+
 int read_words_unit(int unit, int nw, char **words) {
    /* Read one external list-directed record as nw whitespace-delimited words. */
    char buf[8192];
@@ -924,6 +1707,45 @@ int read_first_double_s(const char *s, double *out) {
    v = strtod(src, &end);
    if (end == src) return 1;
    *out = v;
+   return 0;
+}
+
+
+int read_first_word_s(const char *s, char *out, int len) {
+   /* Parse the leading whitespace-delimited word from an internal list-directed record. */
+   const char *src = skip_space_s(s);
+   const char *start = NULL;
+   size_t ncopy;
+   if (!src || !out || len < 0 || *src == '\0') return 1;
+   start = src;
+   while (*src != '\0' && !isspace((unsigned char) *src)) ++src;
+   ncopy = (size_t) (src - start);
+   if ((int) ncopy > len) ncopy = (size_t) len;
+   if (len > 0) {
+      memset(out, ' ', (size_t) len);
+      memcpy(out, start, ncopy);
+   }
+   out[len] = '\0';
+   return 0;
+}
+
+
+int read_first_word_alloc_s(const char *s, char **out) {
+   /* Parse the leading whitespace-delimited word from an internal list-directed record into a heap string. */
+   const char *src = skip_space_s(s);
+   const char *start = NULL;
+   size_t ncopy;
+   char *tmp = NULL;
+   if (!src || !out || *src == '\0') return 1;
+   start = src;
+   while (*src != '\0' && !isspace((unsigned char) *src)) ++src;
+   ncopy = (size_t) (src - start);
+   tmp = (char*) malloc(ncopy + 1);
+   if (!tmp && ncopy > 0) return 1;
+   if (ncopy > 0) memcpy(tmp, start, ncopy);
+   tmp[ncopy] = '\0';
+   assign_str_alloc(out, tmp);
+   free(tmp);
    return 0;
 }
 
@@ -1173,6 +1995,14 @@ float product_1d_float(int n, const float *x) {
 double product_1d_double(int n, const double *x) {
    /* Multiply all elements of a 1D DOUBLE PRECISION array. */
    double p = 1.0;
+   for (int i = 0; i < n; ++i) p *= x[i];
+   return p;
+}
+
+
+int product_1d_int(int n, const int *x) {
+   /* Multiply all elements of a 1D INTEGER array. */
+   int p = 1;
    for (int i = 0; i < n; ++i) p *= x[i];
    return p;
 }

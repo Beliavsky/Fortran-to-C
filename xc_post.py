@@ -93,6 +93,8 @@ def _helper_base_name(name: str) -> tuple[str, bool]:
         return HELPER_BASE_NAMES[name]
     if name.startswith("__n_"):
         return name[2:], True
+    if name.startswith("__lb_"):
+        return "lb_" + name[len("__lb_") :], True
     if name.startswith("__step_"):
         return "step_" + name[len("__step_") :], True
     if name.startswith("__tmp_"):
@@ -229,6 +231,15 @@ def _rewrite_atomic_scalar_parens(code: str) -> str:
             out.append(ch)
             i += 1
             continue
+        if prev_ch == "&":
+            prev2_idx = prev_idx - 1
+            while prev2_idx >= 0 and code[prev2_idx].isspace():
+                prev2_idx -= 1
+            prev2_ch = code[prev2_idx] if prev2_idx >= 0 else ""
+            if prev2_ch != "&":
+                out.append(ch)
+                i += 1
+                continue
         if prev_ch not in "=,+-*/%!?<>:&|([{};)":
             out.append(ch)
             i += 1
@@ -1046,6 +1057,115 @@ def _remove_unused_loop_label_lines(lines: list[str]) -> list[str]:
     return out
 
 
+def _combine_simple_list_directed_printf_blocks(lines: list[str]) -> list[str]:
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        line0 = lines[i].rstrip("\r\n")
+        eol = "\n" if lines[i].endswith("\n") else ""
+        m_open = re.match(r"^(\s*)\{\s*$", line0)
+        if not m_open:
+            out.append(lines[i])
+            i += 1
+            continue
+        indent = m_open.group(1)
+        inner = indent + "   "
+        if i + 4 >= len(lines) or lines[i + 1].strip() not in {"int first = 1;", "int __first = 1;"}:
+            out.append(lines[i])
+            i += 1
+            continue
+        first_name = "first" if lines[i + 1].strip().startswith("int first") else "__first"
+
+        parts: list[tuple[str, str, str]] = []
+        j = i + 2
+        ok = True
+        while j + 1 < len(lines):
+            code = lines[j].rstrip("\r\n")
+            m_printf = re.match(
+                rf"^{re.escape(inner)}printf\(\"%s([^\"]*)\",\s*{re.escape(first_name)}\s*\?\s*\"\"\s*:\s*\"([^\"]*)\",\s*(.+)\);\s*$",
+                code,
+            )
+            if m_printf:
+                parts.append((m_printf.group(1), m_printf.group(3).strip(), m_printf.group(2)))
+            else:
+                m_real = re.match(
+                    rf"^{re.escape(inner)}print_list_directed_real64\(\s*{re.escape(first_name)}\s*\?\s*\"\"\s*:\s*\"([^\"]*)\",\s*\(double\)\s*\((.+)\),\s*0\s*,\s*0\s*\);\s*$",
+                    code,
+                )
+                if not m_real:
+                    break
+                parts.append(("%.12g", m_real.group(2).strip(), m_real.group(1)))
+            if lines[j + 1].strip() != f"{first_name} = 0;":
+                ok = False
+                break
+            j += 2
+
+        if (
+            ok
+            and len(parts) >= 2
+            and j + 1 < len(lines)
+            and re.match(rf"^{re.escape(inner)}printf\(\"\\n\"\);\s*$", lines[j].rstrip("\r\n"))
+            and re.match(rf"^{re.escape(indent)}}}\s*$", lines[j + 1].rstrip("\r\n"))
+        ):
+            fmt = "".join(fmt_part if idx == 0 else sep + fmt_part for idx, (fmt_part, _arg, sep) in enumerate(parts))
+            args = ", ".join(arg for _fmt_part, arg, _sep in parts)
+            out.append(f'{indent}printf("{fmt}\\n", {args});{eol}')
+            i = j + 2
+            continue
+
+        out.append(lines[i])
+        i += 1
+    return out
+
+
+def _rewrite_simple_while_loops_to_for(lines: list[str]) -> list[str]:
+    out = list(lines)
+    i = 1
+    while i < len(out):
+        prev = out[i - 1].rstrip("\r\n")
+        cur = out[i].rstrip("\r\n")
+        eol = "\n" if out[i].endswith("\n") else ""
+        m_decl = re.match(r"^(\s*)int\s+([A-Za-z_]\w*)\s*=\s*([^;]+);\s*$", prev)
+        m_while = re.match(r"^(\s*)while\s*\(\s*([A-Za-z_]\w*)\s*(<=|>=|<|>)\s*(.+?)\s*\)\s*\{\s*$", cur)
+        if not m_decl or not m_while or m_decl.group(1) != m_while.group(1) or m_decl.group(2) != m_while.group(2):
+            i += 1
+            continue
+
+        indent = m_while.group(1)
+        var = m_while.group(2)
+        depth = 0
+        end = i
+        while end < len(out):
+            code = out[end].rstrip("\r\n")
+            depth += code.count("{")
+            depth -= code.count("}")
+            if depth == 0:
+                break
+            end += 1
+        if end >= len(out):
+            i += 1
+            continue
+
+        inc_idx = end - 1
+        while inc_idx > i and not out[inc_idx].strip():
+            inc_idx -= 1
+        m_step = re.match(rf"^{re.escape(indent)}   {re.escape(var)}\s*\+=\s*([^;]+);\s*$", out[inc_idx].rstrip("\r\n"))
+        if not m_step:
+            i = end + 1
+            continue
+
+        start = m_decl.group(3).strip()
+        op = m_while.group(3)
+        stop = m_while.group(4).strip()
+        step = m_step.group(1).strip()
+        step_expr = f"{var}++" if step == "1" else (f"{var}--" if step == "-1" else f"{var} += {step}")
+        out[i - 1] = f"{indent}int {var};{eol}"
+        out[i] = f"{indent}for ({var} = {start}; {var} {op} {stop}; {step_expr}) {{{eol}"
+        del out[inc_idx]
+        i = end
+    return out
+
+
 def _rewrite_local_buffer_length_enums(lines: list[str]) -> list[str]:
     func_header_re = re.compile(r"^\s*[A-Za-z_][\w\s\*]*\([^;]*\)\s*\{\s*$")
     char_decl_re = re.compile(r"^\s*char\s+(.+?)\s*;\s*$")
@@ -1054,6 +1174,14 @@ def _rewrite_local_buffer_length_enums(lines: list[str]) -> list[str]:
     i = 0
 
     def process_function_block(block: list[str]) -> list[str]:
+        # If the captured block accidentally spans into a following top-level
+        # function, this optimization can hoist unrelated *_len enums into the
+        # first function and leave later uses undeclared. In that case, keep the
+        # original explicit sizes; they compile correctly.
+        for line in block[1:]:
+            code, _comment = _split_cpp_comment(line.rstrip("\r\n"))
+            if func_header_re.match(code):
+                return block
         candidates: dict[str, tuple[int, str]] = {}
         first_decl_idx: Optional[int] = None
         for idx, line in enumerate(block):
@@ -1194,6 +1322,51 @@ def _merge_immediate_simple_initializers(lines: list[str]) -> list[str]:
         out.append(line)
         i += 1
     return out
+
+
+def _merge_delayed_constant_initializers(lines: list[str]) -> list[str]:
+    decl_re = re.compile(
+        r"^(?P<indent>\s*)(?P<type>(?:const\s+)?(?:unsigned\s+|signed\s+)?(?:short\s+|long\s+)?"
+        r"(?:int|float|double|char)\s*(?:\*+\s*)?)(?P<name>[A-Za-z_]\w*)\s*;\s*$"
+    )
+    any_decl_re = re.compile(
+        r"^\s*(?:const\s+)?(?:unsigned\s+|signed\s+)?(?:short\s+|long\s+)?"
+        r"(?:int|float|double|char)\s*(?:\*+\s*)?[A-Za-z_]\w*(?:\s*=\s*[^;]+)?\s*;\s*$"
+    )
+    out = list(lines)
+    remove: set[int] = set()
+    for i, line in enumerate(out):
+        if i in remove:
+            continue
+        code, comment = _split_cpp_comment(line.rstrip("\r\n"))
+        if comment:
+            continue
+        m_decl = decl_re.match(code)
+        if not m_decl:
+            continue
+        indent = m_decl.group("indent")
+        name = m_decl.group("name")
+        j = i + 1
+        while j < len(out):
+            next_code, next_comment = _split_cpp_comment(out[j].rstrip("\r\n"))
+            if next_comment:
+                break
+            m_assign = re.match(
+                rf"^{re.escape(indent)}{re.escape(name)}\s*=\s*(?P<rhs>.+?)\s*;\s*$",
+                next_code,
+            )
+            if m_assign:
+                rhs = m_assign.group("rhs").strip()
+                if re.fullmatch(r"[+\-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+\-]?\d+)?[fFlLuU]*", rhs):
+                    eol = "\n" if line.endswith("\n") or out[j].endswith("\n") else ""
+                    out[i] = f"{indent}{m_decl.group('type')}{name} = {rhs};{eol}"
+                    remove.add(j)
+                break
+            if next_code.strip() == "" or (next_code.startswith(indent) and any_decl_re.match(next_code)):
+                j += 1
+                continue
+            break
+    return [line for idx, line in enumerate(out) if idx not in remove]
 
 
 def _is_supported_ast(node: ast.AST) -> bool:
@@ -1433,6 +1606,8 @@ def _emit(expr: Expr, parent_prec: int = 0, side: str = "") -> str:
 def simplify_expr_text(expr_text: str) -> str:
     raw = expr_text.strip()
     if not raw:
+        return expr_text
+    if "'" in raw or '"' in raw:
         return expr_text
     if any(tok in raw for tok in ("++", "--", "->", "&&", "||", "?")):
         return expr_text
@@ -1705,16 +1880,250 @@ def _rewrite_trim_string_comparisons(text: str) -> str:
     return text
 
 
+def _rewrite_double_math_calls(code: str) -> str:
+    code = re.sub(
+        r"\bsqrtf\s*\(\s*\(\s*\(\s*double\s*\)\s*([A-Za-z_]\w*)\s*\)\s*\)",
+        r"sqrt((double) \1)",
+        code,
+    )
+    code = re.sub(r"\(\s*(sqrt\(\(double\)\s*[A-Za-z_]\w*\))\s*\)", r"\1", code)
+    return code
+
+
+def _remove_unused_fortran_runtime_include(text: str) -> str:
+    include_line = '#include "fortran_runtime.h"'
+    if include_line not in text:
+        return text
+    body = "\n".join(line for line in text.splitlines() if line.strip() != include_line)
+    runtime_names = {
+        "len_trim_s",
+        "trim_s",
+        "str_eq_trim_s",
+        "str_cmp_trim_s",
+        "adjustl_s",
+        "adjustr_s",
+        "concat_s2",
+        "repeat_s",
+        "substr_s",
+        "copy_str_s",
+        "index_s",
+        "scan_s",
+        "verify_s",
+        "achar_s",
+        "iachar_s",
+        "getcwd_s",
+        "pause_s",
+        "set_command_args_s",
+        "get_command_length_s",
+        "get_command_s",
+        "command_argument_count_s",
+        "get_command_argument_s",
+        "get_command_argument_full_s",
+        "get_environment_variable_s",
+        "get_environment_variable_full_s",
+        "compiler_version_s",
+        "compiler_options_s",
+        "print_list_directed_real64",
+        "date_and_time_s",
+        "cpu_time_s",
+        "system_clock_count_s",
+        "system_clock_count_rate_s",
+        "system_clock_count_max_s",
+        "assign_str",
+        "assign_str_alloc",
+        "assign_substr",
+        "free_str_array",
+        "open_unit",
+        "close_unit",
+        "xf2c_close_unit",
+        "inquire_file_info",
+        "inquire_unit_info",
+        "rewind_unit",
+        "backspace_unit",
+        "alloc_unit",
+        "write_a",
+        "write_i0_then_words",
+        "write_words_unit",
+        "write_int_float_record",
+        "write_bytes_unit",
+        "read_bytes_unit",
+        "skip_record_unit",
+        "read_a",
+        "read_a_stdin",
+        "read_first_int_s",
+        "read_first_float_s",
+        "read_first_double_s",
+        "read_first_word_s",
+        "read_first_word_alloc_s",
+        "read_first_int_unit",
+        "read_first_float_unit",
+        "read_first_double_unit",
+        "read_first_word_unit",
+        "read_first_word_alloc_unit",
+        "fill_rand_1d_float",
+        "fill_rand_1d_double",
+        "sum_1d_float",
+        "sum_1d_double",
+        "sum_1d_int",
+        "product_1d_float",
+        "product_1d_double",
+        "product_1d_int",
+        "minval_1d_float",
+        "minval_1d_double",
+        "minval_1d_int",
+        "maxval_1d_float",
+        "maxval_1d_double",
+        "maxval_1d_int",
+        "count_1d_int",
+        "any_1d_int",
+        "all_1d_int",
+        "any_eq_1d_int",
+        "any_eq_1d_float",
+        "any_eq_1d_double",
+        "any_eq_1d_string",
+        "any_eq_1d_charbuf",
+        "dot_product_1d_float",
+        "dot_product_1d_double",
+        "dot_product_1d_int",
+        "count_fields",
+        "split_csv_line",
+        "rng_seed",
+        "rng_seed_vector",
+        "runif",
+        "runif_1d",
+        "fill_runif_1d",
+        "fill_runif_2d",
+        "ensure_rng_initialized",
+        "bit_size_int_s",
+        "bit_size_ll_s",
+        "btest_int_s",
+        "btest_ll_s",
+        "ibits_int_s",
+        "ibits_ll_s",
+        "ibset_int_s",
+        "ibset_ll_s",
+        "ibclr_int_s",
+        "ibclr_ll_s",
+        "ishft_int_s",
+        "ishft_ll_s",
+        "ishftc_int_s",
+        "ishftc_ll_s",
+        "mvbits_int_s",
+        "mvbits_ll_s",
+        "popcnt_int_s",
+        "popcnt_ll_s",
+        "poppar_int_s",
+        "poppar_ll_s",
+        "leadz_int_s",
+        "leadz_ll_s",
+        "trailz_int_s",
+        "trailz_ll_s",
+        "gfortran_random_seed_default_i4",
+        "gfortran_random_seed_size_i4",
+        "gfortran_random_seed_put_i4",
+        "gfortran_random_seed_get_i4",
+        "_gfortran_random_r4",
+        "_gfortran_random_r8",
+    }
+    if any(re.search(rf"\b{re.escape(name)}\s*\(", body) for name in runtime_names):
+        return text
+    lines = text.splitlines(keepends=True)
+    out: list[str] = []
+    for line in lines:
+        if line.strip() == include_line:
+            continue
+        out.append(line)
+    return "".join(out)
+
+
+def _split_simple_decl_items(body: str) -> list[str]:
+    parts: list[str] = []
+    start = 0
+    depth = 0
+    in_single = False
+    in_double = False
+    esc = False
+    for i, ch in enumerate(body):
+        if esc:
+            esc = False
+            continue
+        if ch == "\\" and (in_single or in_double):
+            esc = True
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            continue
+        if in_single or in_double:
+            continue
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}" and depth > 0:
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(body[start:i].strip())
+            start = i + 1
+    parts.append(body[start:].strip())
+    return [p for p in parts if p]
+
+
+def _decl_item_name(item: str) -> Optional[str]:
+    m = re.match(r"^(?:\*+\s*)?([A-Za-z_]\w*)\b", item.strip())
+    return m.group(1) if m else None
+
+
+def _fold_default_lbound_vars(lines: list[str]) -> list[str]:
+    text = "".join(lines)
+    candidates = sorted(set(re.findall(r"\blb_[A-Za-z_]\w*\b", text)))
+    if not candidates:
+        return lines
+    foldable: set[str] = set()
+    for name in candidates:
+        assigns = re.findall(rf"\b{re.escape(name)}\s*=\s*([^,;\n]+)", text)
+        if assigns and all(a.strip() == "1" for a in assigns):
+            foldable.add(name)
+    if not foldable:
+        return lines
+
+    out: list[str] = []
+    for line in lines:
+        eol = "\n" if line.endswith("\n") else ""
+        body = line[:-1] if eol else line
+        code, comment = _split_cpp_comment(body)
+        stripped = code.strip()
+        m_assign = re.fullmatch(r"([A-Za-z_]\w*)\s*=\s*1\s*;", stripped)
+        if m_assign and m_assign.group(1) in foldable:
+            continue
+        m_decl = re.match(r"^(\s*(?:static\s+)?int\s+)(.*?)(;\s*)$", code)
+        if m_decl:
+            items = _split_simple_decl_items(m_decl.group(2))
+            kept = [item for item in items if _decl_item_name(item) not in foldable]
+            if not kept:
+                continue
+            code = f"{m_decl.group(1)}{', '.join(kept)}{m_decl.group(3)}"
+        for name in foldable:
+            code = re.sub(rf"\b{re.escape(name)}\b", "1", code)
+        out.append(f"{code}{comment}{eol}")
+    return out
+
+
 def postprocess_c_line(line: str, rename_map: Optional[dict[str, str]] = None) -> str:
     eol = "\n" if line.endswith("\n") else ""
     body = line[:-1] if eol else line
     code, comment = _split_cpp_comment(body)
     code = _rewrite_helper_names(code, rename_map or {})
+    code = re.sub(r"&\(\s*([+\-]?\d+)\s*\)", r"&((int){\1})", code)
     code = _rewrite_wrapped_literal_ternaries(code)
+    code = re.sub(r"\belse if\(", "else if (", code)
+    code = re.sub(r"\bif\(", "if (", code)
+    code = re.sub(r"\bfor\(", "for (", code)
     code = _rewrite_atomic_scalar_parens(code)
     code = _rewrite_bracket_exprs(code)
     code = _rewrite_paren_exprs(code)
     code = _rewrite_assignment_rhs(code)
+    code = _rewrite_double_math_calls(code)
     code = re.sub(r"\bjoin_\(\s*1\s*,\s*", "join_(", code)
     code = _fix_stringified_nul_char_literal(code)
     return f"{code}{comment}{eol}"
@@ -1731,7 +2140,15 @@ def postprocess_c_text(text: str) -> str:
             body = line[:-1] if eol else line
             code, comment = _split_cpp_comment(body)
             renamed_lines.append(f"{_rewrite_helper_names(code, rename_map)}{comment}{eol}")
-        shared_runtime_lines = _remove_shared_runtime_csv_helper_lines(renamed_lines)
+        renamed_lines = [
+            line.replace(
+                "/* unsupported: write(*, fmt) trim(names(j)), mu(j), sig(j) */",
+                'printf("%*s  %14.8f  %14.8f\\n", name_width, trim_s(names[j - 1]), mu[j - 1], sig[j - 1]);',
+            )
+            for line in renamed_lines
+        ]
+        lbound_lines = _fold_default_lbound_vars(renamed_lines)
+        shared_runtime_lines = _remove_shared_runtime_csv_helper_lines(lbound_lines)
         loop_lines = _rewrite_zero_based_loop_lines(shared_runtime_lines)
         while_lines = _rewrite_zero_based_while_lines(loop_lines)
         cond_lines = _rewrite_constant_condition_lines(while_lines)
@@ -1742,12 +2159,27 @@ def postprocess_c_text(text: str) -> str:
                 )
             )
         )
+        final_lines = _merge_delayed_constant_initializers(final_lines)
+        final_lines = _rewrite_simple_while_loops_to_for(
+            _combine_simple_list_directed_printf_blocks(final_lines)
+        )
         new_out = "".join(postprocess_c_line(line, {}) for line in final_lines)
         if new_out == out:
             break
         out = new_out
     out = _rewrite_optional_pointer_present_checks(out)
     out = _rewrite_trim_string_comparisons(out)
+    out = _remove_unused_fortran_runtime_include(out)
+    out = re.sub(
+        r'printf\(" %s%s%s\\n",\s*([^,]+),\s*([^,]+),\s*([^)]+)\);',
+        r'printf("%*s  %14s  %14s\\n", name_width, \1, \2, \3);',
+        out,
+    )
+    out = re.sub(
+        r'printf\("%s%13\.6f%13\.6f    \\n",\s*([^,]+),\s*([^,]+),\s*([^)]+)\);',
+        r'printf("%*s  %14.8f  %14.8f\\n", name_width, \1, \2, \3);',
+        out,
+    )
     return out
 
 

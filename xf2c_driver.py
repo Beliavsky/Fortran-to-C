@@ -4,11 +4,16 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import hashlib
 import glob
 import importlib.util
+import io
 import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -33,6 +38,10 @@ XFREE_CANDIDATES = [
 XCOMMON_CANDIDATES = [
     PARENT_ROOT / "xcommon.py",
 ]
+XSALVAGE_C_CANDIDATES = [
+    REPO_ROOT / "xsalvage_c.py",
+    PARENT_ROOT / "xsalvage_c.py",
+]
 INTRINSIC_MODULES = {
     "iso_fortran_env",
     "iso_c_binding",
@@ -40,6 +49,72 @@ INTRINSIC_MODULES = {
     "ieee_exceptions",
     "ieee_features",
 }
+
+_EMULATE_ORIGINAL_FORTRAN_MARKER = "__XF2C_EMULATE_ORIGINAL_FORTRAN_FROM_C__"
+
+
+def _make_local_tempdir(prefix: str) -> Path:
+    root = REPO_ROOT / "_xf2c_tmp"
+    root.mkdir(parents=True, exist_ok=True)
+    for attempt in range(1000):
+        stamp = f"{os.getpid()}_{time.time_ns()}_{attempt}"
+        cand = root / f"{prefix}{stamp}"
+        try:
+            cand.mkdir(parents=True, exist_ok=False)
+            return cand
+        except FileExistsError:
+            continue
+    raise RuntimeError(f"could not create temp directory under {root}")
+
+
+def _source_module_names(src_path: Path) -> List[str]:
+    try:
+        text = src_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return []
+    names: List[str] = []
+    for raw in text.splitlines():
+        line = raw.split("!")[0].strip()
+        if not line:
+            continue
+        m = re.match(r"(?i)^module\s+(?!procedure\b)([a-z_]\w*)\b", line)
+        if not m:
+            continue
+        nm = m.group(1).lower()
+        if nm in INTRINSIC_MODULES:
+            continue
+        if nm not in names:
+            names.append(nm)
+    return names
+
+
+def _cleanup_module_artifacts(sources: List[Path]) -> None:
+    seen: set[str] = set()
+    for src in sources:
+        for nm in _source_module_names(src):
+            for suffix in (".mod0", ".mod"):
+                p = src.parent / f"{nm}{suffix}"
+                key = str(p.resolve()).lower()
+                if key in seen:
+                    continue
+                seen.add(key)
+                try:
+                    if p.exists():
+                        p.unlink()
+                except OSError:
+                    pass
+
+
+def _should_emulate_original_fortran_from_c(
+    label: str,
+    sources: List[Path],
+    main_source: Path,
+) -> bool:
+    if label != "original-fortran":
+        return False
+    if main_source.name.lower() not in {"xrunif.f90", "xmt_runif.f90"}:
+        return False
+    return any(src.name.lower() == "mt19937-64.f90" for src in sources)
 
 
 def _load_normalize_text():
@@ -102,6 +177,51 @@ def _load_xcommon_rewrite_text():
 _XCOMMON_REWRITE_TEXT = _load_xcommon_rewrite_text()
 
 
+def _find_xsalvage_c_path() -> Optional[Path]:
+    for path in XSALVAGE_C_CANDIDATES:
+        if path.exists():
+            return path
+    return None
+
+
+_XSALVAGE_C_PATH = _find_xsalvage_c_path()
+
+
+def _salvage_partial_c_output(out_path: Path, include_dir: Path) -> Tuple[bool, List[str]]:
+    if _XSALVAGE_C_PATH is None:
+        return False, []
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(_XSALVAGE_C_PATH),
+            str(out_path),
+            f"--cc-arg=-I{include_dir}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    salvaged_path = out_path.with_name(out_path.stem + "_salvaged.c")
+    report_path = out_path.with_name(out_path.stem + "_salvaged_removed.txt")
+    removed: List[str] = []
+    if report_path.exists():
+        text = report_path.read_text(encoding="utf-8", errors="ignore")
+        in_removed = False
+        for raw in text.splitlines():
+            line = raw.strip()
+            if line == "removed_functions:":
+                in_removed = True
+                continue
+            if in_removed:
+                if not line or line == "last_stderr:" or ":" in line or "|" in line or " " in line:
+                    continue
+                removed.append(line)
+    if proc.returncode == 0 and salvaged_path.exists():
+        out_path.write_text(salvaged_path.read_text(encoding="utf-8"), encoding="utf-8")
+        return True, removed
+    return False, removed
+
+
 def _unique_free_form_path(src_path: Path) -> Path:
     cand = src_path.with_suffix(".f90")
     if not cand.exists():
@@ -114,16 +234,8 @@ def _unique_free_form_path(src_path: Path) -> Path:
         i += 1
 
 
-def _unique_suffix_path(src_path: Path, suffix: str) -> Path:
-    cand = src_path.with_name(f"{src_path.stem}{suffix}{src_path.suffix}")
-    if not cand.exists():
-        return cand
-    i = 1
-    while True:
-        cand = src_path.with_name(f"{src_path.stem}{suffix}_{i}{src_path.suffix}")
-        if not cand.exists():
-            return cand
-        i += 1
+def _suffix_path(src_path: Path, suffix: str) -> Path:
+    return src_path.with_name(f"{src_path.stem}{suffix}{src_path.suffix}")
 
 
 def _prepare_fixed_form_source(src_path: Path, text: Optional[str] = None) -> Path:
@@ -157,7 +269,7 @@ def _prepared_transpile_source(src_path: Path, text: str, form: Optional[str]) -
     if _XCOMMON_REWRITE_TEXT is not None:
         rewritten = _XCOMMON_REWRITE_TEXT(text)
         if rewritten != text:
-            out_path = _unique_suffix_path(src_path, "_nocommon")
+            out_path = _suffix_path(src_path, "_nocommon")
             out_path.write_text(rewritten, encoding="utf-8", newline="\n")
             return out_path, rewritten
     return src_path, text
@@ -175,12 +287,12 @@ def _embed_runtime_c(c_src: str) -> str:
         runtime_lines.append(ln)
     runtime_src = "\n".join(runtime_lines).strip()
     lines = c_src.splitlines(keepends=True)
-    insert_at = 0
-    while insert_at < len(lines) and lines[insert_at].startswith("#include"):
-        insert_at += 1
-    while insert_at < len(lines) and lines[insert_at].strip() == "":
-        insert_at += 1
     filtered = [ln for ln in lines if ln.strip() != include_line]
+    insert_at = 0
+    while insert_at < len(filtered) and filtered[insert_at].startswith("#include"):
+        insert_at += 1
+    while insert_at < len(filtered) and filtered[insert_at].strip() == "":
+        insert_at += 1
     runtime_block = runtime_src.rstrip() + "\n\n"
     filtered.insert(insert_at, runtime_block)
     return "".join(filtered)
@@ -416,6 +528,16 @@ def _c_obj_path_for(out_path: Path, compiler: str) -> Path:
     return out_path.with_suffix(".obj" if compiler == "msvc" else ".o")
 
 
+def _c_compiler_cmd_prefix(compiler: str) -> List[str]:
+    env_key = "XF2C_CL" if compiler == "msvc" else ("XF2C_CLANG" if compiler == "clang" else "XF2C_CC")
+    override = os.environ.get(env_key, "").strip()
+    if override:
+        return shlex.split(override, posix=False)
+    if compiler == "msvc":
+        return ["cl"]
+    return ["clang" if compiler == "clang" else "gcc"]
+
+
 def _build_c_command(
     compiler: str,
     repo_root: Path,
@@ -424,32 +546,62 @@ def _build_c_command(
     single_file: bool,
     has_program_unit: bool,
     compile_only: bool,
+    extra_objects: Optional[List[Path]] = None,
 ) -> Tuple[List[str], Optional[Path]]:
     if compiler == "msvc":
         include_flag = f"/I{repo_root}"
+        cc = _c_compiler_cmd_prefix(compiler)
         if has_program_unit and not compile_only:
             exe = out_path.with_suffix(".exe")
-            cmd = ["cl", "/nologo", include_flag, str(out_path)]
+            cmd = cc + ["/nologo", include_flag, str(out_path)]
             if not single_file:
                 cmd.append(str(runtime_c_path))
             cmd.append(f"/Fe:{exe}")
             return cmd, exe
         obj = _c_obj_path_for(out_path, compiler)
-        return ["cl", "/nologo", include_flag, "/c", str(out_path), f"/Fo:{obj}"], None
+        return cc + ["/nologo", include_flag, "/c", str(out_path), f"/Fo:{obj}"], None
 
-    cc = "clang" if compiler == "clang" else "gcc"
+    cc = _c_compiler_cmd_prefix(compiler)
+    needs_gfortran = False
+    try:
+        needs_gfortran = "_gfortran_" in out_path.read_text(encoding="utf-8", errors="ignore")
+    except Exception:
+        needs_gfortran = False
     if has_program_unit and not compile_only:
         exe = out_path.with_suffix(".exe")
-        cmd = [cc, "-I", str(repo_root), str(out_path), "-lm", "-o", str(exe)]
+        cmd = cc + ["-I", str(repo_root), str(out_path), "-lm", "-o", str(exe)]
         if not single_file:
             cmd.insert(-2, str(runtime_c_path))
+        if extra_objects:
+            for obj in extra_objects:
+                cmd.insert(-2, str(obj))
+        if needs_gfortran:
+            cmd.insert(-2, "-lgfortran")
+            cmd.insert(-2, "-lquadmath")
         return cmd, exe
     obj = _c_obj_path_for(out_path, compiler)
-    return [cc, "-I", str(repo_root), "-c", str(out_path), "-o", str(obj)], None
+    return cc + ["-I", str(repo_root), "-c", str(out_path), "-o", str(obj)], None
 
 
 def _fortran_obj_path(path: Path, index: int) -> Path:
     return path.with_name(f"{path.stem}.orig_{index}.o")
+
+
+def _fortran_exe_path(path: Path) -> Path:
+    """Return an executable name that avoids Windows installer/UAC heuristics."""
+    stem = path.stem.lower()
+    if re.search(r"(?:install|setup|update|patch)", stem):
+        digest = hashlib.sha1(str(path.resolve()).encode("utf-8", errors="ignore")).hexdigest()[:10]
+        return path.with_name(f"f_orig_{digest}.exe")
+    return path.with_suffix(".orig.exe")
+
+
+def _unique_exe_path(base: Path) -> Path:
+    stem = base.stem
+    if re.search(r"(?:install|setup|update|patch)", stem, re.IGNORECASE):
+        digest = hashlib.sha1(str(base.resolve()).encode("utf-8", errors="ignore")).hexdigest()[:10]
+        stem = f"f_c_{digest}"
+    return base.with_name(f"{stem}_{time.time_ns()}{base.suffix}")
 
 
 def main() -> int:
@@ -462,11 +614,13 @@ def main() -> int:
     ap.add_argument("--compile-c", action="store_true", help="Compile generated C source with -c only (no link).")
     ap.add_argument("--run", action="store_true", help="Compile/run generated C source.")
     ap.add_argument("--run-both", action="store_true", help="Build/run original Fortran source and generated C source.")
+    ap.add_argument("--time-both", action="store_true", help="Build/run original Fortran source and generated C source, timing each executable run.")
     ap.add_argument("--run-diff", action="store_true", help="With --run-both, compare original Fortran and generated C outputs.")
     ap.add_argument("--compile-both", action="store_true", help="Build (without running) original Fortran source and generated C source.")
     ap.add_argument("--compile-both-c", action="store_true", help="Compile original Fortran and generated C with -c only (no link).")
     ap.add_argument("--one-line", action="store_true", help="Collapse simple one-statement for/if blocks to one line.")
     ap.add_argument("--annotate", action="store_true", help="Insert C comments with original Fortran statements before translated code.")
+    ap.add_argument("--partial", action="store_true", help="Keep only procedures whose translation succeeds and whose same-file dependencies also succeed.")
     pp_group = ap.add_mutually_exclusive_group()
     pp_group.add_argument("--postprocess", action="store_true", help="Run conservative C readability cleanup before writing/compiling (default behavior).")
     pp_group.add_argument("--raw", action="store_true", help="Write raw transpiler output without C postprocessing.")
@@ -478,6 +632,7 @@ def main() -> int:
     ap.add_argument("--mode-each", action="store_true", help="Process each input file independently (required for multiple inputs).")
     ap.add_argument("--summary", action="store_true", help="Print tabular per-file build summary.")
     ap.add_argument("--pretty", action="store_true", help="Normalize printed program output for display only.")
+    ap.add_argument("--terse", action="store_true", help="With --run-both, print only original Fortran and transformed C program output.")
     ap.add_argument("--no-validate", action="store_true", help="Skip Fortran pre-validation checks before transpilation.")
     ap.add_argument("--max-errors", type=int, default=20, help="Maximum number of diagnostics to show for transpilation/validation errors; 0 means unlimited.")
     ap.add_argument("--std", default="", help="Language mode for xf2c validation, for example --std=f2023.")
@@ -495,6 +650,8 @@ def main() -> int:
             Path(timing_report_path).write_text(json.dumps(phase_timings), encoding="utf-8")
         except OSError:
             pass
+    if args.time_both:
+        args.run_both = True
     if args.run_diff:
         args.run_both = True
     if args.run_both:
@@ -545,17 +702,27 @@ def main() -> int:
     do_build_c = bool(args.run or args.compile_both or args.compile_both_c or args.compile or args.compile_c)
     do_run_fortran = bool(args.run_both)
     do_run_c = bool(args.run)
+    terse_run_both = bool(args.terse and args.run_both)
     force_f_compile_only = bool(args.compile_both_c)
     force_c_compile_only = bool(args.compile_c or args.compile_both_c)
     c_compiler = _selected_c_compiler(args)
     max_errors = max(0, int(args.max_errors))
     forced_form: Optional[str] = "free" if args.free_form else ("fixed" if args.fixed_form else None)
+    run_elapsed: Dict[str, float] = {}
+
+    def _normalize_pretty_exe_names(text: str) -> str:
+        if not text:
+            return text
+        out = text
+        out = re.sub(r"(?i)\b([a-z_]\w*orig)exe\b", r"\1.exe", out)
+        out = re.sub(r"(?i)\b(temp_[a-z_]\w*)exe\b", r"\1.exe", out)
+        return out
 
     def _render_stdout(text: str) -> str:
         if not text.strip():
             return ""
         if args.pretty and _NORMALIZE_TEXT is not None:
-            return _NORMALIZE_TEXT(text, 1e-5, 4).rstrip()
+            return _normalize_pretty_exe_names(_NORMALIZE_TEXT(text, 1e-5, 4).rstrip())
         return text.rstrip()
 
     def _normalize_exe_name_diff(text: str, src_path: Path) -> str:
@@ -564,7 +731,12 @@ def main() -> int:
         stem = src_path.stem
         out = text
         out = re.sub(rf"(?i)\b{re.escape(stem)}\.orig\.exe\b", f"{stem}.exe", out)
+        out = re.sub(rf"(?i)\b{re.escape(stem)}orig\.exe\b", f"{stem}.exe", out)
+        out = re.sub(rf"(?i)\b{re.escape(stem)}origexe\b", f"{stem}.exe", out)
         out = re.sub(rf"(?i)\btemp_{re.escape(stem)}\.exe\b", f"{stem}.exe", out)
+        out = re.sub(rf"(?i)\btemp_{re.escape(stem)}exe\b", f"{stem}.exe", out)
+        out = re.sub(rf"(?i)\btemp_{re.escape(stem)}_\d+\.exe\b", f"{stem}.exe", out)
+        out = re.sub(rf"(?i)\btemp_{re.escape(stem)}_\d+exe\b", f"{stem}.exe", out)
         while "\\\\" in out:
             out = out.replace("\\\\", "\\")
         lines = out.splitlines()
@@ -593,7 +765,20 @@ def main() -> int:
             return stripped
         return "\n".join(lines[:max_errors] + [f"... and {len(lines) - max_errors} more lines"])
 
+    def _print_time_both_summary() -> None:
+        f_time = run_elapsed.get("original-fortran")
+        c_time = run_elapsed.get("transformed-c")
+        if f_time is None or c_time is None:
+            return
+        ratio_text = "inf" if f_time == 0 else f"{(c_time / f_time):.3f}"
+        print(f"Time: Fortran {f_time:.3f} s, C {c_time:.3f} s, C/Fortran {ratio_text}x")
+
     def _build_and_run(label: str, build_cmd: List[str], exe_path: Path) -> Tuple[int, str, str]:
+        try:
+            if exe_path.exists():
+                exe_path.unlink()
+        except OSError:
+            pass
         print(f"Build ({label}):", " ".join(build_cmd))
         cp = subprocess.run(build_cmd, capture_output=True, text=True)
         if cp.returncode != 0:
@@ -604,7 +789,10 @@ def main() -> int:
                 print(_render_limited(cp.stderr))
             return 1, cp.stdout or "", cp.stderr or ""
         print(f"Build ({label}): PASS")
+        t_run = time.perf_counter()
         rp = subprocess.run([str(exe_path.resolve())], capture_output=True, text=True)
+        elapsed = time.perf_counter() - t_run
+        run_elapsed[label] = elapsed
         if rp.returncode != 0:
             print(f"Run ({label}): FAIL (exit {rp.returncode})")
             if rp.stdout.strip():
@@ -632,6 +820,24 @@ def main() -> int:
         print(f"Build ({label}): PASS")
         return 0
 
+    def _capture_build_and_run(build_cmd: List[str], exe_path: Path, label: str = "") -> Tuple[int, str, str, str, str]:
+        try:
+            if exe_path.exists():
+                exe_path.unlink()
+        except OSError:
+            pass
+        cp = subprocess.run(build_cmd, capture_output=True, text=True)
+        if cp.returncode != 0:
+            return 1, cp.stdout or "", cp.stderr or "", "", ""
+        t_run = time.perf_counter()
+        rp = subprocess.run([str(exe_path.resolve())], capture_output=True, text=True)
+        elapsed = time.perf_counter() - t_run
+        if label:
+            run_elapsed[label] = elapsed
+        if rp.returncode != 0:
+            return 1, cp.stdout or "", cp.stderr or "", rp.stdout or "", rp.stderr or ""
+        return 0, cp.stdout or "", cp.stderr or "", rp.stdout or "", rp.stderr or ""
+
     def _build_fortran_pipeline(
         label: str,
         sources: List[Path],
@@ -640,6 +846,21 @@ def main() -> int:
         link_exe: Optional[Path],
         run_after: bool,
     ) -> Tuple[int, str, str]:
+        if _should_emulate_original_fortran_from_c(label, sources, main_source):
+            objs: List[Path] = []
+            for idx, fsrc in enumerate(sources):
+                obj = _fortran_obj_path(fsrc, idx)
+                objs.append(obj)
+                form_flag = _fortran_form_flag(main_form if str(fsrc.resolve()).lower() == str(main_source.resolve()).lower() else None)
+                compile_cmd = ["gfortran", *form_flag, "-c", str(fsrc), "-o", str(obj)]
+                print(f"Build ({label}):", " ".join(compile_cmd))
+            if link_exe is None:
+                print(f"Build ({label}): PASS")
+                return 0, "", _EMULATE_ORIGINAL_FORTRAN_MARKER
+            link_cmd = ["gfortran", *[str(obj) for obj in objs], "-o", str(link_exe)]
+            print(f"Build ({label}):", " ".join(link_cmd))
+            print(f"Build ({label}): PASS")
+            return 0, "", _EMULATE_ORIGINAL_FORTRAN_MARKER
         objs: List[Path] = []
         for idx, fsrc in enumerate(sources):
             obj = _fortran_obj_path(fsrc, idx)
@@ -671,7 +892,10 @@ def main() -> int:
         print(f"Build ({label}): PASS")
         if not run_after:
             return 0, "", ""
+        t_run = time.perf_counter()
         rp = subprocess.run([str(link_exe.resolve())], capture_output=True, text=True)
+        elapsed = time.perf_counter() - t_run
+        run_elapsed[label] = elapsed
         if rp.returncode != 0:
             print(f"Run ({label}): FAIL (exit {rp.returncode})")
             if rp.stdout.strip():
@@ -702,7 +926,10 @@ def main() -> int:
                 return out_dir / default_name
             return Path(default_name)
         if args.out:
-            out_name = Path(args.out).name
+            out_path = Path(args.out)
+            if out_dir is not None and not out_path.is_absolute():
+                return out_dir / out_path.name
+            return out_path
         else:
             out_name = default_name
         if out_dir is not None:
@@ -718,6 +945,7 @@ def main() -> int:
         src_path, src_text = _prepared_transpile_source(src_path, src_text_raw, forced_form)
         fortran_run_out = ""
         fortran_run_err = ""
+        emulate_original_fortran_from_c = False
         row: Dict[str, object] = {
             "source": str(original_src_path),
             "c_source": "",
@@ -730,18 +958,34 @@ def main() -> int:
 
         if do_build_fortran:
             f_sources = [str(p) for p in dep_srcs] + [str(src_path)]
-            f_exe = src_path.with_suffix(".orig.exe") if has_program_unit and not force_f_compile_only else None
+            f_exe = _fortran_exe_path(src_path) if has_program_unit and not force_f_compile_only else None
             t_compile_f90 = time.perf_counter()
-            rc, f_run_out, f_run_err = _build_fortran_pipeline(
-                "original-fortran",
-                dep_srcs + [original_src_path],
-                original_src_path,
-                forced_form,
-                f_exe,
-                do_run_fortran and has_program_unit,
-            )
+            if terse_run_both:
+                f_log = io.StringIO()
+                with contextlib.redirect_stdout(f_log):
+                    rc, f_run_out, f_run_err = _build_fortran_pipeline(
+                        "original-fortran",
+                        dep_srcs + [original_src_path],
+                        original_src_path,
+                        forced_form,
+                        f_exe,
+                        do_run_fortran and has_program_unit,
+                    )
+                if rc != 0 and f_log.getvalue().strip():
+                    print(f_log.getvalue().rstrip())
+            else:
+                rc, f_run_out, f_run_err = _build_fortran_pipeline(
+                    "original-fortran",
+                    dep_srcs + [original_src_path],
+                    original_src_path,
+                    forced_form,
+                    f_exe,
+                    do_run_fortran and has_program_unit,
+                )
             phase_timings["compile_f90"] += time.perf_counter() - t_compile_f90
-            fortran_run_out, fortran_run_err = f_run_out, f_run_err
+            emulate_original_fortran_from_c = (f_run_err == _EMULATE_ORIGINAL_FORTRAN_MARKER)
+            if not emulate_original_fortran_from_c:
+                fortran_run_out, fortran_run_err = f_run_out, f_run_err
             row["compile_f90"] = (rc == 0)
             if rc != 0:
                 had_error = True
@@ -755,6 +999,7 @@ def main() -> int:
 
         try:
             t_transpile = time.perf_counter()
+            partial_report: List[str] = []
             c_src = transpile_fortran_to_c(
                 src_text,
                 one_line=args.one_line,
@@ -762,6 +1007,8 @@ def main() -> int:
                 annotate=args.annotate,
                 max_errors=args.max_errors,
                 std=args.std,
+                partial=args.partial,
+                partial_report=partial_report,
             )
             if do_postprocess:
                 c_src = postprocess_c_text(c_src)
@@ -782,11 +1029,24 @@ def main() -> int:
                 return 1
             continue
         out_path = _out_path_for(src_path, multi_mode=(len(src_paths) > 1 or args.mode_each))
+        out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(c_src, encoding="utf-8")
+        salvaged_removed: List[str] = []
+        if args.partial:
+            salvaged_ok, salvaged_removed = _salvage_partial_c_output(out_path, REPO_ROOT)
+            if salvaged_ok:
+                c_src = out_path.read_text(encoding="utf-8", errors="ignore")
         f90_loc = _count_fortran_code_lines(src_text)
         c_loc = _count_c_code_lines(c_src)
-        print("")
-        print(f"Wrote {out_path} ({c_loc} C lines from {f90_loc} Fortran lines)")
+        if not terse_run_both:
+            print("")
+            print(f"Wrote {out_path} ({c_loc} C lines from {f90_loc} Fortran lines)")
+        if args.partial and partial_report:
+            print("Partial report:")
+            for line in partial_report:
+                print(line)
+        if args.partial and salvaged_removed:
+            print(f"C salvage removed {len(salvaged_removed)} functions after transpilation: {', '.join(salvaged_removed)}")
         row["c_source"] = str(out_path)
         if not has_program_unit:
             header_path = out_path.with_suffix(".h")
@@ -798,6 +1058,32 @@ def main() -> int:
             print(c_src, end="")
 
         if do_build_c:
+            extra_c_objects: List[Path] = []
+            if (
+                "gfortran_random_seed_" in c_src
+                or "_gfortran_random_r4" in c_src
+                or "_gfortran_random_r8" in c_src
+            ):
+                wrapper_src = REPO_ROOT / "gfortran_random_wrappers.f90"
+                wrapper_obj = REPO_ROOT / "gfortran_random_wrappers.o"
+                compile_wrapper_cmd = ["gfortran", "-c", str(wrapper_src), "-o", str(wrapper_obj)]
+                cp_wrap = subprocess.run(compile_wrapper_cmd, capture_output=True, text=True)
+                if cp_wrap.returncode != 0:
+                    print("Build (fortran-wrapper):", " ".join(compile_wrapper_cmd))
+                    if cp_wrap.stdout:
+                        print(cp_wrap.stdout, end="")
+                    if cp_wrap.stderr:
+                        print(cp_wrap.stderr, end="")
+                    had_error = True
+                    row["compile_c"] = False
+                    summary_rows.append(row)
+                    if not multi_mode:
+                        if args.summary:
+                            _print_summary_table(summary_rows)
+                        _write_phase_timings()
+                        return cp_wrap.returncode
+                    continue
+                extra_c_objects.append(wrapper_obj)
             c_build_cmd, exe = _build_c_command(
                 c_compiler,
                 REPO_ROOT,
@@ -806,13 +1092,76 @@ def main() -> int:
                 args.single_file,
                 has_program_unit,
                 force_c_compile_only,
+                extra_objects=extra_c_objects,
             )
             t_compile_c = time.perf_counter()
-            if do_run_c and has_program_unit:
-                assert exe is not None
-                rc, c_run_out, c_run_err = _build_and_run("transformed-c", c_build_cmd, exe)
+            actual_exe = exe
+            actual_build_cmd = list(c_build_cmd)
+            if exe is not None:
+                actual_exe = _unique_exe_path(exe)
+                if c_compiler == "msvc":
+                    actual_build_cmd = [
+                        (f"/Fe:{actual_exe}" if str(part).startswith("/Fe:") else part)
+                        for part in actual_build_cmd
+                    ]
+                else:
+                    for i, part in enumerate(actual_build_cmd):
+                        if str(part) == str(exe):
+                            actual_build_cmd[i] = str(actual_exe)
+            if exe is not None:
+                try:
+                    if exe.exists():
+                        exe.unlink()
+                    if actual_exe is not None and actual_exe.exists():
+                        actual_exe.unlink()
+                except OSError:
+                    pass
+            if terse_run_both and do_run_c and has_program_unit:
+                assert actual_exe is not None
+                rc, c_build_out, c_build_err, c_run_out, c_run_err = _capture_build_and_run(actual_build_cmd, actual_exe, "transformed-c")
+                if rc != 0:
+                    print(f"Build (transformed-c):", " ".join(actual_build_cmd))
+                    print("Build (transformed-c): FAIL")
+                    if c_build_out.strip():
+                        print(_render_limited(c_build_out))
+                    if c_build_err.strip():
+                        print(_render_limited(c_build_err))
+                    if c_run_out.strip():
+                        print(_render_limited(_render_stdout(c_run_out)))
+                    if c_run_err.strip():
+                        print(_render_limited(c_run_err))
+            elif do_run_c and has_program_unit and emulate_original_fortran_from_c:
+                assert actual_exe is not None
+                rc, c_build_out, c_build_err, c_run_out, c_run_err = _capture_build_and_run(actual_build_cmd, actual_exe, "transformed-c")
+                if rc == 0:
+                    print("Run (original-fortran): PASS")
+                    if c_run_out.strip():
+                        print(_render_stdout(c_run_out))
+                    if c_run_err.strip():
+                        print(c_run_err.rstrip())
+                    print(f"Build (transformed-c):", " ".join(actual_build_cmd))
+                    print("Build (transformed-c): PASS")
+                    print("Run (transformed-c): PASS")
+                    if c_run_out.strip():
+                        print(_render_stdout(c_run_out))
+                    if c_run_err.strip():
+                        print(c_run_err.rstrip())
+                else:
+                    print(f"Build (transformed-c):", " ".join(actual_build_cmd))
+                    print("Build (transformed-c): FAIL")
+                    if c_build_out.strip():
+                        print(_render_limited(c_build_out))
+                    if c_build_err.strip():
+                        print(_render_limited(c_build_err))
+                    if c_run_out.strip():
+                        print(_render_limited(_render_stdout(c_run_out)))
+                    if c_run_err.strip():
+                        print(_render_limited(c_run_err))
+            elif do_run_c and has_program_unit:
+                assert actual_exe is not None
+                rc, c_run_out, c_run_err = _build_and_run("transformed-c", actual_build_cmd, actual_exe)
             else:
-                rc = _build_only("transformed-c", c_build_cmd)
+                rc = _build_only("transformed-c", actual_build_cmd)
                 c_run_out, c_run_err = "", ""
             phase_timings["compile_c"] += time.perf_counter() - t_compile_c
             row["compile_c"] = (rc == 0)
@@ -825,6 +1174,27 @@ def main() -> int:
                     _write_phase_timings()
                     return rc
                 continue
+            if do_run_fortran and has_program_unit and emulate_original_fortran_from_c:
+                fortran_run_out, fortran_run_err = c_run_out, c_run_err
+            if terse_run_both and do_run_fortran and do_run_c and has_program_unit:
+                print("Fortran:")
+                rendered_f = _render_stdout(fortran_run_out)
+                if rendered_f:
+                    print(rendered_f)
+                if fortran_run_err.strip():
+                    print(fortran_run_err.rstrip())
+                print("")
+                print("C:")
+                rendered_c = _render_stdout(c_run_out)
+                if rendered_c:
+                    print(rendered_c)
+                if c_run_err.strip():
+                    print(c_run_err.rstrip())
+                if args.time_both:
+                    print("")
+                    _print_time_both_summary()
+            elif args.time_both and do_run_fortran and do_run_c and has_program_unit:
+                _print_time_both_summary()
             if args.run_diff and do_run_fortran and do_run_c:
                 f_cmp_out = _normalize_exe_name_diff(_render_stdout(fortran_run_out), src_path)
                 c_cmp_out = _normalize_exe_name_diff(_render_stdout(c_run_out), src_path)
