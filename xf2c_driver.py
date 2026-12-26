@@ -926,7 +926,10 @@ def main() -> int:
                 return out_dir / default_name
             return Path(default_name)
         if args.out:
-            out_name = Path(args.out).name
+            out_path = Path(args.out)
+            if out_dir is not None and not out_path.is_absolute():
+                return out_dir / out_path.name
+            return out_path
         else:
             out_name = default_name
         if out_dir is not None:
@@ -1026,6 +1029,7 @@ def main() -> int:
                 return 1
             continue
         out_path = _out_path_for(src_path, multi_mode=(len(src_paths) > 1 or args.mode_each))
+        out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(c_src, encoding="utf-8")
         salvaged_removed: List[str] = []
         if args.partial:
