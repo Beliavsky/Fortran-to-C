@@ -2581,9 +2581,6 @@ def _emit_list_directed_scalar_printf(
                     f"{raw_name_el}({', '.join(elem_args)})",
                     vars_map,
                     real_type,
-                    byref_scalars,
-                    assumed_extents,
-                    proc_arg_extent_names,
                 )
                 for decl in elem_setup:
                     out.append(decl)
@@ -21271,7 +21268,20 @@ def _transpile_unit(
                 get_c = _convert_expr(get_raw, vars_map, real_type, byref_scalars, assumed_extents, proc_arg_extent_names)
                 get_sig = _infer_actual_signature(get_raw, vars_map, real_type)
                 get_extent = "1"
-                if get_sig[1]:
+                # (Its extent as PUT finds it, which knows the size of an
+                # allocatable array; else from its declared dimensions.)
+                get_view = _rewrite_rank1_view_expr(
+                    get_raw,
+                    "g_fill",
+                    vars_map,
+                    real_type,
+                    byref_scalars,
+                    assumed_extents,
+                    proc_arg_extent_names,
+                )
+                if get_view is not None:
+                    get_extent = get_view[1]
+                elif get_sig[1]:
                     gv = vars_map.get(get_raw.lower())
                     if gv is not None and gv.is_array:
                         get_extent = _dim_product_expr(gv.dim or "1", vars_map, real_type, byref_scalars, assumed_extents)

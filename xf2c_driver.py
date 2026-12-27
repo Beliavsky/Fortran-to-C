@@ -33,9 +33,11 @@ XNORMALIZE_CANDIDATES = [
     Path(r"c:\python\code\xnormalize.py"),
 ]
 XFREE_CANDIDATES = [
+    REPO_ROOT / "xfree.py",
     PARENT_ROOT / "xfree.py",
 ]
 XCOMMON_CANDIDATES = [
+    REPO_ROOT / "xcommon.py",
     PARENT_ROOT / "xcommon.py",
 ]
 XSALVAGE_C_CANDIDATES = [

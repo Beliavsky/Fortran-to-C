@@ -9,3 +9,10 @@ temp_*.exe
 temp_*.obj
 *.orig.exe
 stream.bin
+temp_*.h
+.pytest_cache/
+# Files the test programs write
+squares.txt
+numbers.txt
+demo_inquire.txt
+xread_first_word_fixed_char.txt

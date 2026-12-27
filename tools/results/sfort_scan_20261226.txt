@@ -1,0 +1,125 @@
+module_public_intrinsic	xf2c	xf2c	module_public_intrinsic.f90: line 5: unrecognized statement: intrinsic :: abs, achar	e_module_public_intrinsic.f90: line 9: unrecognized statement: intrinsic :: abs, achar
+complex16_io	xf2c	xf2c	complex16_io.f90: line 9: unrecognized statement: namelist /nl/ z, y	e_complex16_io.f90: line 12: unrecognized statement: namelist /nl/ z, y
+io_modes_output	crash	crash	FAIL (exit 3221225477)	FAIL (exit 3221225477)
+unformatted_io	C	C	implicit declaration of function 'all'; did you mean 'atoll'? [-Wimplicit-function-declaration]	implicit declaration of function 'all'; did you mean 'atoll'? [-Wimplicit-function-declaration]
+class_star_ptr_target_dummy	xf2c	xf2c	class_star_ptr_target_dummy.f90: line 27: unrecognized statement: select type (d => c%sp)	e_class_star_ptr_target_dummy.f90: line 31: unrecognized statement: select type (d => c%sp)
+generic_in_dummy_bounds	ok	ok		
+recursive_alloc_component_deep	C	C	unknown type name 'node_t'	unknown type name 'node_t'
+generic_nonelemental_first	ok	ok		
+value_dummies	xf2c	C	value_dummies.f90: line 45: unrecognized statement: value :: i, z	assignment of member 'x' in read-only object
+pointer_struct_array_dummy	xf2c	xf2c	pointer_struct_array_dummy.f90: Implicit-none validation failed:	e_pointer_struct_array_dummy.f90: Implicit-none validation failed:
+open_mode_specifiers	crash	crash	FAIL (exit 1)	FAIL (exit 1)
+feature_empty_arrays	differs	differs	expected 1 lines, got 0	expected 1 lines, got 0
+external_pointer_component	xf2c	xf2c	external_pointer_component.f90: Implicit-none validation failed:	e_external_pointer_component.f90: Implicit-none validation failed:
+external_unreferenced	ok	ok		
+backend_save_common	xf2c	differs	backend_save_common_nocommon.f90: line 16: unrecognized statement: save	line 1: token 1: expected '7', got '0'
+old_style_initialization	C	C	expected '=', ',', ';', 'asm' or '__attribute__' before '/' token	invalid initializer
+feature_popcnt	C	xf2c		e_feature_popcnt.f90: Implicit-none validation failed:
+char_pointer_deferred_dummies	xf2c	xf2c	char_pointer_deferred_dummies.f90: line 20: unrecognized statement: select type (d => data)	e_char_pointer_deferred_dummies.f90: line 30: unrecognized statement: select type (d => data)
+collatz	ok	ok		
+inquiry_sections	C	C	expected ']' before ',' token	expected ']' before ',' token
+backend_leading_zero	ok	ok		
+backend_newunit_unused	crash	crash	FAIL (exit 1)	FAIL (exit 1)
+backend_named_constants	C	xf2c	incompatible type for argument 1 of 'show'	e_backend_named_constants.f90: Implicit-none validation failed:
+feature_forall	ok	ok		
+boz_bit_intrinsics	xf2c	xf2c	boz_bit_intrinsics.f90: Implicit-none validation failed:	e_boz_bit_intrinsics.f90: Implicit-none validation failed:
+feature_deferred_char_arr2	C	C	expected expression before ':' token	expected expression before ':' token
+bessel_keywords	xf2c	xf2c	bessel_keywords.f90: Implicit-none validation failed:	e_bessel_keywords.f90: Implicit-none validation failed:
+dummy_function_changes_argument	C	C	passing argument 1 of 'next' makes pointer from integer without a cast [-Wint-conversion]	passing argument 1 of 'func' makes pointer from integer without a cast [-Wint-conversion]
+feature_char_ptr	differs	differs	expected 1 lines, got 0	expected 1 lines, got 0
+dummy_bound_local_parameter	xf2c	ok	dummy_bound_local_parameter.f90: line 5: unrecognized statement: parameter (n=4)	
+complex_part_contexts	xf2c	xf2c	complex_part_contexts.f90: line 14: unrecognized statement: do concurrent (i = 1:5)	e_complex_part_contexts.f90: line 18: unrecognized statement: do concurrent (i = 1:5)
+backend_spaced_products	C	C	invalid initializer	invalid initializer
+struct_section_values	C	C	implicit declaration of function 'pack' [-Wimplicit-function-declaration]	implicit declaration of function 'pack' [-Wimplicit-function-declaration]
+do_concurrent_local	xf2c	xf2c	do_concurrent_local.f90: line 27: unrecognized statement: do concurrent (i = 1:3) local_init(w)	e_do_concurrent_local.f90: line 34: unrecognized statement: do concurrent (i = 1:3) local_init(w)
+real_kind16_degrees	xf2c	xf2c	real_kind16_degrees.f90: Implicit-none validation failed:	e_real_kind16_degrees.f90: Implicit-none validation failed:
+gnu_loc	xf2c	xf2c	gnu_loc.f90: Implicit-none validation failed:	e_gnu_loc.f90: Implicit-none validation failed:
+backend_keep_specific	xf2c	ok	backend_keep_specific.f90: Implicit-none validation failed:	
+interface_body_abstract_import	xf2c	xf2c	interface_body_abstract_import.f90: line 32: unrecognized statement: real(kind(1d0)) :: v	e_interface_body_abstract_import.f90: line 44: unrecognized statement: real(kind(1d0)) :: v
+alloc_comp_module	crash	crash	FAIL (exit 3221225477)	FAIL (exit 3221226356)
+backend_module_name	C	ok	expected identifier or '(' before '::' token	
+function_out_arguments	C	C	passing argument 1 of 'next_id' makes pointer from integer without a cast [-Wint-conversion]	passing argument 1 of 'next_id' makes pointer from integer without a cast [-Wint-conversion]
+selected_char_kind	xf2c	xf2c	selected_char_kind.f90: Implicit-none validation failed:	e_selected_char_kind.f90: Implicit-none validation failed:
+generic_pointer_component_dummy	C	C	unknown type name 'node'	unknown type name 'node'
+system_subroutine	C	C	implicit declaration of function 'system_'; did you mean 'system'? [-Wimplicit-function-declaration]	implicit declaration of function 'system_'; did you mean 'system'? [-Wimplicit-function-declaration]
+undefined_intent_in_unused	differs	differs	line 2: token 2: expected '4', got '0'	line 2: token 2: expected '4', got '0'
+do_loops	xf2c	ok	do_loops.f90: line 41: unrecognized statement: do, i = 1, 2	
+access_implicit_variable	C	-	'ratio' undeclared (first use in this function)	
+feature_char_codes	C	xf2c	implicit declaration of function 'ichar'; did you mean 'iachar_s'? [-Wimplicit-function-declaration]	e_feature_char_codes.f90: Implicit-none validation failed:
+intrinsics_bits	xf2c	xf2c	intrinsics_bits.f90: Implicit-none validation failed:	e_intrinsics_bits.f90: Implicit-none validation failed:
+c_pointers_types	C	C	unknown type name 'c_ptr'	unknown type name 'c_ptr'
+formatted_output	C	C	expected ')' before ':' token	expected ')' before ':' token
+backend_keep_rule_comments	ok	ok		
+volatile_contiguous	xf2c	xf2c	volatile_contiguous.f90: line 6: unrecognized statement: volatile :: hits	e_volatile_contiguous.f90: Implicit-none validation failed:
+gnu_names_own	ok	ok		
+parameters	C	C	implicit declaration of function 'kind' [-Wimplicit-function-declaration]	implicit declaration of function 'kind' [-Wimplicit-function-declaration]
+feature_format_e	differs	differs	line 1: expected 8 tokens, got 5	line 1: expected 8 tokens, got 5
+pointer_args	xf2c	xf2c	pointer_args.f90: Implicit-none validation failed:	e_pointer_args.f90: Implicit-none validation failed:
+component_array_defaults	C	C	expected ']' before ',' token	expected ']' before ',' token
+initializers	C	ok	invalid suffix 'd0' on floating constant	
+function_dummy_binding_call	differs	differs	line 1: token 2: expected '2', got '1'	line 1: token 2: expected '2', got '1'
+matmul_transpose_bits	C	C	implicit declaration of function 'transpose' [-Wimplicit-function-declaration]	implicit declaration of function 'transpose' [-Wimplicit-function-declaration]
+namelist_lines	xf2c	xf2c	namelist_lines.f90: line 16: unrecognized statement: namelist /g/ big, same, cs, p, lg	e_namelist_lines.f90: line 20: unrecognized statement: namelist /g/ big, same, cs, p, lg
+native_module_ignored	ok	ok		
+procedure_pointer_components	xf2c	xf2c	procedure_pointer_components.f90: line 13: unrecognized statement: procedure(fx), pointer, nopass :: f => null()	e_procedure_pointer_components.f90: line 17: unrecognized statement: procedure(fx), pointer, nopass :: f => null()
+class_dummy_alloc_components	C	C	called object 'arr' is not a function or function pointer	called object 'arr' is not a function or function pointer
+generic_extend_imported	ok	ok		
+allocate_typespec_deferred_length	C	C	passing argument 1 of 'strlen' from incompatible pointer type [-Wincompatible-pointer-types]	passing argument 1 of 'strlen' from incompatible pointer type [-Wincompatible-pointer-types]
+iany_iall_parity	xf2c	xf2c	iany_iall_parity.f90: Implicit-none validation failed:	e_iany_iall_parity.f90: Implicit-none validation failed:
+pdt_basic	xf2c	C	pdt_basic.f90: line 15: unrecognized statement: type(matrix(dp, 2, 3)), intent(in) :: m	expected ']' before ',' token
+dummy_set_by_io_spec	C	C	assignment of read-only parameter 'lun'	assignment of read-only parameter 'lun'
+backend_rule_comments	differs	differs	line 3: token 1: expected '8', got '0'	line 3: token 1: expected '8', got '0'
+type_extension	C	C	'circle' has no member named 'tag'	'circle' has no member named 'tag'
+arrays_allocatable	crash	crash	FAIL (exit 3221226356)	FAIL (exit 3221226356)
+backend_no_private	ok	ok		
+complex16_procs	xf2c	xf2c	complex16_procs.f90: line 55: unrecognized statement: select type (u)	e_complex16_procs.f90: line 66: unrecognized statement: select type (u)
+component_bounds	C	C	expected ']' before ':' token	expected ']' before ':' token
+io_modes_units	C	C	expected declaration specifiers or '...' before numeric constant	'unit' undeclared (first use in this function)
+character_basics	xf2c	xf2c	character_basics.f90: Implicit-none validation failed:	e_character_basics.f90: Implicit-none validation failed:
+derived_typed_constructor	C	C	passing argument 1 of 'assign_str_alloc' from incompatible pointer type [-Wincompatible-pointer-types]	passing argument 1 of 'assign_str_alloc' from incompatible pointer type [-Wincompatible-pointer-types]
+optional_unallocated_absent	C	C	expected expression before ':' token	expected expression before ':' token
+kind_implicit_undeclared	xf2c	-	kind_implicit_undeclared.f90: line 6: unrecognized statement: integer(kind=kind(i)*2) :: j = 5	
+alloc_scalar_components_array	xf2c	xf2c	alloc_scalar_components_array.f90: line 24: unrecognized statement: deallocate (list(2)%age)	e_alloc_scalar_components_array.f90: line 27: unrecognized statement: deallocate (list(2)%age)
+backend_function_results	C	C	'twice' undeclared (first use in this function)	'count3_res' undeclared (first use in this function); did you mean 'count3'?
+newton_sqrt	ok	ok		
+class_star_array_component_list	xf2c	xf2c	class_star_array_component_list.f90: line 38: unrecognized statement: select type (v => self%items(i)%value)	e_class_star_array_component_list.f90: line 42: unrecognized statement: select type (v => self%items(i)%value)
+data_implicit_typing	xf2c	-	data_implicit_typing.f90: line 8: unrecognized statement: data v / 1.0, 2.0, 2*3.0 /, w / 3*0.5 /	
+inquire_more_specs	crash	crash	FAIL (exit 1)	FAIL (exit 1)
+format_statements	xf2c	differs	format_statements.f90: line 10: unrecognized statement: 100     format (' i', 6x, 'x(i)')	line 4: expected 3 tokens, got 1
+empty_type_polymorphic	xf2c	xf2c	empty_type_polymorphic.f90: line 29: unrecognized statement: select type (x)	e_empty_type_polymorphic.f90: line 33: unrecognized statement: select type (x)
+dummy_procedure_sequence	xf2c	xf2c	dummy_procedure_sequence.f90: Implicit-none validation failed:	e_dummy_procedure_sequence.f90: Implicit-none validation failed:
+move_alloc_class_star	xf2c	xf2c	move_alloc_class_star.f90: line 13: unrecognized statement: select type (x)	e_move_alloc_class_star.f90: line 17: unrecognized statement: select type (x)
+backend_no_pure	ok	ok		
+associate_derived_array	C	C	called object is not a function or function pointer	called object is not a function or function pointer
+feature_call_no_args	ok	ok		
+feature_do_steps	ok	ok		
+feature_random_seed_args	crash	crash	FAIL (exit 2)	FAIL (exit 2)
+feature_decl_no_colons	C	ok	expected identifier or '(' before numeric constant	
+open_recl	crash	crash	FAIL (exit 1)	FAIL (exit 1)
+forall_section_dependent	C	C	expected expression before ':' token	expected expression before ':' token
+intent_out_array_struct_components	C	C		
+prune_generic_specifics	C	C	expected expression before '.' token	expected expression before '.' token
+recursive_elemental	ok	ok		
+stop_code	crash	crash	FAIL (exit 3)	FAIL (exit 3)
+class_star_intent_out_undefined	xf2c	xf2c	class_star_intent_out_undefined.f90: line 10: unrecognized statement: select type (g)	e_class_star_intent_out_undefined.f90: line 17: unrecognized statement: select type (g)
+derived_explicit_shape_dummy	C	C	assignment to expression with array type	assignment to expression with array type
+feature_shifts	C	xf2c		e_feature_shifts.f90: Implicit-none validation failed:
+data_late	ok	ok		
+functions_more	xf2c	xf2c	NameError: name 'byref_scalars' is not defined	NameError: name 'byref_scalars' is not defined
+class_star_ptr_to_target_variable	xf2c	xf2c	class_star_ptr_to_target_variable.f90: line 27: unrecognized statement: select type (u)	e_class_star_ptr_to_target_variable.f90: line 36: unrecognized statement: select type (u)
+alloc_scalars	C	C	invalid operands to binary != (have 'float' and 'void *')	invalid operands to binary != (have 'double' and 'void *')
+gcd_lcm	ok	ok		
+file_io	xf2c	xf2c	file_io.f90: line 64: unrecognized statement: backspace 10	e_file_io.f90: line 144: unrecognized statement: flush (unit=6)
+f77_implicit	C	C	implicit declaration of function 'kind' [-Wimplicit-function-declaration]	implicit declaration of function 'kind' [-Wimplicit-function-declaration]
+alloc_comp_ragged	xf2c	xf2c	alloc_comp_ragged.f90: line 54: unrecognized statement: deallocate (dt%dd(1)%xx)	e_alloc_comp_ragged.f90: line 63: unrecognized statement: deallocate (dt%dd(1)%xx)
+impure_elemental_intent_out	C	C	passing argument 2 of 'half' makes pointer from integer without a cast [-Wint-conversion]	passing argument 2 of 'half' makes pointer from integer without a cast [-Wint-conversion]
+emit_comments	xf2c	differs	emit_comments.f90: line 11: unrecognized statement: 3.0]	line 1: token 2: expected 'there', got 'therex!y'
+ptr_dummy_passed_on	xf2c	xf2c	ptr_dummy_passed_on.f90: line 36: unrecognized statement: select type (d)	e_ptr_dummy_passed_on.f90: line 40: unrecognized statement: select type (d)
+class_alloc_result	xf2c	xf2c	class_alloc_result.f90: line 81: unrecognized statement: select type (s)	e_class_alloc_result.f90: line 85: unrecognized statement: select type (s)
+class_component_dispatch	xf2c	xf2c	class_component_dispatch.f90: line 29: unrecognized statement: select type (k2)	e_class_component_dispatch.f90: line 33: unrecognized statement: select type (k2)
+deferred_char_array_elements	xf2c	xf2c	deferred_char_array_elements.f90: line 15: unrecognized statement: c(3)(2:3) = 'XY'	e_deferred_char_array_elements.f90: line 18: unrecognized statement: c(3)(2:3) = 'XY'
+pdt_assumed	xf2c	xf2c	pdt_assumed.f90: line 14: unrecognized statement: type(matrix(8, *, *)), intent(in) :: x	e_pdt_assumed.f90: line 28: unrecognized statement: type(matrix(8, *, *)), intent(in) :: x
+allocate_pointer_source_bounds	C	C	expected expression before ':' token	expected expression before ':' token
+dummy_smaller_than_actual	ok	ok		
+assumed_shape_variable_lbound	ok	ok		
+[('emit -', 3), ('emit C', 36), ('emit crash', 9), ('emit differs', 9), ('emit ok', 26), ('emit xf2c', 41), ('orig C', 42), ('orig crash', 9), ('orig differs', 6), ('orig ok', 20), ('orig xf2c', 47)]

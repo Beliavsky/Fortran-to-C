@@ -155,7 +155,11 @@ def _read_program_list(path: Path) -> list[ProgramCase]:
 
 
 def _load_make_to_list_module():
-    module_path = Path(__file__).resolve().parents[1] / "xmake_to_list.py"
+    # (In this directory; in the older layout, it was in the parent.)
+    here = Path(__file__).resolve().parent
+    module_path = here / "xmake_to_list.py"
+    if not module_path.is_file():
+        module_path = here.parent / "xmake_to_list.py"
     if not module_path.is_file():
         raise FileNotFoundError(f"Makefile parser not found: {module_path}")
     spec = importlib.util.spec_from_file_location("xmake_to_list", module_path)

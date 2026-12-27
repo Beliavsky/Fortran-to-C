@@ -76,6 +76,10 @@ def _parse_derived_field_decl(
         if m:
             base, attrs, rhs = 'int', (m.group(1) or ''), m.group(2)
     if base is None:
+        m = re.match(r"^integer(?:\s*\([^)]*\))?\s+(.+)$", code, re.IGNORECASE)
+        if m:
+            base, attrs, rhs = 'int', '', m.group(1)
+    if base is None:
         m = re.match(r"^real\s*\(\s*kind\s*=\s*([a-z_]\w*|\d+)\s*\)(?:\s*,\s*([^:]+))?\s*::\s*(.+)$", code, re.IGNORECASE)
         if m:
             kind_tok = m.group(1).lower()
@@ -96,21 +100,48 @@ def _parse_derived_field_decl(
         if m:
             base, attrs, rhs = real_type, (m.group(1) or ''), m.group(2)
     if base is None:
+        m = re.match(r"^real\s+(.+)$", code, re.IGNORECASE)
+        if m:
+            base, attrs, rhs = real_type, '', m.group(1)
+    if base is None:
         m = re.match(r"^double\s+precision(?:\s*,\s*([^:]+))?\s*::\s*(.+)$", code, re.IGNORECASE)
         if m:
             base, attrs, rhs = 'double', (m.group(1) or ''), m.group(2)
+    if base is None:
+        m = re.match(r"^double\s+precision\s+(.+)$", code, re.IGNORECASE)
+        if m:
+            base, attrs, rhs = 'double', '', m.group(1)
     if base is None:
         m = re.match(r"^logical(?:\s*,\s*([^:]+))?\s*::\s*(.+)$", code, re.IGNORECASE)
         if m:
             base, attrs, rhs = 'logical', (m.group(1) or ''), m.group(2)
     if base is None:
-        m = re.match(r"^character(?:\s*\([^)]*\))?(?:\s*,\s*([^:]+))?\s*::\s*(.+)$", code, re.IGNORECASE)
+        m = re.match(r"^logical\s+(.+)$", code, re.IGNORECASE)
         if m:
-            base, attrs, rhs = 'char *', (m.group(1) or ''), m.group(2)
+            base, attrs, rhs = 'logical', '', m.group(1)
+    char_len: Optional[str] = None
+    if base is None:
+        m = re.match(r"^character(?:\s*\(([^)]*)\))?(?:\s*,\s*([^:]+))?\s*::\s*(.+)$", code, re.IGNORECASE)
+        if m:
+            char_selector = (m.group(1) or "").strip()
+            m_len = re.search(r"(?:^|,)\s*(?:len\s*=\s*)?([^,]+)", char_selector, re.IGNORECASE)
+            char_len = _replace_param_names(m_len.group(1).strip(), param_exprs) if m_len else None
+            base, attrs, rhs = 'char *', (m.group(2) or ''), m.group(3)
+    if base is None:
+        m = re.match(r"^character(?:\s*\(([^)]*)\))?\s+(.+)$", code, re.IGNORECASE)
+        if m:
+            char_selector = (m.group(1) or "").strip()
+            m_len = re.search(r"(?:^|,)\s*(?:len\s*=\s*)?([^,]+)", char_selector, re.IGNORECASE)
+            char_len = _replace_param_names(m_len.group(1).strip(), param_exprs) if m_len else None
+            base, attrs, rhs = 'char *', '', m.group(2)
     if base is None:
         m = re.match(r"^type\s*\(\s*([a-z_]\w*)\s*\)(?:\s*,\s*([^:]+))?\s*::\s*(.+)$", code, re.IGNORECASE)
         if m:
             base, attrs, rhs = m.group(1).lower(), (m.group(2) or ''), m.group(3)
+    if base is None:
+        m = re.match(r"^type\s*\(\s*([a-z_]\w*)\s*\)\s+(.+)$", code, re.IGNORECASE)
+        if m:
+            base, attrs, rhs = m.group(1).lower(), '', m.group(2)
     if base is None or rhs is None:
         return out
     attrs_low = attrs.lower()
@@ -128,12 +159,13 @@ def _parse_derived_field_decl(
             name = m_arr.group(1)
             dim = _replace_param_names(m_arr.group(2).strip(), param_exprs)
         nm = name.lower()
+        base_spec = f"{base} charlen[{char_len}]" if base == "char *" and char_len else base
         if is_alloc and dim:
-            out.append((nm, f"{base} allocatable[{dim}]"))
+            out.append((nm, f"{base_spec} allocatable[{dim}]"))
         elif dim:
-            out.append((nm, f"{base}[{dim}]"))
+            out.append((nm, f"{base_spec}[{dim}]"))
         else:
-            out.append((nm, base))
+            out.append((nm, base_spec))
     return out
 
 
@@ -177,22 +209,30 @@ def emit_local_derived_type_typedefs(
                 base, dims = fld_ctype.split(' allocatable[',1)
                 dims = dims[:-1]
                 rank = len([x for x in _split_args_top_level(dims) if x.strip()])
-                if base.strip() == 'char *':
+                if base.strip() == 'char *' or re.match(r"^char \* charlen\[.+\]$", base.strip()):
                     out.append(" " * (indent + 3) + f"char **{fld_name};")
                 else:
                     out.append(" " * (indent + 3) + f"{base.strip()} *{fld_name};")
                 if rank == 1:
-                    out.append(" " * (indent + 3) + f"int __n_{fld_name};")
+                    out.append(" " * (indent + 3) + f"int n_{fld_name};")
                 else:
                     for k in range(rank):
-                        out.append(" " * (indent + 3) + f"int __n_{fld_name}_{k+1};")
+                        out.append(" " * (indent + 3) + f"int n_{fld_name}_{k+1};")
             else:
+                m_charlen = re.match(r"^char \* charlen\[(.+)\]$", fld_ctype)
+                if m_charlen:
+                    out.append(" " * (indent + 3) + f"char {fld_name}[({m_charlen.group(1).strip()}) + 1];")
+                    continue
                 m_arr = re.match(r"^(.+)\[([^\[\]]+)\]$", fld_ctype)
                 if m_arr:
                     base = m_arr.group(1).strip()
+                    dim = m_arr.group(2).strip()
+                    m_base_charlen = re.match(r"^char \* charlen\[(.+)\]$", base)
+                    if m_base_charlen:
+                        out.append(" " * (indent + 3) + f"char {fld_name}[{dim}][({m_base_charlen.group(1).strip()}) + 1];")
+                        continue
                     if base == "logical":
                         base = "int"
-                    dim = m_arr.group(2).strip()
                     out.append(" " * (indent + 3) + f"{base} {fld_name}[{dim}];")
                 else:
                     cty = "int" if fld_ctype == "logical" else fld_ctype

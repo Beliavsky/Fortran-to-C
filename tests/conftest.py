@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from datetime import datetime
 import os
 import re
 import time
 
 import pytest
+from _pytest.terminal import TerminalReporter, format_session_duration
 
 
 def pytest_addoption(parser) -> None:
@@ -35,6 +37,55 @@ def pytest_configure(config) -> None:
     config._xf2c_time_start = time.perf_counter()
     config._xf2c_test_durations = []
     config._xf2c_code_durations = {}
+    if not getattr(TerminalReporter, "_xf2c_summary_patched", False):
+        _orig_summary_stats = TerminalReporter.summary_stats
+
+        def _xf2c_summary_stats(self) -> None:
+            if self.verbosity < -1:
+                return
+            session_duration = self._session_start.elapsed()
+            (parts, main_color) = self.build_summary_stats_line()
+            line_parts = []
+
+            display_sep = self.verbosity >= 0
+            if display_sep:
+                fullwidth = self._tw.fullwidth
+            for text, markup in parts:
+                with_markup = self._tw.markup(text, **markup)
+                if display_sep:
+                    fullwidth += len(with_markup) - len(text)
+                line_parts.append(with_markup)
+            msg = ", ".join(line_parts)
+
+            main_markup = {main_color: True}
+            duration = f" in {format_session_duration(session_duration.seconds)}"
+            duration_with_markup = self._tw.markup(duration, **main_markup)
+            if display_sep:
+                fullwidth += len(duration_with_markup) - len(duration)
+            msg += duration_with_markup
+
+            if getattr(self.config, "_xf2c_time_enabled", False):
+                stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                stamp_text = f" at {stamp}"
+                stamp_with_markup = self._tw.markup(stamp_text, **main_markup)
+                if display_sep:
+                    fullwidth += len(stamp_with_markup) - len(stamp_text)
+                msg += stamp_with_markup
+
+            if display_sep:
+                markup_for_end_sep = self._tw.markup("", **main_markup)
+                if markup_for_end_sep.endswith("\x1b[0m"):
+                    markup_for_end_sep = markup_for_end_sep[:-4]
+                fullwidth += len(markup_for_end_sep)
+                msg += markup_for_end_sep
+
+            if display_sep:
+                self.write_sep("=", msg, fullwidth=fullwidth, **main_markup)
+            else:
+                self.write_line(msg, **main_markup)
+
+        TerminalReporter.summary_stats = _xf2c_summary_stats
+        TerminalReporter._xf2c_summary_patched = True
 
 
 def pytest_collection_modifyitems(config, items) -> None:
