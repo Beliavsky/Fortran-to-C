@@ -59,7 +59,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--makefile",
         help=(
-            "GNU-style Makefile to scan with ../xmake_to_list.py, then run each "
+            "GNU-style Makefile to scan with xmake_to_list.py, then run each "
             "inferred complete program."
         ),
     )
